@@ -47,7 +47,9 @@ export type NombreDeIcono =
   // El tipo de un documento en su tarjeta (spec 051, RF-26): una hoja para PDF, Word y Excel —el
   // texto dice cuál— y un paisaje para las imágenes.
   | 'archivo'
-  | 'imagen';
+  | 'imagen'
+  // Spec 053: un sobre, para el correo de la obra.
+  | 'correo';
 
 const DIBUJOS = {
   inicio: (
@@ -258,6 +260,12 @@ const DIBUJOS = {
     </>
   ),
   // Una carpeta: el repositorio de documentos.
+  correo: (
+    <>
+      <Rect x={3} y={5} width={18} height={14} rx={2} />
+      <Path d="m3 7 9 6 9-6" />
+    </>
+  ),
   documentos: (
     <>
       <Path d="M3 6.5A1.5 1.5 0 0 1 4.5 5H9l2 2.5h8.5A1.5 1.5 0 0 1 21 9v9.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5z" />

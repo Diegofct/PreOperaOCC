@@ -105,6 +105,11 @@ import type {
   DetalleDePropuesta,
   GrupoFila,
   PropuestaFila,
+  BandejaDelCorreo,
+  EnvioAprobado,
+  RemitenteDeListaFijaFila,
+  BuzonSinObraFila,
+  HiloDelCorreo,
   CarpetaDelDriveFila,
   ListaDelDrive,
   AsignacionFila,
@@ -1356,6 +1361,55 @@ reportes: {
     /** RF-33: vuelve a «pendiente» una versión que no se pudo leer. */
     releer: (versionId: string) =>
       panelEnviar<{ id: string; estado: 'pendiente' }>(`/drive/versiones/${encodeURIComponent(versionId)}/releer`, 'POST', {}),
+  },
+
+  /**
+   * El correo de la obra (spec 053). Los adjuntos se abren por `/api/panel/media/:id`, como los
+   * documentos; lo que pasa de 25 MB no tiene copia y se abre en Gmail.
+   */
+  correo: {
+    /** RF-33 a RF-36, RF-43: un hilo por fila; sin buzón conectado, `buzon: null`. */
+    bandeja: (obraId: string, buscar = '') => panel<BandejaDelCorreo>(`/correo/bandeja?${new URLSearchParams({ obraId, buscar })}`),
+    /** RF-7, RF-24, RF-56, RF-65: el hilo con sus correos, adjuntos, borradores y envíos. */
+    hilo: (id: string) => panel<HiloDelCorreo>(`/correo/hilos/${encodeURIComponent(id)}`),
+    /** RF-37: el texto corregido. 409 si el borrador ya no está listo. */
+    corregir: (borradorId: string, texto: string) =>
+      panelEnviar<{ id: string; texto: string; corregidoEn: string }>(`/correo/borradores/${encodeURIComponent(borradorId)}`, 'PATCH', { texto }),
+    /** RF-40: descartar con motivo. */
+    descartar: (borradorId: string, motivo: string) =>
+      panelEnviar<{ id: string }>(`/correo/borradores/${encodeURIComponent(borradorId)}/descartar`, 'POST', { motivo }),
+    /** RF-32: el borrador queda reemplazado y otro espera en la cola. */
+    redactarOtraVez: (borradorId: string) =>
+      panelEnviar<{ id: string }>(`/correo/borradores/${encodeURIComponent(borradorId)}/redactar`, 'POST', {}),
+    /**
+     * RF-39, RF-41, RF-42, RF-47, RF-48: aprobar con los destinatarios y los adjuntos escogidos. La
+     * respuesta queda «Enviando» hasta que n8n la confirme; 409 con quién si alguien se adelantó.
+     */
+    aprobar: (borradorId: string, pedido: { para: string[]; copia: string[]; adjuntos: string[] }) =>
+      panelEnviar<EnvioAprobado>(`/correo/borradores/${encodeURIComponent(borradorId)}/aprobar`, 'POST', pedido),
+    /** RF-53: vuelve a «Enviando» lo que no se envió, sin duplicar la respuesta. */
+    reintentar: (borradorId: string) =>
+      panelEnviar<{ envioId: string; estado: 'por_enviar' }>(`/correo/borradores/${encodeURIComponent(borradorId)}/reintentar`, 'POST', {}),
+    /** RF-21: borrador para un correo apartado. */
+    pedirBorrador: (mensajeId: string) =>
+      panelEnviar<{ id: string }>(`/correo/mensajes/${encodeURIComponent(mensajeId)}/borrador`, 'POST', {}),
+    /** RF-18, RF-19, D10: los remitentes que siempre llevan borrador, por obra. */
+    listaFija: {
+      /** La ven todos los que ven el correo; `puedeCambiar` dice si quien mira la cambia. */
+      de: (obraId: string) =>
+        panel<{ remitentes: RemitenteDeListaFijaFila[]; puedeCambiar: boolean }>(`/correo/lista-fija?${new URLSearchParams({ obraId })}`),
+      /** Una dirección o un dominio. 422 si no es ninguno; 409 si ya está. */
+      agregar: (obraId: string, patron: string) => panelEnviar<RemitenteDeListaFijaFila>('/correo/lista-fija', 'POST', { obraId, patron }),
+      /** Baja lógica, con quién. */
+      quitar: (id: string) => panelEnviar<{ id: string }>(`/correo/lista-fija/${encodeURIComponent(id)}`, 'DELETE'),
+    },
+    buzones: {
+      /** RF-11, RF-13: los que no tienen obra. Solo la gerencia. */
+      sinObra: () => panel<{ buzones: BuzonSinObraFila[] }>('/correo/buzones').then((r) => r.buzones),
+      /** RF-12: asociar a una obra. 409 si la obra ya tiene otro. */
+      asociar: (id: string, obraId: string) =>
+        panelEnviar<{ id: string; obraId: string }>(`/correo/buzones/${encodeURIComponent(id)}`, 'PATCH', { obraId }),
+    },
   },
 };
 

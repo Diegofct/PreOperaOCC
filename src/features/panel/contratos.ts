@@ -24,6 +24,7 @@ import { z } from 'zod';
 
 import type { PestanaDeReporte, ReporteDe } from '@/features/reportes/servidor/reportes';
 import type { CatalogoDeActividades } from '@/shared/rules/actividades-de-obra';
+import type { EstadoDelCorreo } from '@/shared/rules/correo';
 import type { EstadoDeSolicitud, PasoDeSolicitud } from '@/shared/rules/compras';
 import type { EstadoDePago, PasoDePago } from '@/shared/rules/pagos';
 import { cambiaDeClaseAlCorregir, NO_CAMBIA_DE_CLASE } from '@/shared/rules/requisiciones';
@@ -2278,6 +2279,294 @@ export interface RespuestaDelInventario {
   /** Solo si hubo retiros que no se aplicaron porque el inventario no era aceptable. */
   sinRetirar?: number;
 }
+
+/*
+ * ── El correo de la obra (spec 053) ──
+ */
+
+/** Correos por entrega: n8n manda los de 2 días; con más, que pagine. */
+const MENSAJES_POR_ENTREGA = 500;
+
+/**
+ * Lo que se guarda del texto de un correo. Un hilo largo arrastra cada respuesta citada, y
+ * rechazar la entrega por eso la haría fallar en cada vuelta (n8n la repite): se recorta.
+ */
+const CARACTERES_DEL_TEXTO = 100_000;
+
+/** Una dirección de correo, en minúsculas: es como se comparan (`direccionDe`). */
+const correoElectronico = z.email({ error: 'El buzón no es una dirección de correo.' }).max(320).transform((v) => v.toLowerCase());
+
+const adjuntoEntregado = z.object({
+  /**
+   * La parte del correo donde va el adjunto (el `partId` de Gmail: «1», «2.1»…). **No** el
+   * `attachmentId`: Gmail lo cambia en cada consulta, y con él cada vuelta de n8n vería un
+   * adjunto nuevo y lo subiría otra vez. La parte no cambia mientras el correo exista.
+   */
+  id: textoObligatorio(200, 'la parte del adjunto'),
+  nombre: textoObligatorio(500, 'el nombre del adjunto'),
+  mime: textoObligatorio(200, 'el tipo del adjunto'),
+  tamano: z.number().int('El tamaño va en bytes, sin decimales.').min(0, 'El tamaño no puede ser negativo.'),
+});
+
+const mensajeEntregado = z.object({
+  gmailId: textoObligatorio(200, 'el id del correo en Gmail'),
+  hiloId: textoObligatorio(200, 'el id del hilo en Gmail'),
+  /** «Nombre <correo>» tal como lo trae Gmail; la dirección se saca al comparar. */
+  de: textoObligatorio(1000, 'el remitente'),
+  para: z.array(z.string().trim().max(1000)).max(200).default([]),
+  copia: z.array(z.string().trim().max(1000)).max(200).default([]),
+  asunto: z
+    .string()
+    .default('')
+    .transform((v) => v.trim().slice(0, 1000)),
+  fecha: z.iso.datetime({ offset: true, error: 'La fecha del correo va en ISO 8601.' }),
+  texto: z
+    .string()
+    .default('')
+    .transform((v) => v.slice(0, CARACTERES_DEL_TEXTO)),
+  /** Los encabezados que sirven (`Message-ID`, `In-Reply-To`, `Auto-Submitted`…). */
+  encabezados: z.record(z.string().max(200), z.string().max(2000)).default({}),
+  /** Las etiquetas de Gmail: `INBOX`, `SENT`, `CATEGORY_PROMOTIONS`… */
+  etiquetas: z.array(z.string().max(200)).max(100).default([]),
+  adjuntos: z.array(adjuntoEntregado).max(100).default([]),
+});
+
+/**
+ * `POST /api/integraciones/correo/mensajes` (RF-1, RF-2, RF-7, RF-10, RF-43): los correos del
+ * buzón de los últimos 2 días, recibidos y enviados. Repetirlos es lo normal: Kontrola ignora
+ * los que ya tiene (RF-6).
+ */
+export const entregaDelCorreo = z.object({
+  buzon: correoElectronico,
+  mensajes: z.array(mensajeEntregado).max(MENSAJES_POR_ENTREGA, 'La entrega trae demasiados correos: que n8n la parta.'),
+});
+
+export type EntregaDelCorreo = z.output<typeof entregaDelCorreo>;
+
+/** Lo que responde la entrada del correo. */
+export interface RespuestaDeLaEntregaDelCorreo {
+  /** Los correos que no se tenían. */
+  nuevos: number;
+  /** Los que ya estaban: lo normal, porque n8n manda los de 2 días en cada vuelta. */
+  repetidos: number;
+  /**
+   * Los adjuntos que n8n tiene que subir: los de la entrega que todavía no tienen copia, de
+   * hasta 25 MB (RF-2, RF-3). Lo que ya se pidió y no ha subido se vuelve a pedir.
+   */
+  subir: { mensaje: string; adjunto: string }[];
+  /** Los adjuntos de más de 25 MB que llegaron en esta entrega: no se copian, se abren en Gmail. */
+  demasiadoGrandes: number;
+  /** Los borradores que esta entrega dejó «Respondido fuera de Kontrola» (RF-54). */
+  bloqueados: number;
+}
+
+/**
+ * `POST /api/panel/correo/borradores/:id/aprobar` (RF-39, RF-44 a RF-48): a quién va la respuesta y
+ * qué se le adjunta. El texto no viaja aquí: sale el del borrador tal como quedó (RF-37), con la
+ * firma de quien aprueba (RF-49). Un «para» vacío pasa el contrato y lo rechaza la ruta (422),
+ * después de quitar el propio buzón: así el mensaje dice qué falta.
+ */
+export const aprobacionDeBorrador = z.object({
+  para: z.array(z.email({ error: 'Un destinatario no es una dirección de correo.' }).max(320)).max(50),
+  copia: z.array(z.email({ error: 'Una copia no es una dirección de correo.' }).max(320)).max(50).default([]),
+  /** Documentos del Drive o de Documentos de la obra, como ids de `media` (RF-48). */
+  adjuntos: z.array(textoObligatorio(64, 'el archivo adjunto')).max(10, 'Se adjuntan hasta 10 archivos.').default([]),
+});
+
+/**
+ * `POST /api/integraciones/correo/salida` (RF-50, RF-52): n8n avisa cómo le fue con un envío. Con
+ * `gmailId` salió (es el id que Gmail le dio a la respuesta); con `error`, no salió y por qué. Uno
+ * de los dos, nunca ambos.
+ */
+export const confirmacionDeSalida = z.union([
+  z.strictObject({ id: textoObligatorio(64, 'el envío'), gmailId: textoObligatorio(200, 'el id de Gmail de la respuesta') }),
+  z.strictObject({ id: textoObligatorio(64, 'el envío'), error: textoObligatorio(2000, 'el motivo del error') }),
+]);
+
+/** Una respuesta aprobada que n8n tiene que enviar (RF-45, RF-48). */
+export interface EnvioPorSalir {
+  id: string;
+  buzon: string;
+  /** El hilo de Gmail. */
+  hiloId: string;
+  /** El id de Gmail del correo que se responde: con él, n8n responde en el mismo hilo. */
+  respondeA: string;
+  /** Su `Message-ID`, por si n8n arma la respuesta a mano (`In-Reply-To`). */
+  mensajeId: string | null;
+  asunto: string;
+  texto: string;
+  para: string[];
+  copia: string[];
+  /** Se bajan de `GET /api/integraciones/correo/salida/:id/adjuntos/:adjunto`, con el mismo token. */
+  adjuntos: { id: string; nombre: string; mime: string }[];
+}
+
+/** Una fila de la bandeja: un hilo, con su último correo recibido y el estado de su borrador vigente (RF-33 a RF-35). */
+export interface FilaDeLaBandeja {
+  hiloId: string;
+  /** El último correo recibido del hilo. */
+  mensajeId: string;
+  de: string;
+  asunto: string;
+  fecha: string;
+  estado: { clave: EstadoDelCorreo; texto: string };
+  /** Por qué se clasificó así (RF-17), o que vino por la lista fija (RF-18). */
+  motivoClasificacion: string | null;
+  porListaFija: boolean;
+  /** El borrador vigente del hilo, si tiene. */
+  borradorId: string | null;
+  /** Cuántos correos tiene el hilo, con los del historial y los enviados. */
+  correos: number;
+}
+
+/** `GET /api/panel/correo/bandeja` (RF-33 a RF-36, RF-43). Sin buzón conectado, `buzon: null`. */
+export interface BandejaDelCorreo {
+  buzon: { id: string; obraId: string | null; ultimaEntregaEn: string | null } | null;
+  correos: FilaDeLaBandeja[];
+}
+
+export interface AdjuntoDelHiloFila {
+  id: string;
+  nombre: string;
+  mime: string;
+  bytes: number | null;
+  /** La copia, que se abre por `/api/panel/media/:id`; `null` si pasa de 25 MB y se abre en Gmail. */
+  mediaId: string | null;
+  estado: 'pendiente' | 'leyendo' | 'leido' | 'no_se_pudo';
+  motivo: string | null;
+}
+
+export interface MensajeDelHiloFila {
+  id: string;
+  de: string;
+  para: string[];
+  copia: string[];
+  asunto: string;
+  fecha: string;
+  texto: string;
+  /** Lo escribió el buzón: desde Kontrola o desde Gmail (RF-10, RF-56). */
+  saliente: boolean;
+  /** Un saliente que no salió por Kontrola: se respondió desde Gmail (RF-56). */
+  desdeGmail: boolean;
+  historial: boolean;
+  clasificacion: 'pendiente' | 'responder' | 'sin_respuesta';
+  motivoClasificacion: string | null;
+  adjuntos: AdjuntoDelHiloFila[];
+}
+
+export interface EnvioDelBorradorFila {
+  id: string;
+  estado: 'por_enviar' | 'enviando' | 'enviado' | 'no_se_envio';
+  texto: string;
+  para: string[];
+  copia: string[];
+  /** Los documentos que salieron con la respuesta, con su nombre del Drive o de Documentos (RF-50). */
+  adjuntos: { mediaId: string; nombre: string }[];
+  aprobadoPor: string;
+  aprobadoEn: string;
+  enviadoEn: string | null;
+  motivo: string | null;
+}
+
+export interface BorradorDelHiloFila {
+  id: string;
+  respondeA: string;
+  estado: 'redactando' | 'listo' | 'no_se_pudo' | 'reemplazado' | 'descartado' | 'fuera_de_kontrola' | 'aprobado';
+  /** El vigente del hilo: el último que no fue reemplazado (RF-65). */
+  vigente: boolean;
+  textoPropuesto: string | null;
+  texto: string | null;
+  fuentes: { tipo: 'consulta' | 'drive' | 'mensaje' | 'adjunto'; etiqueta: string; ruta: string | null; mediaId?: string | null }[];
+  faltantes: string[];
+  advertencias: string[];
+  motivo: string | null;
+  corregidoPor: string | null;
+  corregidoEn: string | null;
+  descartadoPor: string | null;
+  descartadoEn: string | null;
+  motivoDescarte: string | null;
+  creadoEn: string;
+  envio: EnvioDelBorradorFila | null;
+}
+
+/** `GET /api/panel/correo/hilos/:id` (RF-7, RF-24, RF-25, RF-50, RF-56, RF-65). */
+export interface HiloDelCorreo {
+  id: string;
+  asunto: string;
+  buzon: string;
+  obraId: string | null;
+  mensajes: MensajeDelHiloFila[];
+  /** Del más nuevo al más viejo; el primero que tenga `vigente` es el que se revisa. */
+  borradores: BorradorDelHiloFila[];
+  /** A quién se propone responder el borrador vigente (RF-46). */
+  destinatariosPropuestos: { para: string[]; copia: string[] } | null;
+  /**
+   * D9: la firma que llevaría la respuesta si quien mira la aprueba, para verla antes de enviar.
+   * `null` si no puede aprobar o el buzón no tiene obra.
+   */
+  firma: string | null;
+}
+
+/** `PATCH /api/panel/correo/borradores/:id` (RF-37, RF-38): el texto corregido del borrador. */
+export const correccionDeBorrador = z.object({
+  texto: z.string().trim().min(1, 'El borrador no puede quedar vacío.').max(20_000, 'El borrador pasa de 20 000 caracteres.'),
+});
+
+/**
+ * `POST /api/panel/correo/borradores/:id/descartar` (RF-40): por qué se descarta. Vacío pasa el
+ * contrato y lo rechaza la ruta (422), para decir qué falta.
+ */
+export const descarteDeBorrador = z.object({
+  motivo: z.string().max(1000).default(''),
+});
+
+/** `PATCH /api/panel/correo/buzones/:id` (RF-11, RF-12): la obra a la que pasa el buzón. */
+export const buzonAsociado = z.object({
+  obraId: textoObligatorio(64, 'la obra'),
+});
+
+/** `POST /api/panel/correo/lista-fija` (RF-19): un remitente o un dominio para la lista de una obra. */
+export const remitenteDeListaFija = z.object({
+  obraId: textoObligatorio(64, 'la obra'),
+  patron: textoObligatorio(320, 'la dirección o el dominio'),
+});
+
+/** Un buzón que todavía no tiene obra, para que la gerencia lo conecte (RF-11, RF-13). */
+export interface BuzonSinObraFila {
+  id: string;
+  ultimaEntregaEn: string | null;
+  correos: number;
+}
+
+/** Un remitente de la lista fija de una obra (RF-19). */
+export interface RemitenteDeListaFijaFila {
+  id: string;
+  patron: string;
+  agregadoPor: string;
+  agregadoEn: string;
+}
+
+/** Lo que responde la aprobación: la respuesta ya quedó por enviar (D7). */
+export interface EnvioAprobado {
+  envioId: string;
+  estado: 'por_enviar';
+  texto: string;
+  para: string[];
+  copia: string[];
+  adjuntos: string[];
+  aprobadoEn: string;
+}
+
+/**
+ * `PUT /api/integraciones/correo/adjuntos?buzon=&mensaje=&adjunto=` (RF-2, RF-3, RF-6): los bytes
+ * de un adjunto que la entrega pidió en `subir`. Van en la dirección para que un reintento repita
+ * la misma, y los bytes en el cuerpo, no en base64 dentro de un JSON.
+ */
+export const subidaDeAdjunto = z.object({
+  buzon: correoElectronico,
+  mensaje: textoObligatorio(200, 'el id del correo en Gmail'),
+  adjunto: textoObligatorio(200, 'la parte del adjunto'),
+});
 
 /*
  * ── Lo que corrige y aprueba el residente ──

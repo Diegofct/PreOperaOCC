@@ -150,6 +150,8 @@ export const MODULOS_DE_EMPRESA = [
   'aprobaciones',
   // Spec 052, RF-29, RF-36: los documentos del Drive de la obra. Solo en el menú de una obra.
   'drive',
+  // Spec 053, RF-33, RF-57: la bandeja del correo de la obra. Solo en el menú de una obra.
+  'correo',
 ] as const;
 export type ModuloDeEmpresa = (typeof MODULOS_DE_EMPRESA)[number];
 
@@ -692,6 +694,24 @@ const TABLA: Record<ModuloConPermiso, Record<Rol, readonly Accion[]>> = {
     director_obra: ['ver', 'listar', 'escribir'],
     administradora_elemental: NADA,
   },
+  // Spec 053, D2: la bandeja del correo la ven la gerencia, el director de proyectos, y el director de
+  // obra y el residente de esa obra (la obra la decide el alcance). `escribir` es corregir un borrador,
+  // pedir uno o que se redacte otra vez; `aprobar` es enviar la respuesta o descartarla, que el residente
+  // no hace (RF-39, RF-40); `activar`, asociar el buzón a una obra, solo la gerencia (RF-12). Nadie anula:
+  // lo enviado es evidencia y no se toca (RF-51).
+  correo: {
+    admin: ['ver', 'listar', 'escribir', 'activar', 'aprobar'],
+    residente: ['ver', 'listar', 'escribir'],
+    operador: NADA,
+    almacenista: NADA,
+    encargado_planta: NADA,
+    laboratorista: NADA,
+    encargado_occ: NADA,
+    auxiliar_administrativa: NADA,
+    director_proyectos: ['ver', 'listar', 'escribir', 'aprobar'],
+    director_obra: ['ver', 'listar', 'escribir', 'aprobar'],
+    administradora_elemental: NADA,
+  },
 };
 
 /** ¿Este rol puede hacer esta acción sobre este módulo? */
@@ -902,6 +922,14 @@ const QUE_SE_INTENTABA_EN: Partial<Record<ModuloConPermiso, Partial<Record<Accio
     escribir: 'pedir que se vuelva a leer un documento del Drive',
     activar: 'asociar una carpeta del Drive a una obra',
   },
+  // Spec 053.
+  correo: {
+    ver: 'ver el correo de la obra',
+    listar: 'ver el correo de la obra',
+    escribir: 'corregir un borrador de respuesta',
+    aprobar: 'enviar ni descartar una respuesta',
+    activar: 'asociar un buzón de correo a una obra',
+  },
   // Spec 044.
   plan_semanal: {
     ver: 'ver el plan semanal de la obra',
@@ -1029,6 +1057,7 @@ const NOMBRE_DE_MODULO: Record<ModuloConPermiso, string> = {
   plan_semanal: 'Plan semanal',
   aprobaciones: 'Requisiciones por aprobar',
   drive: 'Drive de la obra',
+  correo: 'Correo de la obra',
 };
 
 /**

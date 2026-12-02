@@ -85,6 +85,8 @@ const ICONOS: Record<string, NombreDeIcono> = {
   documentos: 'documentos',
   // Spec 052: la hoja de las tarjetas de documento.
   drive: 'archivo',
+  // Spec 053: el sobre.
+  correo: 'correo',
   licitaciones: 'licitaciones',
   bitacora: 'bitacoras',
   calidad: 'laboratorio',

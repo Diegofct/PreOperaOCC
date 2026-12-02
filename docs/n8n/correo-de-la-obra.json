@@ -1,0 +1,1168 @@
+{
+  "name": "Kontrola - Correo de la obra",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "correo-1",
+      "name": "Ejecutar a mano"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ],
+      "id": "correo-2",
+      "name": "Cada 5 minutos"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "Ajustes-kontrola",
+              "name": "kontrola",
+              "value": "https://occ.licitapp-elementaling.cloud",
+              "type": "string"
+            },
+            {
+              "id": "ajuste-dias",
+              "name": "dias",
+              "value": 2,
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        100
+      ],
+      "id": "correo-3",
+      "name": "Ajustes"
+    },
+    {
+      "parameters": {
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        100
+      ],
+      "id": "correo-4",
+      "name": "Perfil del buzón",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "correoDeLaObraGoogle",
+          "name": "Google — Correo de la obra"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "=newer_than:{{ $('Ajustes').first().json.dias }}d -in:chats -in:drafts"
+            },
+            {
+              "name": "maxResults",
+              "value": "500"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "pageToken",
+                    "value": "={{ $response.body.nextPageToken }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.nextPageToken }}",
+              "limitPagesFetched": true,
+              "maxRequests": 10
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        100
+      ],
+      "id": "correo-5",
+      "name": "Correos de los últimos días",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "correoDeLaObraGoogle",
+          "name": "Google — Correo de la obra"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Un item por correo. Sin correos, uno vacío: la entrega se manda igual, para que Kontrola anote\n// que n8n sigue vivo (la «última entrega» de la bandeja, RF-43).\nconst ids = $input.all().flatMap((i) => (i.json.messages || []).map((m) => m.id));\nreturn ids.length ? [...new Set(ids)].map((id) => ({ json: { id } })) : [{ json: { vacio: true } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        100
+      ],
+      "id": "correo-6",
+      "name": "Ids"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "hay-correos",
+              "leftValue": "={{ $json.vacio }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        100
+      ],
+      "id": "correo-7",
+      "name": "¿Hay correos?"
+    },
+    {
+      "parameters": {
+        "url": "=https://gmail.googleapis.com/gmail/v1/users/me/messages/{{ $json.id }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "format",
+              "value": "full"
+            }
+          ]
+        },
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 20,
+              "batchInterval": 1000
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "id": "correo-8",
+      "name": "Leer cada correo",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "correoDeLaObraGoogle",
+          "name": "Google — Correo de la obra"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Convierte los correos de Gmail (formato `full`) en la entrega de Kontrola (`entregaDelCorreo`).\n// Guarda aparte, por correo y por parte, cómo bajar cada adjunto: Kontrola los pide por la parte\n// (`partId`), que no cambia; el `attachmentId` de Gmail cambia en cada consulta (spec 053, T9).\nconst buzon = $('Perfil del buzón').first().json.emailAddress.toLowerCase();\nconst texto64 = (d) => Buffer.from(String(d).replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');\nconst sinHtml = (h) => h\n  .replace(/<style[\\s\\S]*?<\\/style>/gi, '')\n  .replace(/<script[\\s\\S]*?<\\/script>/gi, '')\n  .replace(/<br\\s*\\/?>/gi, '\\n')\n  .replace(/<\\/(p|div|tr|li|h\\d)>/gi, '\\n')\n  .replace(/<[^>]+>/g, '')\n  .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '\"').replace(/&#39;/g, \"'\")\n  .replace(/\\n{3,}/g, '\\n\\n')\n  .trim();\n// «Pérez, Juan» <x@y.co>, otra@z.co → dos direcciones: la coma dentro de comillas no separa.\nfunction direcciones(valor) {\n  if (!valor) return [];\n  const fuera = [];\n  let actual = '', comillas = false, angulos = 0;\n  for (const c of valor) {\n    if (c === '\"') comillas = !comillas;\n    if (c === '<') angulos++;\n    if (c === '>') angulos--;\n    if (c === ',' && !comillas && angulos <= 0) { if (actual.trim()) fuera.push(actual.trim()); actual = ''; continue; }\n    actual += c;\n  }\n  if (actual.trim()) fuera.push(actual.trim());\n  return fuera.slice(0, 200);\n}\nconst ENCABEZADOS = ['message-id', 'in-reply-to', 'references', 'auto-submitted', 'x-autoreply', 'x-autorespond', 'precedence'];\n\nconst mensajes = [];\nconst comoBajar = {};\nfor (const item of $input.all()) {\n  const m = item.json;\n  if (!m || !m.id || !m.payload) continue;\n  if ((m.labelIds || []).includes('DRAFT')) continue;\n  const cabeza = {};\n  for (const h of m.payload.headers || []) cabeza[h.name.toLowerCase()] = h.value;\n  const planos = [], htmls = [], adjuntos = [];\n  comoBajar[m.id] = {};\n  const recorrer = (parte) => {\n    if (!parte) return;\n    const cuerpo = parte.body || {};\n    if (parte.filename && (cuerpo.attachmentId || cuerpo.data)) {\n      const id = parte.partId || '0';\n      adjuntos.push({ id, nombre: parte.filename.slice(0, 500), mime: (parte.mimeType || 'application/octet-stream').slice(0, 200), tamano: Number(cuerpo.size || 0) });\n      comoBajar[m.id][id] = cuerpo.attachmentId ? { attachmentId: cuerpo.attachmentId } : { datos: cuerpo.data };\n    } else if (parte.mimeType === 'text/plain' && cuerpo.data) planos.push(texto64(cuerpo.data));\n    else if (parte.mimeType === 'text/html' && cuerpo.data) htmls.push(sinHtml(texto64(cuerpo.data)));\n    for (const p of parte.parts || []) recorrer(p);\n  };\n  recorrer(m.payload);\n  const encabezados = {};\n  for (const nombre of ENCABEZADOS) if (cabeza[nombre]) encabezados[nombre] = String(cabeza[nombre]).slice(0, 2000);\n  mensajes.push({\n    gmailId: m.id,\n    hiloId: m.threadId,\n    de: (cabeza['from'] || '(sin remitente)').slice(0, 1000),\n    para: direcciones(cabeza['to']),\n    copia: direcciones(cabeza['cc']),\n    asunto: cabeza['subject'] || '',\n    fecha: new Date(Number(m.internalDate)).toISOString(),\n    texto: (planos.join('\\n').trim() || htmls.join('\\n').trim()).slice(0, 100000),\n    encabezados,\n    etiquetas: (m.labelIds || []).slice(0, 100),\n    adjuntos: adjuntos.slice(0, 100),\n  });\n}\n// Gmail lista del más nuevo al más viejo; la entrega admite 500.\nreturn [{ json: { entrega: { buzon, mensajes: mensajes.slice(0, 500) }, comoBajar } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        100
+      ],
+      "id": "correo-9",
+      "name": "Armar entrega"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Ajustes').first().json.kontrola }}/api/integraciones/correo/mensajes",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.entrega) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1760,
+        100
+      ],
+      "id": "correo-10",
+      "name": "Entregar correos",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "correoDeLaObraKontrola",
+          "name": "Kontrola — Correo de la obra"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Lo que Kontrola pidió subir, con cómo bajarlo de Gmail. Hasta 15 por vuelta: lo demás se vuelve a\n// pedir en la siguiente, como en el Drive, para no juntar cientos de megas en la memoria de n8n.\nconst { comoBajar, entrega } = $('Armar entrega').first().json;\nconst subir = $json.subir || [];\nconst fuera = [];\nfor (const p of subir) {\n  const forma = (comoBajar[p.mensaje] || {})[p.adjunto];\n  if (!forma) continue;\n  const msg = entrega.mensajes.find((m) => m.gmailId === p.mensaje);\n  const adj = msg ? msg.adjuntos.find((a) => a.id === p.adjunto) : null;\n  fuera.push({ json: { buzon: entrega.buzon, mensaje: p.mensaje, adjunto: p.adjunto, nombre: adj ? adj.nombre : 'adjunto', mime: adj ? adj.mime : 'application/octet-stream', ...forma } });\n  if (fuera.length === 15) break;\n}\nreturn fuera;\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1980,
+        100
+      ],
+      "id": "correo-11",
+      "name": "Adjuntos pedidos"
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2200,
+        100
+      ],
+      "id": "correo-12",
+      "name": "De a uno"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.attachmentId ? 'https://gmail.googleapis.com/gmail/v1/users/me/messages/' + $json.mensaje + '/attachments/' + $json.attachmentId : 'https://gmail.googleapis.com/gmail/v1/users/me/profile' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        200
+      ],
+      "id": "correo-13",
+      "name": "Bajar de Gmail",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "correoDeLaObraGoogle",
+          "name": "Google — Correo de la obra"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Gmail entrega el adjunto en base64url dentro de un JSON; Kontrola lo quiere como bytes.\nconst pedido = $('De a uno').first().json;\nconst datos = pedido.datos || $json.data;\nif (!datos) return [{ json: { ...pedido, sinDatos: true } }];\nconst base64 = String(datos).replace(/-/g, '+').replace(/_/g, '/');\nreturn [{ json: pedido, binary: { data: { data: base64, mimeType: pedido.mime, fileName: pedido.nombre } } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2640,
+        200
+      ],
+      "id": "correo-14",
+      "name": "A bytes"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Ajustes').first().json.kontrola }}/api/integraciones/correo/adjuntos",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "PUT",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "buzon",
+              "value": "={{ $('De a uno').first().json.buzon }}"
+            },
+            {
+              "name": "mensaje",
+              "value": "={{ $('De a uno').first().json.mensaje }}"
+            },
+            {
+              "name": "adjunto",
+              "value": "={{ $('De a uno').first().json.adjunto }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "={{ $('De a uno').first().json.mime }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "binaryData",
+        "inputDataFieldName": "data",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2860,
+        200
+      ],
+      "id": "correo-15",
+      "name": "Subir a Kontrola",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "correoDeLaObraKontrola",
+          "name": "Kontrola — Correo de la obra"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "2-59/5 * * * *"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        500
+      ],
+      "id": "correo-16",
+      "name": "Pulso cada 5 minutos"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "Ajustes del pulso-kontrola",
+              "name": "kontrola",
+              "value": "https://occ.licitapp-elementaling.cloud",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        500
+      ],
+      "id": "correo-17",
+      "name": "Ajustes del pulso"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.kontrola }}/api/integraciones/correo/pulso",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {
+          "timeout": 330000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        500
+      ],
+      "id": "correo-18",
+      "name": "Clasificar y redactar",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "correoDeLaObraKontrola",
+          "name": "Kontrola — Correo de la obra"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "* * * * *"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        800
+      ],
+      "id": "correo-19",
+      "name": "Salida cada minuto"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "Ajustes de la salida-kontrola",
+              "name": "kontrola",
+              "value": "https://occ.licitapp-elementaling.cloud",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        800
+      ],
+      "id": "correo-20",
+      "name": "Ajustes de la salida"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.kontrola }}/api/integraciones/correo/salida",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        800
+      ],
+      "id": "correo-21",
+      "name": "Recoger lo aprobado",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "correoDeLaObraKontrola",
+          "name": "Kontrola — Correo de la obra"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Un item por respuesta aprobada. Kontrola ya las pasó a «enviando»: si n8n se cae aquí, a los\n// 15 minutos quedan «No se envió» y alguien las reintenta desde el panel (RF-52, RF-53).\nreturn ($json.envios || []).map((e) => ({ json: e }));\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        800
+      ],
+      "id": "correo-22",
+      "name": "Envíos"
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        880,
+        800
+      ],
+      "id": "correo-23",
+      "name": "De a uno (salida)"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Un item por adjunto que hay que bajar de Kontrola; sin adjuntos, uno que lo dice.\nconst e = $json;\nreturn e.adjuntos.length\n  ? e.adjuntos.map((a) => ({ json: { envioId: e.id, adjunto: a.id, nombre: a.nombre, mime: a.mime } }))\n  : [{ json: { envioId: e.id, sinAdjuntos: true } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        900
+      ],
+      "id": "correo-24",
+      "name": "Adjuntos del envío"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "lleva-adjuntos",
+              "leftValue": "={{ $json.sinAdjuntos }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1320,
+        900
+      ],
+      "id": "correo-25",
+      "name": "¿Lleva adjuntos?"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Ajustes de la salida').first().json.kontrola }}/api/integraciones/correo/salida/{{ $json.envioId }}/adjuntos/{{ $json.adjunto }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "data"
+            }
+          },
+          "timeout": 300000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1540,
+        820
+      ],
+      "id": "correo-26",
+      "name": "Bajar adjunto de Kontrola",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "correoDeLaObraKontrola",
+          "name": "Kontrola — Correo de la obra"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// El correo de respuesta en MIME, como lo pide `users.messages.send`: en el mismo hilo (`threadId`\n// + `In-Reply-To`/`References`, RF-45), con el texto tal como lo aprobaron y los adjuntos.\nconst e = $('De a uno (salida)').first().json;\nconst b64 = (texto) => Buffer.from(texto, 'utf8').toString('base64');\nconst enLineas = (s) => s.replace(/.{1,76}/g, '$&\\r\\n');\nconst palabra = (s) => /^[\\x20-\\x7e]*$/.test(s) ? s : `=?UTF-8?B?${b64(s)}?=`;\nconst items = $input.all();\nconst adjuntos = [];\nfor (let i = 0; i < items.length; i++) {\n  const it = items[i];\n  if (it.json.sinAdjuntos) continue;\n  if (!it.binary || !it.binary.data) {\n    return [{ json: { envioId: e.id, falla: `No se pudo bajar de Kontrola el adjunto «${it.json.nombre || it.json.adjunto}».` } }];\n  }\n  const bytes = await this.helpers.getBinaryDataBuffer(i, 'data');\n  adjuntos.push({ nombre: it.json.nombre, mime: it.json.mime, base64: bytes.toString('base64') });\n}\nconst cabeza = [\n  `To: ${e.para.join(', ')}`,\n  ...(e.copia.length ? [`Cc: ${e.copia.join(', ')}`] : []),\n  `Subject: ${palabra(e.asunto)}`,\n  ...(e.mensajeId ? [`In-Reply-To: ${e.mensajeId}`, `References: ${e.mensajeId}`] : []),\n  'MIME-Version: 1.0',\n];\nlet cuerpo;\nif (!adjuntos.length) {\n  cuerpo = [...cabeza, 'Content-Type: text/plain; charset=\"UTF-8\"', 'Content-Transfer-Encoding: base64', '', enLineas(b64(e.texto))].join('\\r\\n');\n} else {\n  const limite = `kontrola-${e.id}`;\n  const partes = [\n    `--${limite}`, 'Content-Type: text/plain; charset=\"UTF-8\"', 'Content-Transfer-Encoding: base64', '', enLineas(b64(e.texto)),\n  ];\n  for (const a of adjuntos) {\n    partes.push(\n      `--${limite}`,\n      `Content-Type: ${a.mime}; name=\"${palabra(a.nombre)}\"`,\n      `Content-Disposition: attachment; filename*=UTF-8''${encodeURIComponent(a.nombre)}`,\n      'Content-Transfer-Encoding: base64', '', enLineas(a.base64),\n    );\n  }\n  partes.push(`--${limite}--`, '');\n  cuerpo = [...cabeza, `Content-Type: multipart/mixed; boundary=\"${limite}\"`, '', ...partes].join('\\r\\n');\n}\nconst raw = Buffer.from(cuerpo, 'utf8').toString('base64').replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');\nreturn [{ json: { envioId: e.id, threadId: e.hiloId, raw } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        900
+      ],
+      "id": "correo-27",
+      "name": "Armar respuesta"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "se-pudo",
+              "leftValue": "={{ $json.raw }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "looseTypeValidation": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        900
+      ],
+      "id": "correo-28",
+      "name": "¿Se pudo armar?"
+    },
+    {
+      "parameters": {
+        "url": "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "gmailOAuth2",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ raw: $json.raw, threadId: $json.threadId }) }}",
+        "options": {
+          "timeout": 120000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        820
+      ],
+      "id": "correo-29",
+      "name": "Enviar por Gmail",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "correoDeLaObraGoogle",
+          "name": "Google — Correo de la obra"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Ajustes de la salida').first().json.kontrola }}/api/integraciones/correo/salida",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ id: $('Armar respuesta').first().json.envioId, gmailId: $json.id }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2420,
+        740
+      ],
+      "id": "correo-30",
+      "name": "Confirmar enviado",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "correoDeLaObraKontrola",
+          "name": "Kontrola — Correo de la obra"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Lo que dijo Gmail (o por qué no se armó), en una línea que se lea en el panel («No se envió», RF-52).\nconst armado = $('Armar respuesta').first().json;\nconst e = $json.error;\nconst texto = armado.falla\n  || (e && (e.description || e.message)) || (typeof e === 'string' ? e : '')\n  || 'Gmail no aceptó el envío.';\nreturn [{ json: { id: armado.envioId, error: `Gmail: ${String(texto)}`.slice(0, 2000) } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        940
+      ],
+      "id": "correo-31",
+      "name": "Motivo del error"
+    },
+    {
+      "parameters": {
+        "url": "={{ $('Ajustes de la salida').first().json.kontrola }}/api/integraciones/correo/salida",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "method": "POST",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        940
+      ],
+      "id": "correo-32",
+      "name": "Confirmar error",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "correoDeLaObraKontrola",
+          "name": "Kontrola — Correo de la obra"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "content": "## Kontrola — Correo de la obra (spec 053)\n\n**Entrada** cada 5 min: los correos de los últimos días (recibidos y enviados) a Kontrola, y los adjuntos que pida.\n\n**Pulso** a los minutos 2, 7, 12…: Kontrola clasifica y redacta.\n\n**Salida** cada minuto: envía lo aprobado en el mismo hilo y confirma.\n\nAjuste `kontrola` en los tres nodos de Ajustes. Guía: `docs/integracion-correo.md`.",
+        "height": 300,
+        "width": 420
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -500,
+        0
+      ],
+      "id": "correo-33",
+      "name": "Nota"
+    }
+  ],
+  "connections": {
+    "Ejecutar a mano": {
+      "main": [
+        [
+          {
+            "node": "Ajustes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cada 5 minutos": {
+      "main": [
+        [
+          {
+            "node": "Ajustes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ajustes": {
+      "main": [
+        [
+          {
+            "node": "Perfil del buzón",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Perfil del buzón": {
+      "main": [
+        [
+          {
+            "node": "Correos de los últimos días",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Correos de los últimos días": {
+      "main": [
+        [
+          {
+            "node": "Ids",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ids": {
+      "main": [
+        [
+          {
+            "node": "¿Hay correos?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Hay correos?": {
+      "main": [
+        [
+          {
+            "node": "Leer cada correo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Armar entrega",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Leer cada correo": {
+      "main": [
+        [
+          {
+            "node": "Armar entrega",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Armar entrega": {
+      "main": [
+        [
+          {
+            "node": "Entregar correos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Entregar correos": {
+      "main": [
+        [
+          {
+            "node": "Adjuntos pedidos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Adjuntos pedidos": {
+      "main": [
+        [
+          {
+            "node": "De a uno",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "De a uno": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Bajar de Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bajar de Gmail": {
+      "main": [
+        [
+          {
+            "node": "A bytes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A bytes": {
+      "main": [
+        [
+          {
+            "node": "Subir a Kontrola",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Subir a Kontrola": {
+      "main": [
+        [
+          {
+            "node": "De a uno",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pulso cada 5 minutos": {
+      "main": [
+        [
+          {
+            "node": "Ajustes del pulso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ajustes del pulso": {
+      "main": [
+        [
+          {
+            "node": "Clasificar y redactar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Salida cada minuto": {
+      "main": [
+        [
+          {
+            "node": "Ajustes de la salida",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ajustes de la salida": {
+      "main": [
+        [
+          {
+            "node": "Recoger lo aprobado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recoger lo aprobado": {
+      "main": [
+        [
+          {
+            "node": "Envíos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Envíos": {
+      "main": [
+        [
+          {
+            "node": "De a uno (salida)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "De a uno (salida)": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Adjuntos del envío",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Adjuntos del envío": {
+      "main": [
+        [
+          {
+            "node": "¿Lleva adjuntos?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Lleva adjuntos?": {
+      "main": [
+        [
+          {
+            "node": "Bajar adjunto de Kontrola",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Armar respuesta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Bajar adjunto de Kontrola": {
+      "main": [
+        [
+          {
+            "node": "Armar respuesta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Armar respuesta": {
+      "main": [
+        [
+          {
+            "node": "¿Se pudo armar?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Se pudo armar?": {
+      "main": [
+        [
+          {
+            "node": "Enviar por Gmail",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Motivo del error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar por Gmail": {
+      "main": [
+        [
+          {
+            "node": "Confirmar enviado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Motivo del error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Motivo del error": {
+      "main": [
+        [
+          {
+            "node": "Confirmar error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirmar enviado": {
+      "main": [
+        [
+          {
+            "node": "De a uno (salida)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirmar error": {
+      "main": [
+        [
+          {
+            "node": "De a uno (salida)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none"
+  },
+  "pinData": {},
+  "active": false
+}
