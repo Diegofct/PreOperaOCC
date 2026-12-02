@@ -15,6 +15,7 @@ import {
   requisicionesOcc,
   requisicionOccImportaciones,
 } from '@/db/servidor/esquema';
+import { adjuntoDelCorreoAlAlcance } from '@/features/correo/servidor/buzones';
 import { archivoGeneradoAlAlcance } from '@/features/asistente/servidor/conversaciones';
 import { disposicionDelArchivo, documentoAlAlcance } from '@/features/documentos/servidor/documentos';
 import { leer } from '@/features/media/servidor/almacen';
@@ -105,6 +106,12 @@ export async function GET(peticion: Request, { id }: { id: string }) {
       const documento = await versionDelDriveAlAlcance(sesion, fila.duenoId);
       if (!documento) return noEncontrado('ese archivo');
       nombreArchivo = documento.nombre;
+    } else if (fila.duenoTipo === 'correo') {
+      // Spec 053, RF-3, RF-58: un adjunto de un correo de la obra, a quien ve el correo de esa obra.
+      // Sale con el nombre del adjunto, para abrirlo o descargarlo.
+      const adjunto = await adjuntoDelCorreoAlAlcance(sesion, fila.duenoId);
+      if (!adjunto) return noEncontrado('ese archivo');
+      nombreArchivo = adjunto.nombre;
     } else if (fila.duenoTipo === 'almacen') {
       // Spec 042, RF-47, RF-92 a RF-95: el documento original de una importación, solo confirmada
       // y a quien puede ver el Almacén de esa obra. Una descartada o a medio revisar no sale.

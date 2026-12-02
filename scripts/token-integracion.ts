@@ -1,15 +1,16 @@
 /**
- * Emite un token para una integración de n8n: WhatsApp (spec 021) o el Drive de la obra
- * (spec 052). Cada una tiene el suyo: el de una no abre la otra.
+ * Emite un token para una integración de n8n: WhatsApp (spec 021), el Drive de la obra
+ * (spec 052) o el correo de la obra (spec 053). Cada una tiene el suyo: el de una no abre otra.
  *
  *   npx tsx scripts/token-integracion.ts          # WhatsApp
  *   npx tsx scripts/token-integracion.ts drive    # el Drive de la obra
+ *   npx tsx scripts/token-integracion.ts correo   # el correo de la obra
  *
  * Imprime dos líneas:
  *
  *  · `TOKEN=…` — va en n8n, en la credencial que manda `Authorization: Bearer …`.
  *    **No se guarda en ningún otro sitio**: si se pierde, se emite otro.
- *  · `TOKEN_INTEGRACION_WHATSAPP=…` (o `TOKEN_INTEGRACION_DRIVE=…`) — el hash; va en el `.env` del servidor
+ *  · `TOKEN_INTEGRACION_WHATSAPP=…` (o `_DRIVE`, o `_CORREO`) — el hash; va en el `.env` del servidor
  *    (el de desarrollo o el del VPS). Es lo único que el servidor conoce.
  *
  * Emitir uno nuevo y cambiar el hash en el `.env` revoca el anterior: n8n deja de
@@ -25,6 +26,7 @@ import { aHex } from '../src/shared/cripto/formato-pbkdf2';
 const VARIABLES: Record<string, VariableDeIntegracion> = {
   whatsapp: 'TOKEN_INTEGRACION_WHATSAPP',
   drive: 'TOKEN_INTEGRACION_DRIVE',
+  correo: 'TOKEN_INTEGRACION_CORREO',
 };
 
 async function principal() {

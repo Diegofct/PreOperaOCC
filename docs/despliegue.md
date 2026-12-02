@@ -24,7 +24,18 @@ el compose y el perfil de compilación del APK. Aquí empieza lo que toca máqui
 bucle local, como manda `compose.yaml`—. En `/opt/preoperaocc` están el `compose.yaml`
 (idéntico al del repositorio, byte a byte) y el `.env` con permisos `600`.
 
-**El dominio es `occ.licitapp-elementaling.cloud`.**
+**El dominio es `kontrola.grupohs.co`** *(desde el 2026-11-27)*. El de antes,
+`occ.licitapp-elementaling.cloud`, tiene su propio bloque en Caddy: las páginas **redirigen** (301)
+a la nueva, pero `/api/*` sigue atendiendo ahí, porque el APK instalado y los flujos de n8n aún
+llaman a esa dirección y un POST redirigido se pierde. Cuando los dos apunten a la nueva, ese
+bloque se borra. El DNS está en
+Cloudflare con la nube **gris** («DNS only»): con la naranja, Cloudflare corta a los 100 s y el
+pulso del Drive tarda hasta 4 min y medio. El respaldo del Caddyfile de antes del cambio es
+`/opt/licitapp/licitapp-deploy/Caddyfile.antes-de-grupohs` (y `.antes-de-redirigir`, el del paso intermedio).
+
+> **El Caddyfile se monta como archivo suelto**: editarlo con `sed -i` o con un editor que
+> reemplace el archivo cambia el inodo y el contenedor sigue viendo el viejo. Se escribe encima
+> (`cat nuevo > Caddyfile`), se valida con `caddy validate` y se recarga con `caddy reload`.
 
 ### El vecino, y por qué el proxy no es lo que decía este documento
 
@@ -568,6 +579,55 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://occ.licitapp-elementali
 
 Un 404 es una imagen vieja, sin las rutas del Drive. Un 500, casi siempre la migración `0051` sin
 aplicar en `preoperaocc`.
+
+---
+
+## La integración del correo *(spec 053, desplegada el 2026-11-26)*
+
+n8n lee el Gmail de la obra, se lo entrega a Kontrola y envía lo que alguien aprobó en el panel. Cómo se
+autoriza el Gmail está en **`docs/integracion-correo.md`**; aquí va solo lo del servidor y lo que costó.
+
+**Las dos variables**, en el `.env` de `/opt/preoperaocc` (respaldo del anterior en `.env.antes_053_2026-11-26`):
+
+- `TOKEN_INTEGRACION_CORREO`: el hash que imprime `npx tsx scripts/token-integracion.ts correo`. El token
+  solo existe dentro de la credencial «Kontrola — Correo de la obra» del n8n del VPS.
+- `CORREO_REDACCION_ACTIVA`: el freno de la IA del correo. Con `0` entran los correos sin gastar y quedan
+  «Esperando redacción». Con `1` se clasifican y se redactan, a unos 0,06 USD por correo que se responde.
+
+`compose.yaml` las declara desde la 053 (respaldo del anterior en `compose.yaml.antes_053_2026-11-26`).
+
+**El n8n del VPS no está expuesto:** escucha solo en `127.0.0.1:5678`. Para autorizar el Gmail desde el
+navegador se abre un túnel desde la máquina de desarrollo y se entra por `http://localhost:5678`. Antes hay
+que parar el n8n local, que usa el mismo puerto:
+
+```sh
+docker stop n8n-evolutionapi-n8n-1
+ssh -i ~/.ssh/preoperaocc_vps -N -L 5678:127.0.0.1:5678 root@179.199.132.56
+```
+
+Así la dirección de retorno de OAuth es la misma del n8n local (`http://localhost:5678/rest/oauth2-credential/callback`),
+y el cliente OAuth de Google sirve para los dos.
+
+**La app de Google sigue «en prueba»**, con `consorciomagdalena787@gmail.com` como usuario de prueba. Por
+eso **la autorización vence a los 7 días**. «Publicar app» está apagado hasta completar la marca, y casi
+seguro falta una página principal y una política de privacidad públicas. Mientras tanto, cada semana hay que
+volver a pulsar «Sign in with Google» en la credencial, por el túnel.
+
+**El flujo se enciende** con `n8n publish:workflow --id=KontrolaCorreo053` dentro del contenedor, y
+`docker compose restart n8n` en `/opt/occ-whatsapp`. El reinicio corta el WhatsApp unos segundos. Respaldo de
+los flujos de antes: `/opt/occ-whatsapp/respaldos/todos_antes_053_2026-11-26.json`.
+
+**El `Dockerfile` sube el tope de memoria de Node a 6 GB para empaquetar.** Desde la 053, `expo export`
+moría con «JavaScript heap out of memory» con el tope por defecto. Y la construcción necesita disco libre:
+el 2026-11-26 llenó el disco C: y colgó Docker. Si eso pasa, se reinicia Docker Desktop y se corre
+`docker builder prune -f`.
+
+**Comprobar sin credenciales:**
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' -X POST https://occ.licitapp-elementaling.cloud/api/integraciones/correo/pulso \
+  -H 'Authorization: Bearer inventado'      # debe dar 401, nunca 500 ni 404
+```
 
 ---
 

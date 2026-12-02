@@ -77,6 +77,7 @@ import { HORARIO_PROPUESTO, type HorarioDeObra } from '../../shared/rules/horas'
 import type { SeccionesSinRegistro } from '../../shared/rules/parte';
 import { CLASES_CON_INTERVALO, CLASES_DE_MANTENIMIENTO } from '../../shared/rules/mantenimiento';
 import { ESTADOS_DE_LECTURA_DEL_DRIVE } from '../../shared/rules/drive';
+import { CLASIFICACIONES_DEL_CORREO, ESTADOS_DE_BORRADOR, ESTADOS_DE_ENVIO } from '../../shared/rules/correo';
 import type { ImpuestoDelContrato, IntegranteDelConsorcio } from '../../shared/rules/contrato';
 import { ESTADOS_DE_REGISTRO_DE_POLIZA } from '../../shared/rules/polizas';
 import { IDS_DE_ESTADOS_DE_SOLICITUD } from '../../shared/rules/compras';
@@ -191,6 +192,8 @@ export const duenoMedia = pgEnum('dueno_media', [
   'requisicion_occ',
   // Spec 052: la copia de una versión de un archivo del Drive de la obra, con `dueno_id` = la versión.
   'drive',
+  // Spec 053: la copia de un adjunto de un correo de la obra, con `dueno_id` = el adjunto.
+  'correo',
 ]);
 export const propositoMedia = pgEnum('proposito_media', [
   'hallazgo',
@@ -3502,6 +3505,260 @@ export const driveFragmentos = pgTable(
   (t) => [
     uniqueIndex('ux_drive_fragmento').on(t.versionId, t.orden),
     index('ix_drive_fragmento_buscable').using('gin', t.buscable),
+  ],
+);
+
+/* ------------------------------------------------------------------------ */
+/* El correo de la obra (solo del servidor, spec 053)                         */
+/* ------------------------------------------------------------------------ */
+
+export const clasificacionCorreo = pgEnum('clasificacion_correo', CLASIFICACIONES_DEL_CORREO);
+export const estadoBorradorCorreo = pgEnum('estado_borrador_correo', ESTADOS_DE_BORRADOR);
+export const estadoEnvioCorreo = pgEnum('estado_envio_correo', ESTADOS_DE_ENVIO);
+
+/**
+ * Un buzón de Gmail y la obra a la que pertenece (RF-11 a RF-15), como `drive_carpetas`: el id
+ * es la dirección, y el buzón se crea solo en la primera entrega, sin obra. `conectado_desde` es
+ * esa primera entrega: lo anterior es historial y no lleva borrador (RF-8, RF-9). **Un buzón,
+ * una obra**: el índice único parcial lo hace cumplir aunque dos asociaciones lleguen a la vez.
+ */
+export const correoBuzones = pgTable(
+  'correo_buzones',
+  {
+    id: text('id').primaryKey(),
+    obraId: text('obra_id').references(() => obras.id),
+    asociadoPor: text('asociado_por').references(() => usuarios.id),
+    asociadoEn: timestamp('asociado_en', { withTimezone: true, mode: 'date' }),
+    conectadoDesde: timestamp('conectado_desde', { withTimezone: true, mode: 'date' })
+      .notNull()
+      .default(sql`now()`),
+    /** La última entrega recibida, para notar si la integración dejó de mandar (RF-43). */
+    ultimaEntregaEn: timestamp('ultima_entrega_en', { withTimezone: true, mode: 'date' }),
+    creadoEn: creadoEn(),
+    actualizadoEn: actualizadoEn(),
+  },
+  (t) => [uniqueIndex('ux_correo_buzon_obra').on(t.obraId).where(sql`obra_id is not null`)],
+);
+
+/**
+ * Los remitentes que siempre llevan borrador (RF-18, RF-19): una dirección o `@dominio`, ya
+ * normalizado. Va por obra y no por buzón: si la obra cambia de buzón, la lista se queda. La
+ * baja es lógica (principio 4), y el índice único parcial deja volver a agregar lo dado de baja.
+ */
+export const correoListaFija = pgTable(
+  'correo_lista_fija',
+  {
+    id: text('id').primaryKey(),
+    obraId: text('obra_id')
+      .notNull()
+      .references(() => obras.id),
+    patron: text('patron').notNull(),
+    agregadoPor: text('agregado_por')
+      .notNull()
+      .references(() => usuarios.id),
+    creadoEn: creadoEn(),
+    eliminadoEn: timestamp('eliminado_en', { withTimezone: true, mode: 'date' }),
+    eliminadoPor: text('eliminado_por').references(() => usuarios.id),
+  },
+  (t) => [
+    uniqueIndex('ux_correo_lista_fija').on(t.obraId, t.patron).where(sql`eliminado_en is null`),
+    check('ck_correo_lista_fija_patron', sql`length(trim(${t.patron})) > 0`),
+  ],
+);
+
+/** Un hilo de Gmail (RF-7). El índice único es la idempotencia de la entrada. */
+export const correoHilos = pgTable(
+  'correo_hilos',
+  {
+    id: text('id').primaryKey(),
+    buzonId: text('buzon_id')
+      .notNull()
+      .references(() => correoBuzones.id),
+    gmailHiloId: text('gmail_hilo_id').notNull(),
+    asunto: text('asunto').notNull().default(''),
+    ultimoMensajeEn: timestamp('ultimo_mensaje_en', { withTimezone: true, mode: 'date' }).notNull(),
+    creadoEn: creadoEn(),
+    actualizadoEn: actualizadoEn(),
+  },
+  (t) => [uniqueIndex('ux_correo_hilo').on(t.buzonId, t.gmailHiloId), index('ix_correo_hilo_ultimo').on(t.ultimoMensajeEn)],
+);
+
+/**
+ * Un correo del hilo, recibido o salido del buzón (RF-1, RF-10). El índice único es la
+ * idempotencia: el mismo correo dos veces cae sobre la misma fila (RF-6). `saliente` es lo que
+ * escribió el buzón, desde Kontrola o desde Gmail; `historial`, lo anterior a la conexión, que
+ * no lleva borrador (RF-9). La clasificación solo se llena en los entrantes que no son
+ * historial; `clasificando_desde` marca el que un pulso tomó, para que otro no lo tome igual.
+ * Un correo no se edita ni se borra (RF-60).
+ */
+export const correoMensajes = pgTable(
+  'correo_mensajes',
+  {
+    id: text('id').primaryKey(),
+    hiloId: text('hilo_id')
+      .notNull()
+      .references(() => correoHilos.id),
+    gmailId: text('gmail_id').notNull(),
+    de: text('de').notNull(),
+    para: text('para').array().notNull().default(sql`'{}'::text[]`),
+    copia: text('copia').array().notNull().default(sql`'{}'::text[]`),
+    asunto: text('asunto').notNull().default(''),
+    fecha: timestamp('fecha', { withTimezone: true, mode: 'date' }).notNull(),
+    texto: text('texto').notNull().default(''),
+    /** Los encabezados que sirven: `Message-ID`, `In-Reply-To`, `Auto-Submitted`… */
+    encabezados: jsonb('encabezados').$type<Record<string, string>>().notNull().default({}),
+    etiquetas: text('etiquetas').array().notNull().default(sql`'{}'::text[]`),
+    saliente: boolean('saliente').notNull().default(false),
+    historial: boolean('historial').notNull().default(false),
+    clasificacion: clasificacionCorreo('clasificacion').notNull().default('pendiente'),
+    motivoClasificacion: text('motivo_clasificacion'),
+    porListaFija: boolean('por_lista_fija').notNull().default(false),
+    clasificandoDesde: timestamp('clasificando_desde', { withTimezone: true, mode: 'date' }),
+    tokensEntrada: integer('tokens_entrada').notNull().default(0),
+    tokensSalida: integer('tokens_salida').notNull().default(0),
+    creadoEn: creadoEn(),
+    actualizadoEn: actualizadoEn(),
+  },
+  (t) => [
+    uniqueIndex('ux_correo_mensaje').on(t.hiloId, t.gmailId),
+    index('ix_correo_mensaje_clasificacion').on(t.clasificacion),
+    index('ix_correo_mensaje_fecha').on(t.fecha),
+    check('ck_correo_mensaje_tokens', sql`${t.tokensEntrada} >= 0 and ${t.tokensSalida} >= 0`),
+  ],
+);
+
+/**
+ * Un adjunto de un correo (RF-2, RF-3). Se lee como una versión del Drive, con el mismo enum de
+ * lectura. Sin copia (`media_id` nulo) cuando pasa de 25 MB: se abre en Gmail. El índice único es
+ * la idempotencia de la subida.
+ */
+export const correoAdjuntos = pgTable(
+  'correo_adjuntos',
+  {
+    id: text('id').primaryKey(),
+    mensajeId: text('mensaje_id')
+      .notNull()
+      .references(() => correoMensajes.id),
+    gmailAdjuntoId: text('gmail_adjunto_id').notNull(),
+    nombre: text('nombre').notNull(),
+    mime: text('mime').notNull(),
+    bytes: bigint('bytes', { mode: 'number' }),
+    mediaId: text('media_id').references(() => media.id),
+    estado: estadoLecturaDrive('estado').notNull().default('pendiente'),
+    motivo: text('motivo'),
+    intentos: integer('intentos').notNull().default(0),
+    leyendoDesde: timestamp('leyendo_desde', { withTimezone: true, mode: 'date' }),
+    texto: text('texto'),
+    tokensEntrada: integer('tokens_entrada').notNull().default(0),
+    tokensSalida: integer('tokens_salida').notNull().default(0),
+    creadoEn: creadoEn(),
+    actualizadoEn: actualizadoEn(),
+  },
+  (t) => [
+    uniqueIndex('ux_correo_adjunto').on(t.mensajeId, t.gmailAdjuntoId),
+    index('ix_correo_adjunto_estado').on(t.estado),
+    check('ck_correo_adjunto_intentos', sql`${t.intentos} >= 0`),
+    check('ck_correo_adjunto_tokens', sql`${t.tokensEntrada} >= 0 and ${t.tokensSalida} >= 0`),
+  ],
+);
+
+/** Una fuente citada por un borrador (RF-24, RF-25): la consulta, el documento, el correo o el adjunto. */
+export interface FuenteDelBorrador {
+  tipo: 'consulta' | 'drive' | 'mensaje' | 'adjunto';
+  etiqueta: string;
+  /** La ruta del panel que abre la fuente, si tiene. */
+  ruta: string | null;
+  mediaId?: string | null;
+}
+
+/**
+ * Un borrador de respuesta (RF-22 a RF-32). `texto_propuesto` es el de la IA y no cambia;
+ * `texto`, el que corrigió una persona (RF-37, RF-38). Un borrador reemplazado por otro, o
+ * descartado, se queda con su estado (RF-60, RF-65): nunca se borra. `redactando_desde` marca el
+ * que un pulso tomó; nulo con estado `redactando`, el que espera turno (un pedido manual, RF-21).
+ */
+export const correoBorradores = pgTable(
+  'correo_borradores',
+  {
+    id: text('id').primaryKey(),
+    hiloId: text('hilo_id')
+      .notNull()
+      .references(() => correoHilos.id),
+    respondeA: text('responde_a')
+      .notNull()
+      .references(() => correoMensajes.id),
+    estado: estadoBorradorCorreo('estado').notNull().default('redactando'),
+    textoPropuesto: text('texto_propuesto'),
+    texto: text('texto'),
+    fuentes: jsonb('fuentes').$type<FuenteDelBorrador[]>().notNull().default([]),
+    faltantes: jsonb('faltantes').$type<string[]>().notNull().default([]),
+    advertencias: jsonb('advertencias').$type<string[]>().notNull().default([]),
+    /** Por qué no se pudo redactar (RF-31). */
+    motivo: text('motivo'),
+    intentos: integer('intentos').notNull().default(0),
+    redactandoDesde: timestamp('redactando_desde', { withTimezone: true, mode: 'date' }),
+    pedidoPor: text('pedido_por').references(() => usuarios.id),
+    corregidoPor: text('corregido_por').references(() => usuarios.id),
+    corregidoEn: timestamp('corregido_en', { withTimezone: true, mode: 'date' }),
+    descartadoPor: text('descartado_por').references(() => usuarios.id),
+    descartadoEn: timestamp('descartado_en', { withTimezone: true, mode: 'date' }),
+    motivoDescarte: text('motivo_descarte'),
+    tokensEntrada: integer('tokens_entrada').notNull().default(0),
+    tokensSalida: integer('tokens_salida').notNull().default(0),
+    creadoEn: creadoEn(),
+    actualizadoEn: actualizadoEn(),
+  },
+  (t) => [
+    index('ix_correo_borrador_hilo').on(t.hiloId),
+    index('ix_correo_borrador_estado').on(t.estado),
+    check('ck_correo_borrador_intentos', sql`${t.intentos} >= 0`),
+    check('ck_correo_borrador_tokens', sql`${t.tokensEntrada} >= 0 and ${t.tokensSalida} >= 0`),
+    // RF-40: un descarte siempre trae su motivo escrito.
+    check(
+      'ck_correo_borrador_descarte',
+      sql`(${t.estado} <> 'descartado') or (${t.motivoDescarte} is not null and length(trim(${t.motivoDescarte})) > 0)`,
+    ),
+  ],
+);
+
+/**
+ * La respuesta aprobada, tal cual sale (RF-50). **Una por borrador**: el índice único hace
+ * imposible la segunda respuesta aunque dos personas aprueben a la vez (RF-41), sin la
+ * transacción que Neon por HTTP no tiene. Una fila `enviado` no se vuelve a tocar (RF-51):
+ * toda sentencia que la cambia lleva `where estado <> 'enviado'`.
+ */
+export const correoEnvios = pgTable(
+  'correo_envios',
+  {
+    id: text('id').primaryKey(),
+    borradorId: text('borrador_id')
+      .notNull()
+      .references(() => correoBorradores.id),
+    texto: text('texto').notNull(),
+    para: text('para').array().notNull(),
+    copia: text('copia').array().notNull().default(sql`'{}'::text[]`),
+    /** Los archivos que se adjuntan, como ids de `media` (RF-48). */
+    adjuntos: text('adjuntos').array().notNull().default(sql`'{}'::text[]`),
+    aprobadoPor: text('aprobado_por')
+      .notNull()
+      .references(() => usuarios.id),
+    aprobadoEn: timestamp('aprobado_en', { withTimezone: true, mode: 'date' })
+      .notNull()
+      .default(sql`now()`),
+    estado: estadoEnvioCorreo('estado').notNull().default('por_enviar'),
+    /** Por qué no se envió (RF-52). */
+    motivo: text('motivo'),
+    enviandoDesde: timestamp('enviando_desde', { withTimezone: true, mode: 'date' }),
+    gmailId: text('gmail_id'),
+    enviadoEn: timestamp('enviado_en', { withTimezone: true, mode: 'date' }),
+    creadoEn: creadoEn(),
+    actualizadoEn: actualizadoEn(),
+  },
+  (t) => [
+    uniqueIndex('ux_correo_envio_borrador').on(t.borradorId),
+    index('ix_correo_envio_estado').on(t.estado),
+    check('ck_correo_envio_para', sql`cardinality(${t.para}) > 0`),
+    check('ck_correo_envio_enviado', sql`(${t.estado} <> 'enviado') or (${t.gmailId} is not null and ${t.enviadoEn} is not null)`),
   ],
 );
 

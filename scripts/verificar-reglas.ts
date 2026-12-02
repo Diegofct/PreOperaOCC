@@ -294,7 +294,7 @@ import {
 import { decisionPedida, requisicionPedida } from '../src/features/panel/requisiciones';
 import { lineaOccPedida, pasoOccPedido, requisicionOccPedida, respuestasOccPedidas } from '../src/features/panel/requisiciones-occ';
 import { COLUMNAS_OCC, planillaOcc } from '../src/features/requisiciones/exportar-occ';
-import { compraPedida, inventarioDelDrive, solicitudCorregida, solicitudDePagoCorregida, solicitudPedida, subidaAlDrive } from '../src/features/panel/contratos';
+import { aprobacionDeBorrador, compraPedida, confirmacionDeSalida, entregaDelCorreo, subidaDeAdjunto, inventarioDelDrive, solicitudCorregida, solicitudDePagoCorregida, solicitudPedida, subidaAlDrive } from '../src/features/panel/contratos';
 import {
   anulacionDePlanSemanal,
   aprobacionDePlanSemanal,
@@ -798,6 +798,43 @@ import {
   pasaDelTopeDeLectura,
   TAMANO_MAXIMO_DE_LECTURA,
 } from '../src/shared/rules/drive';
+import {
+  accionesDelBorrador,
+  asuntoDeLaRespuesta,
+  botonesDelBorrador,
+  alcanceDelPatron,
+  botonesDelEnvio,
+  puedePedirBorrador,
+  clasificacionPrevia,
+  envioSinConfirmar,
+  esLaRespuestaEnviada,
+  MOTIVO_SIN_CONFIRMACION,
+  clasificacionSinIa,
+  MODULOS_DEL_REDACTOR,
+  opcionesDeBuzonesSinObra,
+  patronDeListaFija,
+  puedeCambiarLaListaFija,
+  motivoSinIaDelCorreo,
+  pasaDelTopeDeAdjunto,
+  type ClasificacionDelCorreo,
+  type EstadoDeBorrador,
+  type EstadoDeEnvio,
+  estadoDelCorreo,
+  puedeEnviarse,
+  respondidoFuera,
+  TEXTO_DEL_ESTADO_DEL_CORREO,
+  type CorreoParaClasificar,
+  despuesDeFallarLaRedaccion,
+  destinatariosDeLaRespuesta,
+  destinatariosPropuestos,
+  firmaDeLaRespuesta,
+  textoConFirma,
+  direccionDe,
+  enListaFija,
+  esHistorial,
+  INTENTOS_DE_REDACCION,
+  TAMANO_MAXIMO_DE_ADJUNTO,
+} from '../src/shared/rules/correo';
 import {
   claveDeItem,
   copiarParaNuevaVersion,
@@ -8612,6 +8649,64 @@ async function verificarIntegracion() {
     }
   });
 
+  await pruebaAsync('053/RF-4, RF-5 (T7): el token del correo abre solo el correo, y sin variable no entra nadie', async () => {
+    const tokens = { whatsapp: token, drive: 'd'.repeat(64), correo: 'c'.repeat(64) };
+    const variables = {
+      whatsapp: 'TOKEN_INTEGRACION_WHATSAPP',
+      drive: 'TOKEN_INTEGRACION_DRIVE',
+      correo: 'TOKEN_INTEGRACION_CORREO',
+    } as const;
+    const anteriores = Object.fromEntries(Object.values(variables).map((v) => [v, process.env[v]]));
+    const con = (t: string) =>
+      new Request('http://localhost/api/integraciones/correo/mensajes', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${t}` },
+      });
+    try {
+      for (const puerta of ['whatsapp', 'drive', 'correo'] as const) {
+        process.env[variables[puerta]] = await hashDeTokenDeIntegracion(tokens[puerta]);
+      }
+      // Cada token abre su puerta, y ninguno abre la de otro: mandar correos en nombre del
+      // consorcio no se puede con el token de WhatsApp ni con el del Drive.
+      for (const puerta of ['whatsapp', 'drive', 'correo'] as const) {
+        for (const otra of ['whatsapp', 'drive', 'correo'] as const) {
+          const rechazo = await requerirIntegracion(con(tokens[puerta]), variables[otra]);
+          assert.equal(rechazo === null, puerta === otra, `token de ${puerta} en la puerta de ${otra}`);
+          if (rechazo) assert.equal(rechazo.status, 401);
+        }
+      }
+      // Sin la variable del correo no entra nadie, ni con su token ni con los de las otras.
+      delete process.env.TOKEN_INTEGRACION_CORREO;
+      for (const t of Object.values(tokens)) {
+        assert.equal((await requerirIntegracion(con(t), 'TOKEN_INTEGRACION_CORREO'))?.status, 401);
+      }
+      // Y la cookie del panel tampoco.
+      process.env.TOKEN_INTEGRACION_CORREO = await hashDeTokenDeIntegracion(tokens.correo);
+      const conCookie = new Request('http://localhost/api/integraciones/correo/mensajes', {
+        method: 'POST',
+        headers: { cookie: 'sesion=una-sesion-del-panel' },
+      });
+      assert.equal((await requerirIntegracion(conCookie, 'TOKEN_INTEGRACION_CORREO'))?.status, 401);
+    } finally {
+      for (const [clave, valor] of Object.entries(anteriores)) {
+        if (valor === undefined) delete process.env[clave];
+        else process.env[clave] = valor;
+      }
+    }
+  });
+
+  await pruebaAsync('053/RF-4, RF-62 (T7): el ejemplo del .env y el compose traen el token y el freno del correo', async () => {
+    const ejemplo = readFileSync('.env.ejemplo', 'utf8');
+    assert.match(ejemplo, /^TOKEN_INTEGRACION_CORREO=$/m);
+    assert.match(ejemplo, /^CORREO_REDACCION_ACTIVA=0$/m);
+    const compose = readFileSync('compose.yaml', 'utf8');
+    assert.match(compose, /^ {6}TOKEN_INTEGRACION_CORREO: \$\{TOKEN_INTEGRACION_CORREO:-\}$/m);
+    // El freno arranca apagado en producción si nadie lo pone.
+    assert.match(compose, /^ {6}CORREO_REDACCION_ACTIVA: \$\{CORREO_REDACCION_ACTIVA:-0\}$/m);
+    // El script que emite tokens conoce la puerta del correo.
+    assert.match(readFileSync('scripts/token-integracion.ts', 'utf8'), /correo: 'TOKEN_INTEGRACION_CORREO'/);
+  });
+
   await pruebaAsync('052/RF-2 (T6): cada ruta de integración pide la variable de su puerta', async () => {
     const rutas = readdirSync('src/app/api/integraciones', { recursive: true, encoding: 'utf8' })
       .filter((r) => r.endsWith('+api.ts'))
@@ -11797,18 +11892,18 @@ prueba('033/RF-17, RF-18: el menú de una obra, sin los módulos que la obra tie
   // Con Planificación y Cumplimiento después de Documentos desde la spec 043 (RF-86, RF-88), y el
   // Plan semanal detrás desde la 044 (RF-78).
   // Modificado por la spec 050 (RF-4 a RF-8): el Asistente primero y el resto en el orden de sus secciones.
-  // Con el Drive después de Documentos desde la spec 052 (RF-29).
+  // Con el Drive después de Documentos desde la spec 052 (RF-29), y el Correo detrás desde la 053 (RF-33).
   assert.deepEqual(paginas(menuDeObra('admin')), [
     'asistente', 'bitacoras', 'preoperacionales', 'asignaciones', 'whatsapp', 'contrato', 'planificacion',
     'plan-semanal', 'cumplimiento', 'requisiciones', 'almacen', 'cantera', 'calidad', 'recursos-humanos',
-    'documentos', 'drive', 'reportes',
+    'documentos', 'drive', 'correo', 'reportes',
   ]);
   assert.equal(menuDeObra('admin').find((m) => m.pagina === 'reportes')?.titulo, 'Reportes e informes');
   // Calidad es el laboratorio de la obra: se apaga con él.
   const sinCanteraNiLaboratorio = { almacen: true, cantera: false, laboratorio: false };
   assert.deepEqual(paginas(menuDeObra('admin', sinCanteraNiLaboratorio)), [
     'asistente', 'bitacoras', 'preoperacionales', 'asignaciones', 'whatsapp', 'contrato', 'planificacion',
-    'plan-semanal', 'cumplimiento', 'requisiciones', 'almacen', 'recursos-humanos', 'documentos', 'drive', 'reportes',
+    'plan-semanal', 'cumplimiento', 'requisiciones', 'almacen', 'recursos-humanos', 'documentos', 'drive', 'correo', 'reportes',
   ]);
 });
 
@@ -11949,11 +12044,11 @@ prueba('033/RF-21, RF-32, RF-44: el menú reparte con los permisos de hoy; datos
   // Humanos en consulta y las solicitudes de compra y de pago. Y Documentos de su obra
   // (spec 034, RF-5).
   // Modificado por la spec 050 (RF-4 a RF-8): el Asistente primero y el resto en el orden de sus secciones.
-  // Con el Drive desde la spec 052 (RF-29, RF-36).
+  // Con el Drive desde la spec 052 (RF-29, RF-36), y el Correo desde la 053 (RF-33, RF-57).
   assert.deepEqual(paginas(menuDeObra('director_obra')), [
     'asistente', 'bitacoras', 'preoperacionales', 'asignaciones', 'whatsapp', 'contrato', 'planificacion',
     'plan-semanal', 'cumplimiento', 'requisiciones', 'almacen', 'cantera', 'calidad', 'recursos-humanos',
-    'documentos', 'drive', 'reportes',
+    'documentos', 'drive', 'correo', 'reportes',
   ]);
   // Todo lo que el residente veía antes sigue en algún menú suyo (RF-21). Personas, que la
   // 041 le abrió para dar accesos de obra, no es una entrada del menú de la obra: es la pestaña
@@ -15384,6 +15479,8 @@ const ESPERADO_041: Record<'residente' | 'director_obra' | 'director_proyectos',
     aprobaciones: [],
     // Spec 052, RF-33, RF-36: ve el Drive de su obra y pide que se vuelva a leer.
     drive: ['ver', 'listar', 'escribir'],
+    // Spec 053, D2: ve y corrige los borradores del correo de su obra, pero no envía.
+    correo: ['ver', 'listar', 'escribir'],
   },
   director_obra: {
     inicio: ['ver'],
@@ -15416,6 +15513,8 @@ const ESPERADO_041: Record<'residente' | 'director_obra' | 'director_proyectos',
     aprobaciones: [],
     // Spec 052, RF-33, RF-36: ve el Drive de su obra y pide que se vuelva a leer.
     drive: ['ver', 'listar', 'escribir'],
+    // Spec 053, D2: envía y descarta las respuestas del correo de su obra.
+    correo: ['ver', 'listar', 'escribir', 'aprobar'],
   },
   director_proyectos: {
     inicio: ['ver'],
@@ -15448,6 +15547,8 @@ const ESPERADO_041: Record<'residente' | 'director_obra' | 'director_proyectos',
     aprobaciones: [],
     // Spec 052, RF-33, RF-36: ve el Drive de su obra y pide que se vuelva a leer.
     drive: ['ver', 'listar', 'escribir'],
+    // Spec 053, D2: envía y descarta las respuestas del correo de la obra.
+    correo: ['ver', 'listar', 'escribir', 'aprobar'],
   },
 };
 
@@ -22421,8 +22522,8 @@ prueba('050/RF-1, RF-3 a RF-8: el menú de cada lugar, por secciones y con el As
     ['Día a día', 'bitacoras', 'preoperacionales', 'asignaciones', 'whatsapp'],
     ['Planeación y contrato', 'contrato', 'planificacion', 'plan-semanal', 'cumplimiento'],
     ['Materiales y calidad', 'requisiciones', 'almacen', 'cantera', 'calidad'],
-    // Con el Drive desde la spec 052 (RF-29).
-    ['Personal y archivo', 'recursos-humanos', 'documentos', 'drive', 'reportes'],
+    // Con el Drive desde la spec 052 (RF-29), y el Correo desde la 053 (RF-33).
+    ['Personal y archivo', 'recursos-humanos', 'documentos', 'drive', 'correo', 'reportes'],
   ]);
   const occ = menuPorSecciones({ tipo: 'empresa', empresa: 'occ', pagina: null }, 'admin');
   assert.deepEqual(forma(occ), [
@@ -24083,6 +24184,516 @@ prueba('052/RF-9 (T16): «Conectar carpeta» solo para quien asocia, y la lista 
   assert.match(pantalla, /La conecta la gerencia\./);
   // Solo la gerencia tiene `activar` en `drive`.
   assert.deepEqual(ROLES.filter((rol) => alcanza(rol, 'drive', 'activar')), ['admin']);
+});
+
+/* ------------------------------------------------------------------------ */
+/* Spec 053 — el correo de la obra                                          */
+/* ------------------------------------------------------------------------ */
+
+prueba('053/RF-8, RF-9 (T1): lo anterior a la conexión del buzón es historial; lo de ese instante en adelante, no', () => {
+  const conectado = '2026-11-25T15:00:00Z';
+  assert.equal(esHistorial('2026-11-25T14:59:59Z', conectado), true);
+  assert.equal(esHistorial('2026-10-01T08:00:00Z', new Date(conectado)), true);
+  // El que llega justo al conectar ya es nuevo: lleva borrador.
+  assert.equal(esHistorial('2026-11-25T15:00:00Z', conectado), false);
+  assert.equal(esHistorial(new Date('2026-11-25T15:00:01Z'), conectado), false);
+});
+
+prueba('053 (T1): la dirección se saca de «Nombre <correo>», en minúsculas y sin espacios', () => {
+  assert.equal(direccionDe('Interventoría Lote 4 <Oficios@Interventoria.CO>'), 'oficios@interventoria.co');
+  assert.equal(direccionDe('  ingeniero@obra.com  '), 'ingeniero@obra.com');
+  assert.equal(direccionDe('"Pérez, Ana" <ana.perez@antioquia.gov.co>'), 'ana.perez@antioquia.gov.co');
+});
+
+prueba('053/RF-18, RF-19 (T1): la lista fija acepta direcciones y dominios; un subdominio y una baja no cuentan', () => {
+  const vigente = (patron: string) => ({ patron, eliminadoEn: null });
+  const lista = [vigente('oficios@interventoria.co'), vigente('@antioquia.gov.co'), { patron: '@proveedor.com', eliminadoEn: new Date('2026-11-20T00:00:00Z') }];
+  // Dirección exacta, sin importar mayúsculas ni el nombre que la acompaña.
+  assert.equal(enListaFija('Interventoría <OFICIOS@interventoria.co>', lista), true);
+  assert.equal(enListaFija('otra@interventoria.co', lista), false);
+  // Dominio: cualquier dirección de ese dominio, y solo de ese.
+  assert.equal(enListaFija('ana.perez@antioquia.gov.co', lista), true);
+  assert.equal(enListaFija('ana@ANTIOQUIA.GOV.CO', lista), true);
+  assert.equal(enListaFija('ana@vias.antioquia.gov.co', lista), false);
+  assert.equal(enListaFija('ana@antioquia.gov.co.falso.com', lista), false);
+  // Un patrón dado de baja ya no manda.
+  assert.equal(enListaFija('ventas@proveedor.com', lista), false);
+  // El patrón también se compara normalizado.
+  assert.equal(enListaFija('x@obra.co', [vigente('  @OBRA.co ')]), true);
+  assert.equal(enListaFija('x@obra.co', []), false);
+});
+
+prueba('053/RF-46 (T1): se propone responder al remitente con las mismas copias, sin el propio buzón ni repetidos', () => {
+  const buzon = 'consorciomagdalena787@gmail.com';
+  assert.deepEqual(
+    destinatariosPropuestos(
+      {
+        de: 'Interventoría <oficios@interventoria.co>',
+        para: ['Consorcio Magdalena <ConsorcioMagdalena787@gmail.com>', 'director@interventoria.co'],
+        copia: ['ana@antioquia.gov.co', 'OFICIOS@interventoria.co', 'director@interventoria.co'],
+      },
+      buzon,
+    ),
+    { para: ['oficios@interventoria.co'], copia: ['director@interventoria.co', 'ana@antioquia.gov.co'] },
+  );
+  // Sin copias, solo el remitente.
+  assert.deepEqual(destinatariosPropuestos({ de: 'a@b.co', para: [buzon], copia: [] }, buzon), { para: ['a@b.co'], copia: [] });
+});
+
+prueba('053/RF-2 (T1): el tope de un adjunto es 25 MB, lo que admite Gmail, y la redacción se intenta 3 veces', () => {
+  assert.equal(TAMANO_MAXIMO_DE_ADJUNTO, 25 * 1024 * 1024);
+  assert.equal(INTENTOS_DE_REDACCION, 3);
+});
+
+prueba('053/RF-16, RF-17 (T2): lo que no necesita la IA se aparta con su motivo; un oficio va a la IA', () => {
+  const buzon = 'consorciomagdalena787@gmail.com';
+  const correo = (c: Partial<CorreoParaClasificar> = {}): CorreoParaClasificar => ({
+    de: 'Interventoría <oficios@interventoria.co>',
+    asunto: 'Oficio 245: plazo para entregar el informe de densidades',
+    encabezados: {},
+    etiquetas: ['INBOX', 'CATEGORY_PERSONAL'],
+    ...c,
+  });
+  const apartado = (motivo: string) => ({ tipo: 'sin_respuesta', motivo });
+
+  // Un oficio normal lo decide la IA.
+  assert.deepEqual(clasificacionPrevia(correo(), buzon), { tipo: 'a_la_ia' });
+  // Lo que escribió el propio buzón (una copia a sí mismo, un reenvío interno).
+  assert.deepEqual(clasificacionPrevia(correo({ de: 'Consorcio <ConsorcioMagdalena787@gmail.com>' }), buzon), apartado('Lo escribió el propio buzón.'));
+  // Respuestas automáticas, por encabezado (sin importar mayúsculas en el nombre) o por asunto.
+  assert.deepEqual(clasificacionPrevia(correo({ encabezados: { 'auto-submitted': 'auto-replied' } }), buzon), apartado('Es una respuesta automática.'));
+  assert.deepEqual(clasificacionPrevia(correo({ encabezados: { 'X-Autoreply': 'yes' } }), buzon), apartado('Es una respuesta automática.'));
+  assert.deepEqual(clasificacionPrevia(correo({ asunto: 'Respuesta automática: fuera de la oficina' }), buzon), apartado('Es una respuesta automática.'));
+  assert.deepEqual(clasificacionPrevia(correo({ asunto: 'Automatic reply: Oficio 245' }), buzon), apartado('Es una respuesta automática.'));
+  // `Auto-Submitted: no` es lo que pone un correo escrito por una persona: no aparta nada.
+  assert.deepEqual(clasificacionPrevia(correo({ encabezados: { 'Auto-Submitted': 'no' } }), buzon), { tipo: 'a_la_ia' });
+  // Remitentes que no reciben respuestas.
+  for (const de of ['no-reply@bancolombia.com', 'Google <noreply@google.com>', 'donotreply@dian.gov.co', 'MAILER-DAEMON@googlemail.com']) {
+    assert.deepEqual(clasificacionPrevia(correo({ de }), buzon), apartado('El remitente no recibe respuestas.'), de);
+  }
+  // Las categorías de Gmail.
+  assert.deepEqual(clasificacionPrevia(correo({ etiquetas: ['INBOX', 'CATEGORY_PROMOTIONS'] }), buzon), apartado('Gmail lo puso en Promociones.'));
+  assert.deepEqual(clasificacionPrevia(correo({ etiquetas: ['CATEGORY_SOCIAL'] }), buzon), apartado('Gmail lo puso en Social.'));
+  assert.deepEqual(clasificacionPrevia(correo({ etiquetas: ['CATEGORY_UPDATES'] }), buzon), apartado('Gmail lo puso en Notificaciones.'));
+  // Una palabra que solo se parece no aparta: «reply» dentro de otra dirección, «oficina» en un oficio.
+  assert.deepEqual(clasificacionPrevia(correo({ de: 'replyteam@proveedor.com' }), buzon), { tipo: 'a_la_ia' });
+  assert.deepEqual(clasificacionPrevia(correo({ asunto: 'Traslado de la oficina de obra al PR 12' }), buzon), { tipo: 'a_la_ia' });
+});
+
+prueba('053/RF-34, RF-63 (T3, D7): el estado de cada correo sale del envío, del borrador vigente y de la clasificación', () => {
+  const estado = (clasificacion: ClasificacionDelCorreo, borrador: EstadoDeBorrador | null = null, envio: EstadoDeEnvio | null = null) =>
+    estadoDelCorreo({ clasificacion, borrador, envio });
+  const es = (clave: string, texto: string) => ({ clave, texto });
+  // Lo que todavía no se clasificó o no tiene borrador espera, haya freno o no (RF-63).
+  assert.deepEqual(estado('pendiente'), es('esperando_redaccion', 'Esperando redacción'));
+  assert.deepEqual(estado('responder'), es('esperando_redaccion', 'Esperando redacción'));
+  assert.deepEqual(estado('responder', 'redactando'), es('esperando_redaccion', 'Esperando redacción'));
+  assert.deepEqual(estado('sin_respuesta'), es('sin_respuesta', 'Sin respuesta necesaria'));
+  // El borrador vigente.
+  assert.deepEqual(estado('responder', 'listo'), es('borrador_listo', 'Borrador listo'));
+  assert.deepEqual(estado('responder', 'no_se_pudo'), es('no_se_pudo_redactar', 'No se pudo redactar'));
+  assert.deepEqual(estado('responder', 'descartado'), es('descartado', 'Descartado'));
+  assert.deepEqual(estado('responder', 'fuera_de_kontrola'), es('fuera_de_kontrola', 'Respondido fuera de Kontrola'));
+  // Un correo apartado al que se le pidió borrador a mano (RF-21) muestra el borrador, no el apartado.
+  assert.deepEqual(estado('sin_respuesta', 'listo'), es('borrador_listo', 'Borrador listo'));
+  assert.deepEqual(estado('sin_respuesta', 'redactando'), es('esperando_redaccion', 'Esperando redacción'));
+  // El envío manda sobre todo lo demás (D7).
+  assert.deepEqual(estado('responder', 'aprobado', 'por_enviar'), es('enviando', 'Enviando'));
+  assert.deepEqual(estado('responder', 'aprobado', 'enviando'), es('enviando', 'Enviando'));
+  assert.deepEqual(estado('responder', 'aprobado', 'enviado'), es('enviado', 'Enviado'));
+  assert.deepEqual(estado('responder', 'aprobado', 'no_se_envio'), es('no_se_envio', 'No se envió'));
+  // Hay un texto por cada estado de RF-34, y ninguno repetido.
+  const textos = Object.values(TEXTO_DEL_ESTADO_DEL_CORREO);
+  assert.equal(textos.length, 9);
+  assert.equal(new Set(textos).size, 9);
+});
+
+prueba('053/RF-39, RF-55 (T3): solo un borrador listo se puede aprobar', () => {
+  const estados: EstadoDeBorrador[] = ['redactando', 'listo', 'no_se_pudo', 'reemplazado', 'descartado', 'fuera_de_kontrola', 'aprobado'];
+  assert.deepEqual(
+    estados.filter((e) => puedeEnviarse(e)),
+    ['listo'],
+  );
+});
+
+prueba('053/RF-54 (T3): responder desde Gmail después del correo bloquea el borrador; antes, o un envío de Kontrola, no', () => {
+  const respondeA = '2026-11-25T10:00:00Z';
+  const saliente = (gmailId: string, fecha: string) => ({ gmailId, fecha });
+  // Alguien contestó desde Gmail después del correo que el borrador responde.
+  assert.equal(respondidoFuera({ respondeA, salientes: [saliente('g-1', '2026-11-25T10:20:00Z')], enviosDeKontrola: [] }), true);
+  // Un saliente anterior (lo que se le había escrito antes) no bloquea.
+  assert.equal(respondidoFuera({ respondeA, salientes: [saliente('g-0', '2026-11-24T16:00:00Z')], enviosDeKontrola: [] }), false);
+  assert.equal(respondidoFuera({ respondeA, salientes: [saliente('g-0', respondeA)], enviosDeKontrola: [] }), false);
+  // Lo que salió desde Kontrola no cuenta como respuesta de fuera.
+  assert.equal(respondidoFuera({ respondeA, salientes: [saliente('g-2', '2026-11-25T10:30:00Z')], enviosDeKontrola: ['g-2'] }), false);
+  // Basta uno de fuera entre varios.
+  assert.equal(
+    respondidoFuera({
+      respondeA,
+      salientes: [saliente('g-2', '2026-11-25T10:30:00Z'), saliente('g-3', new Date('2026-11-25T11:00:00Z').toISOString())],
+      enviosDeKontrola: ['g-2'],
+    }),
+    true,
+  );
+  assert.equal(respondidoFuera({ respondeA, salientes: [], enviosDeKontrola: [] }), false);
+});
+
+prueba('053/RF-28, RF-59 (T4, D4): el redactor consulta lo de la obra que no trae costos ni personas, y nada de las empresas', () => {
+  assert.deepEqual(
+    [...MODULOS_DEL_REDACTOR].sort(),
+    ['almacen', 'bitacoras', 'cantera', 'cumplimiento', 'drive', 'laboratorio', 'preoperacionales', 'vehiculos', 'whatsapp'],
+  );
+  // D4: ni el contrato y su presupuesto, ni las personas.
+  for (const fuera of ['contrato', 'personas'] as const) assert.ok(!MODULOS_DEL_REDACTOR.includes(fuera), fuera);
+  // Nada de lo administrativo de las empresas: solicitudes, compras, pagos, cortes, nómina… El tipo ya lo
+  // impide; esto lo comprueba también en ejecución.
+  for (const de of ['solicitudes', 'compras', 'tesoreria', 'finanzas', 'rrhh', 'documentos', 'bitacora_empresa'] as const) {
+    assert.ok(!(MODULOS_DEL_REDACTOR as readonly string[]).includes(de), de);
+  }
+  // Todos existen como consultas del asistente: el redactor no inventa módulos.
+  for (const m of MODULOS_DEL_REDACTOR) assert.ok(MODULOS_CONSULTABLES.includes(m), m);
+});
+
+prueba('053/RF-12, RF-37, RF-39, RF-40, RF-57, RF-58 (T5, D2): el correo de la obra, rol por rol', () => {
+  const esperado: Partial<Record<Rol, readonly string[]>> = {
+    // RF-12: solo la gerencia asocia el buzón a una obra (`activar`).
+    admin: ['ver', 'listar', 'escribir', 'activar', 'aprobar'],
+    // RF-39, D2: envían y descartan (`aprobar`) la gerencia y los dos directores.
+    director_proyectos: ['ver', 'listar', 'escribir', 'aprobar'],
+    director_obra: ['ver', 'listar', 'escribir', 'aprobar'],
+    // RF-37, D2: el residente ve y corrige, pero no envía ni descarta.
+    residente: ['ver', 'listar', 'escribir'],
+  };
+  const acciones = ['ver', 'listar', 'escribir', 'anular', 'activar', 'aprobar', 'importar'] as const;
+  for (const rol of ROLES) {
+    assert.deepEqual(
+      acciones.filter((a) => alcanza(rol, 'correo', a)),
+      esperado[rol] ?? [],
+      `correo · ${rol}`,
+    );
+  }
+  // RF-57: los demás cargos no lo ven, con nombre.
+  for (const rol of ['almacenista', 'encargado_planta', 'laboratorista', 'auxiliar_administrativa', 'encargado_occ', 'operador'] as const) {
+    assert.equal(alcanza(rol, 'correo', 'ver'), false, rol);
+  }
+  // Es de empresa, no del menú de siempre: solo existe dentro del menú de la obra.
+  assert.ok((MODULOS_DE_EMPRESA as readonly string[]).includes('correo'));
+  assert.equal((MODULOS as readonly string[]).includes('correo'), false);
+  for (const rol of ROLES) assert.equal((modulosVisibles(rol) as string[]).includes('correo'), false, rol);
+  // El rechazo dice qué no se puede y quién sí (RF-58).
+  assert.equal(motivoDeRechazo('correo', 'activar'), 'No puede asociar un buzón de correo a una obra: lo hace la gerencia.');
+  assert.match(motivoDeRechazo('correo', 'aprobar'), /^No puede enviar ni descartar una respuesta: lo hacen la gerencia, el director de proyectos y el director de obra/);
+  assert.match(motivoDeRechazo('correo', 'ver'), /^No puede ver el correo de la obra: lo hacen la gerencia, /);
+  // No es una consulta del asistente: la spec 053 deja fuera de alcance que el asistente responda sobre correos.
+  assert.equal((MODULOS_CONSULTABLES as readonly string[]).includes('correo'), false);
+});
+
+prueba('053/RF-1, RF-7, RF-10 (T8): el contrato de la entrega del correo, forma válida e inválida', () => {
+  const mensaje = {
+    gmailId: '18c2f0a1b2c3d4e5',
+    hiloId: '18c2f0a1b2c3d4e0',
+    de: 'Interventoría <oficios@interventoria.co>',
+    para: ['consorciomagdalena787@gmail.com'],
+    copia: ['director@interventoria.co'],
+    asunto: 'Oficio 245',
+    fecha: '2026-11-25T15:10:00Z',
+    texto: 'Solicitamos el informe de densidades del PR 12.',
+    encabezados: { 'Message-ID': '<abc@interventoria.co>' },
+    etiquetas: ['INBOX', 'CATEGORY_PERSONAL'],
+    adjuntos: [{ id: 'ANGjdJ8', nombre: 'oficio-245.pdf', mime: 'application/pdf', tamano: 120_000 }],
+  };
+  const valido = { buzon: 'ConsorcioMagdalena787@gmail.com', mensajes: [mensaje] };
+  const leido = entregaDelCorreo.parse(valido);
+  // El buzón se guarda como dirección, en minúsculas: es el id del buzón.
+  assert.equal(leido.buzon, 'consorciomagdalena787@gmail.com');
+  assert.equal(leido.mensajes[0].fecha, '2026-11-25T15:10:00Z');
+  // Una entrega vacía es válida: n8n no encontró nada nuevo, y la entrega igual cuenta (RF-43).
+  assert.equal(entregaDelCorreo.safeParse({ ...valido, mensajes: [] }).success, true);
+  // Lo opcional llega con su valor: sin copias, sin texto, sin encabezados, sin etiquetas, sin adjuntos.
+  const minimo = entregaDelCorreo.parse({
+    buzon: valido.buzon,
+    mensajes: [{ gmailId: 'a', hiloId: 'b', de: 'x@y.co', fecha: '2026-11-25T10:00:00-05:00' }],
+  }).mensajes[0];
+  assert.deepEqual(
+    { para: minimo.para, copia: minimo.copia, asunto: minimo.asunto, texto: minimo.texto, encabezados: minimo.encabezados, etiquetas: minimo.etiquetas, adjuntos: minimo.adjuntos },
+    { para: [], copia: [], asunto: '', texto: '', encabezados: {}, etiquetas: [], adjuntos: [] },
+  );
+  // Un texto enorme no rechaza la entrega (una cadena de respuestas larguísima): se recorta.
+  const largo = entregaDelCorreo.parse({ ...valido, mensajes: [{ ...mensaje, texto: 'x'.repeat(150_000) }] }).mensajes[0];
+  assert.equal(largo.texto.length, 100_000);
+
+  const invalidos: unknown[] = [
+    {},
+    { mensajes: [] },
+    { buzon: 'no-es-un-correo', mensajes: [] },
+    { buzon: valido.buzon },
+    { ...valido, mensajes: [{ ...mensaje, gmailId: '' }] },
+    { ...valido, mensajes: [{ ...mensaje, hiloId: undefined }] },
+    { ...valido, mensajes: [{ ...mensaje, de: '' }] },
+    { ...valido, mensajes: [{ ...mensaje, fecha: '25/11/2026' }] },
+    { ...valido, mensajes: [{ ...mensaje, adjuntos: [{ ...mensaje.adjuntos[0], tamano: -1 }] }] },
+    { ...valido, mensajes: Array.from({ length: 501 }, (_, i) => ({ ...mensaje, gmailId: `m${i}` })) },
+  ];
+  invalidos.forEach((cuerpo, i) => assert.equal(entregaDelCorreo.safeParse(cuerpo).success, false, `inválido ${i}`));
+});
+
+prueba('053/RF-2, RF-3 (T9): un adjunto se copia hasta 25 MB justos; lo que pasa, no, y sin un tamaño útil decide el cuerpo', () => {
+  assert.equal(pasaDelTopeDeAdjunto(TAMANO_MAXIMO_DE_ADJUNTO), false);
+  assert.equal(pasaDelTopeDeAdjunto(TAMANO_MAXIMO_DE_ADJUNTO + 1), true);
+  assert.equal(pasaDelTopeDeAdjunto(0), false);
+  assert.equal(pasaDelTopeDeAdjunto(null), false);
+  assert.equal(pasaDelTopeDeAdjunto(Number.NaN), false);
+});
+
+prueba('053/RF-2 (T9): la subida de un adjunto lleva el buzón, el correo y la parte en la dirección', () => {
+  const valida = { buzon: 'Prueba-053@ejemplo.co', mensaje: '18c2f0a1b2c3d4e5', adjunto: '2' };
+  assert.deepEqual(subidaDeAdjunto.parse(valida), { ...valida, buzon: 'prueba-053@ejemplo.co' });
+  for (const falta of ['buzon', 'mensaje', 'adjunto'] as const) {
+    const { [falta]: _quitado, ...sinEse } = valida;
+    assert.equal(subidaDeAdjunto.safeParse(sinEse).success, false, falta);
+  }
+  assert.equal(subidaDeAdjunto.safeParse({ ...valida, adjunto: '' }).success, false);
+  assert.equal(subidaDeAdjunto.safeParse({ ...valida, buzon: 'no-es-correo' }).success, false);
+});
+
+prueba('053/RF-62, RF-64, RF-66 (T12, D8): la IA del correo depende de su propio freno y de la llave, no del freno del Drive', () => {
+  // Encendido y con llave: se usa la IA.
+  assert.equal(motivoSinIaDelCorreo({ CORREO_REDACCION_ACTIVA: '1' }, true), null);
+  assert.equal(motivoSinIaDelCorreo({ CORREO_REDACCION_ACTIVA: ' 1 ' }, true), null);
+  // D8: el freno del Drive no cuenta, ni para abrir ni para cerrar.
+  assert.equal(motivoSinIaDelCorreo({ CORREO_REDACCION_ACTIVA: '1', DRIVE_LECTURA_ACTIVA: '0' }, true), null);
+  assert.match(motivoSinIaDelCorreo({ DRIVE_LECTURA_ACTIVA: '1' }, true) ?? '', /CORREO_REDACCION_ACTIVA/);
+  // Apagado, o sin decir nada: espera (RF-66).
+  for (const valor of [undefined, '', '0', 'si', 'true']) {
+    assert.match(motivoSinIaDelCorreo({ CORREO_REDACCION_ACTIVA: valor }, true) ?? '', /apagada/, String(valor));
+  }
+  // Encendido pero sin la llave de la IA: tampoco, y dice por qué.
+  assert.match(motivoSinIaDelCorreo({ CORREO_REDACCION_ACTIVA: '1' }, false) ?? '', /ANTHROPIC_API_KEY/);
+});
+
+prueba('053/RF-16 a RF-18 (T13, D1): la lista fija manda sobre el filtro sin IA, y lo demás va a la IA', () => {
+  const buzon = 'consorciomagdalena787@gmail.com';
+  const lista = [{ patron: '@interventoria.co', eliminadoEn: null }];
+  const correo = (c: Partial<CorreoParaClasificar> = {}): CorreoParaClasificar => ({
+    de: 'oficios@interventoria.co',
+    asunto: 'Oficio 245',
+    encabezados: {},
+    etiquetas: ['INBOX'],
+    ...c,
+  });
+  const porLista = { tipo: 'responder', porListaFija: true, motivo: 'El remitente está en la lista fija de la obra.' };
+  // RF-18: de la lista fija, siempre a responder, sin IA…
+  assert.deepEqual(clasificacionSinIa(correo(), buzon, lista), porLista);
+  // …aunque Gmail lo haya puesto en Notificaciones, o venga de un «no-reply» del mismo dominio.
+  assert.deepEqual(clasificacionSinIa(correo({ etiquetas: ['CATEGORY_UPDATES'] }), buzon, lista), porLista);
+  assert.deepEqual(clasificacionSinIa(correo({ de: 'no-reply@interventoria.co' }), buzon, lista), porLista);
+  // Pero lo que escribió el propio buzón no lleva borrador ni con la lista: no se responde a sí mismo.
+  assert.deepEqual(clasificacionSinIa(correo({ de: buzon }), buzon, [{ patron: '@gmail.com', eliminadoEn: null }]), {
+    tipo: 'sin_respuesta',
+    motivo: 'Lo escribió el propio buzón.',
+  });
+  // Fuera de la lista: el filtro sin IA, y si no aparta, la IA.
+  assert.deepEqual(clasificacionSinIa(correo({ de: 'promo@tienda.com', etiquetas: ['CATEGORY_PROMOTIONS'] }), buzon, lista), {
+    tipo: 'sin_respuesta',
+    motivo: 'Gmail lo puso en Promociones.',
+  });
+  assert.deepEqual(clasificacionSinIa(correo({ de: 'ingeniero@proveedor.com' }), buzon, lista), { tipo: 'a_la_ia' });
+  assert.deepEqual(clasificacionSinIa(correo(), buzon, []), { tipo: 'a_la_ia' });
+});
+
+prueba('053/RF-31 (T15): una redacción que falla de forma pasajera vuelve a la cola hasta el tercer intento; una definitiva, no', () => {
+  // Pasajera: 1.º y 2.º intento vuelven a la cola; el 3.º ya queda «No se pudo redactar».
+  assert.deepEqual(despuesDeFallarLaRedaccion(0, true), { estado: 'redactando', intentos: 1 });
+  assert.deepEqual(despuesDeFallarLaRedaccion(1, true), { estado: 'redactando', intentos: 2 });
+  assert.deepEqual(despuesDeFallarLaRedaccion(2, true), { estado: 'no_se_pudo', intentos: 3 });
+  // Definitiva (la IA se niega, el borrador sale demasiado largo): de una vez.
+  assert.deepEqual(despuesDeFallarLaRedaccion(0, false), { estado: 'no_se_pudo', intentos: 1 });
+  // El tope es el de la regla, no un número escrito aquí.
+  assert.equal(despuesDeFallarLaRedaccion(INTENTOS_DE_REDACCION - 1, true).estado, 'no_se_pudo');
+});
+
+prueba('053/RF-49 (T16, D9): la respuesta sale firmada con el nombre y el cargo de quien aprueba, y el consorcio', () => {
+  const directora = { nombreCompleto: 'Ana Pérez Gómez', cargo: 'director', rol: 'director_obra' as const };
+  assert.equal(firmaDeLaRespuesta(directora, 'CONSORCIO MAGDALENA'), 'Ana Pérez Gómez\nDirector de Obra\nCONSORCIO MAGDALENA');
+  // Sin cargo registrado, el nombre del acceso: nunca «Sin definir» en un correo hacia fuera.
+  assert.equal(
+    firmaDeLaRespuesta({ nombreCompleto: 'Luis Rojas', cargo: null, rol: 'admin' }, 'CONSORCIO MAGDALENA'),
+    'Luis Rojas\nGerencia\nCONSORCIO MAGDALENA',
+  );
+  assert.equal(
+    firmaDeLaRespuesta({ nombreCompleto: 'Luis Rojas', cargo: 'cargo-que-no-existe', rol: 'director_proyectos' }, 'Obra X'),
+    'Luis Rojas\nDirector de Proyectos\nObra X',
+  );
+  // Va después de la despedida, con un renglón en blanco, y sin espacios sobrantes al final del texto.
+  const firma = firmaDeLaRespuesta(directora, 'CONSORCIO MAGDALENA');
+  assert.equal(
+    textoConFirma('Respetados señores:\n\nRecibido.\n\nCordialmente,\n\n  ', firma),
+    'Respetados señores:\n\nRecibido.\n\nCordialmente,\n\nAna Pérez Gómez\nDirector de Obra\nCONSORCIO MAGDALENA',
+  );
+  // Un reintento no la pone dos veces.
+  assert.equal(textoConFirma(textoConFirma('Recibido.\n\nCordialmente,', firma), firma), textoConFirma('Recibido.\n\nCordialmente,', firma));
+});
+
+prueba('053/RF-46, RF-47 (T19): los destinatarios que deja quien aprueba se limpian: sin el propio buzón, sin repetir, y en copia solo lo que no va en «para»', () => {
+  const buzon = 'consorciomagdalena787@gmail.com';
+  assert.deepEqual(
+    destinatariosDeLaRespuesta(
+      ['Oficios@Interventoria.co', 'oficios@interventoria.co', 'ConsorcioMagdalena787@gmail.com'],
+      ['director@interventoria.co', 'OFICIOS@interventoria.co', 'ana@antioquia.gov.co', 'director@interventoria.co'],
+      buzon,
+    ),
+    { para: ['oficios@interventoria.co'], copia: ['director@interventoria.co', 'ana@antioquia.gov.co'] },
+  );
+  // Si solo quedaba el propio buzón, no queda nadie: la ruta responde 422.
+  assert.deepEqual(destinatariosDeLaRespuesta([buzon], [], buzon), { para: [], copia: [] });
+});
+
+prueba('053/RF-47, RF-48 (T19): el pedido de aprobación, forma válida e inválida', () => {
+  const valido = { para: ['oficios@interventoria.co'], copia: ['director@interventoria.co'], adjuntos: ['01a2-media'] };
+  assert.deepEqual(aprobacionDeBorrador.parse(valido), valido);
+  // Copia y adjuntos son opcionales.
+  assert.deepEqual(aprobacionDeBorrador.parse({ para: ['a@b.co'] }), { para: ['a@b.co'], copia: [], adjuntos: [] });
+  // «para» vacío pasa el contrato: la ruta lo rechaza con su propio mensaje (422), después de limpiar.
+  assert.equal(aprobacionDeBorrador.safeParse({ para: [] }).success, true);
+  const invalidos: unknown[] = [
+    {},
+    { para: ['no-es-un-correo'] },
+    { para: ['a@b.co'], copia: ['tampoco'] },
+    { para: ['a@b.co'], adjuntos: [''] },
+    { para: ['a@b.co'], adjuntos: Array.from({ length: 11 }, (_, i) => `m${i}`) },
+    { para: Array.from({ length: 51 }, (_, i) => `p${i}@b.co`) },
+  ];
+  invalidos.forEach((cuerpo, i) => assert.equal(aprobacionDeBorrador.safeParse(cuerpo).success, false, `inválido ${i}`));
+});
+
+prueba('053/RF-45 (T20): la respuesta va con «Re:» delante del asunto, una sola vez', () => {
+  assert.equal(asuntoDeLaRespuesta('Oficio 245: informe de densidades'), 'Re: Oficio 245: informe de densidades');
+  assert.equal(asuntoDeLaRespuesta('RE: Oficio 245'), 'RE: Oficio 245');
+  assert.equal(asuntoDeLaRespuesta('re:Oficio 245'), 're:Oficio 245');
+  assert.equal(asuntoDeLaRespuesta('  '), 'Re: (sin asunto)');
+  // «Respuesta» o «Reunión» no son un «Re:».
+  assert.equal(asuntoDeLaRespuesta('Reunión del martes'), 'Re: Reunión del martes');
+});
+
+prueba('053/RF-52, RF-53 (T20, D7): un envío sin confirmar de más de 15 minutos se da por no enviado', () => {
+  const desde = new Date('2026-11-25T15:00:00Z');
+  assert.equal(envioSinConfirmar(desde, new Date('2026-11-25T15:15:00Z').getTime()), false);
+  assert.equal(envioSinConfirmar(desde, new Date('2026-11-25T15:15:01Z').getTime()), true);
+  // Sin fecha de toma no hay con qué medir: no se cierra por esto.
+  assert.equal(envioSinConfirmar(null, Date.now()), false);
+  assert.match(MOTIVO_SIN_CONFIRMACION, /revise el hilo en Gmail antes de reintentar/);
+});
+
+prueba('053/RF-53 (T20): la respuesta que salió por Kontrola se reconoce en lo que trae Gmail, aunque traiga la cita y otros saltos de línea', () => {
+  const enviado = 'Respetados señores:\n\nConfirmamos el recibo del oficio.\n\nCordialmente,\n\nAna Pérez\nDirector de Obra\nCONSORCIO MAGDALENA';
+  // Gmail lo devuelve con \r\n, espacios de más y la cita del correo anterior debajo.
+  const deGmail = 'Respetados señores:\r\n\r\nConfirmamos el recibo  del oficio.\r\n\r\nCordialmente,\r\n\r\nAna Pérez\r\nDirector de Obra\r\nCONSORCIO MAGDALENA\r\n\r\nEl mar, 25 nov 2026 a las 10:00, Interventoría escribió:\r\n> Solicitamos confirmar.';
+  assert.equal(esLaRespuestaEnviada(deGmail, enviado), true);
+  // Otra respuesta del mismo hilo no es esta.
+  assert.equal(esLaRespuestaEnviada('Respetados señores:\n\nAdjuntamos lo solicitado.', enviado), false);
+  // Un texto vacío nunca coincide.
+  assert.equal(esLaRespuestaEnviada('', enviado), false);
+  assert.equal(esLaRespuestaEnviada(deGmail, ''), false);
+});
+
+prueba('053/RF-50, RF-52 (T20): la confirmación de n8n trae el id de Gmail o el error, nunca los dos', () => {
+  assert.deepEqual(confirmacionDeSalida.parse({ id: 'e-1', gmailId: '18c3' }), { id: 'e-1', gmailId: '18c3' });
+  assert.deepEqual(confirmacionDeSalida.parse({ id: 'e-1', error: 'Invalid grant' }), { id: 'e-1', error: 'Invalid grant' });
+  for (const cuerpo of [{ id: 'e-1' }, { gmailId: '18c3' }, { id: 'e-1', gmailId: '' }, { id: 'e-1', error: '  ' }, { id: 'e-1', gmailId: '18c3', error: 'x' }]) {
+    assert.equal(confirmacionDeSalida.safeParse(cuerpo).success, false, JSON.stringify(cuerpo));
+  }
+});
+
+prueba('053/RF-19 (T21, D10): la lista fija la cambian la gerencia, el director de proyectos y el director de obra; el residente solo la ve', () => {
+  assert.deepEqual(ROLES.filter((rol) => puedeCambiarLaListaFija(rol)), ['admin', 'director_proyectos', 'director_obra']);
+  assert.equal(alcanza('residente', 'correo', 'ver'), true);
+  assert.equal(puedeCambiarLaListaFija('residente'), false);
+});
+
+prueba('053/RF-19 (T21): lo que se escribe en la lista fija queda como dirección o como «@dominio», o se rechaza', () => {
+  assert.equal(patronDeListaFija(' Oficios@Interventoria.CO '), 'oficios@interventoria.co');
+  assert.equal(patronDeListaFija('@Antioquia.gov.co'), '@antioquia.gov.co');
+  // Un dominio sin arroba es un dominio.
+  assert.equal(patronDeListaFija('antioquia.gov.co'), '@antioquia.gov.co');
+  // «Nombre <correo>» copiado de un correo: la dirección.
+  assert.equal(patronDeListaFija('Interventoría <oficios@interventoria.co>'), 'oficios@interventoria.co');
+  for (const malo of ['', '   ', '@', 'oficios@', '@sinpunto', 'hola', 'dos@@arrobas.co', 'con espacio@x.co']) {
+    assert.equal(patronDeListaFija(malo), null, malo);
+  }
+});
+
+prueba('053/RF-32, RF-37, RF-39, RF-40 (T18): qué se puede hacer con un borrador según su estado', () => {
+  const nada = { corregir: false, aprobar: false, descartar: false, redactarOtraVez: false };
+  assert.deepEqual(accionesDelBorrador('listo'), { corregir: true, aprobar: true, descartar: true, redactarOtraVez: true });
+  // Uno que no se pudo redactar: se descarta o se pide otra vez; no hay texto que corregir ni enviar.
+  assert.deepEqual(accionesDelBorrador('no_se_pudo'), { ...nada, descartar: true, redactarOtraVez: true });
+  // Uno descartado se puede pedir otra vez, si quien descartó cambia de idea.
+  assert.deepEqual(accionesDelBorrador('descartado'), { ...nada, redactarOtraVez: true });
+  // Lo que se está redactando, lo aprobado, lo reemplazado y lo respondido desde Gmail no se tocan.
+  for (const estado of ['redactando', 'aprobado', 'reemplazado', 'fuera_de_kontrola'] as const) {
+    assert.deepEqual(accionesDelBorrador(estado), nada, estado);
+  }
+  // Aprobar coincide con `puedeEnviarse`: una sola regla.
+  for (const estado of ['redactando', 'listo', 'no_se_pudo', 'reemplazado', 'descartado', 'fuera_de_kontrola', 'aprobado'] as const) {
+    assert.equal(accionesDelBorrador(estado).aprobar, puedeEnviarse(estado), estado);
+  }
+});
+
+prueba('053/RF-11, RF-13 (T22): para conectar se ofrecen los buzones sin obra, con lo que traen', () => {
+  assert.deepEqual(
+    opcionesDeBuzonesSinObra([
+      { id: 'consorciomagdalena787@gmail.com', ultimaEntregaEn: '2026-11-25T12:00:00Z', correos: 1 },
+      { id: 'otro@gmail.com', ultimaEntregaEn: '2026-11-25T12:00:00Z', correos: 230 },
+      { id: 'nuevo@gmail.com', ultimaEntregaEn: null, correos: 0 },
+    ]),
+    [
+      { valor: 'consorciomagdalena787@gmail.com', etiqueta: 'consorciomagdalena787@gmail.com', detalle: '1 correo recibido' },
+      { valor: 'otro@gmail.com', etiqueta: 'otro@gmail.com', detalle: '230 correos recibidos' },
+      { valor: 'nuevo@gmail.com', etiqueta: 'nuevo@gmail.com', detalle: 'Todavía sin entregas de n8n' },
+    ],
+  );
+  assert.deepEqual(opcionesDeBuzonesSinObra([]), []);
+});
+
+prueba('053/RF-21, RF-32, RF-37, RF-40 (T23, D2): los botones de un borrador según su estado y el permiso de quien lo ve', () => {
+  // El residente corrige y pide otra redacción; no descarta (D2).
+  assert.deepEqual(botonesDelBorrador('listo', 'residente'), { corregir: true, descartar: false, redactarOtraVez: true });
+  // El director de obra, todo.
+  assert.deepEqual(botonesDelBorrador('listo', 'director_obra'), { corregir: true, descartar: true, redactarOtraVez: true });
+  // El estado manda igual: uno respondido desde Gmail no ofrece nada a nadie (RF-55).
+  assert.deepEqual(botonesDelBorrador('fuera_de_kontrola', 'admin'), { corregir: false, descartar: false, redactarOtraVez: false });
+  // Uno que no se pudo redactar: descartar (quien envía) o pedirlo otra vez.
+  assert.deepEqual(botonesDelBorrador('no_se_pudo', 'residente'), { corregir: false, descartar: false, redactarOtraVez: true });
+  // Quien no ve el correo no tiene botones, aunque el estado los permita.
+  assert.deepEqual(botonesDelBorrador('listo', 'almacenista'), { corregir: false, descartar: false, redactarOtraVez: false });
+  // Pedir borrador para un correo apartado (RF-21): quien escribe en el correo.
+  assert.equal(puedePedirBorrador('residente'), true);
+  assert.equal(puedePedirBorrador('almacenista'), false);
+});
+
+prueba('053/RF-19 (T25, D10): lo que abarca cada entrada de la lista fija, dicho en palabras', () => {
+  // Un dominio: cualquier dirección de él, y no sus subdominios (T1).
+  assert.equal(alcanceDelPatron('@antioquia.gov.co'), 'Cualquier dirección que termine en @antioquia.gov.co');
+  // Una dirección: solo esa.
+  assert.equal(alcanceDelPatron('interventoria@consorcio.co'), 'Solo esta dirección');
+  // Encaja con lo que guarda `patronDeListaFija`: lo escrito sin arroba queda como dominio.
+  assert.equal(alcanceDelPatron(patronDeListaFija('Antioquia.gov.co')!), 'Cualquier dirección que termine en @antioquia.gov.co');
+});
+
+prueba('053/RF-39, RF-52, RF-53 (T24, D2): aprobar y reintentar según el borrador, su envío y el permiso', () => {
+  // Un borrador listo, sin envío: lo aprueban los que envían (D2), no el residente.
+  assert.deepEqual(botonesDelEnvio('listo', null, 'director_obra'), { aprobar: true, reintentar: false });
+  assert.deepEqual(botonesDelEnvio('listo', null, 'admin'), { aprobar: true, reintentar: false });
+  assert.deepEqual(botonesDelEnvio('listo', null, 'residente'), { aprobar: false, reintentar: false });
+  // Ya aprobado y enviándose: nada, ni a quien envía.
+  assert.deepEqual(botonesDelEnvio('aprobado', 'por_enviar', 'director_obra'), { aprobar: false, reintentar: false });
+  assert.deepEqual(botonesDelEnvio('aprobado', 'enviado', 'director_obra'), { aprobar: false, reintentar: false });
+  // No se envió: reintentar, solo quien envía (RF-53).
+  assert.deepEqual(botonesDelEnvio('aprobado', 'no_se_envio', 'director_obra'), { aprobar: false, reintentar: true });
+  assert.deepEqual(botonesDelEnvio('aprobado', 'no_se_envio', 'residente'), { aprobar: false, reintentar: false });
+  // Respondido desde Gmail o que no se pudo redactar: no se aprueba (RF-55).
+  assert.deepEqual(botonesDelEnvio('fuera_de_kontrola', null, 'admin'), { aprobar: false, reintentar: false });
+  assert.deepEqual(botonesDelEnvio('no_se_pudo', null, 'admin'), { aprobar: false, reintentar: false });
 });
 
 console.log('\nGantt y curva S (spec 055), lo ejecutado día por día\n');

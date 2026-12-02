@@ -1,6 +1,6 @@
 /**
- * La tercera puerta: la de las integraciones de n8n, WhatsApp (spec 021, RF-2 y RF-3) y el
- * Drive de la obra (spec 052, RF-2 y RF-3).
+ * La tercera puerta: la de las integraciones de n8n, WhatsApp (spec 021, RF-2 y RF-3), el
+ * Drive de la obra (spec 052, RF-2 y RF-3) y el correo de la obra (spec 053, RF-4 y RF-5).
  *
  * El panel entra con cookie (`guardia.ts`) y el celular con su token firmado
  * (`guardia-movil.ts`). n8n no es ninguno de los dos: no tiene persona detrás, no
@@ -11,9 +11,10 @@
  *
  * ── Un token por integración ──
  *
- * Cada integración tiene su variable: `TOKEN_INTEGRACION_WHATSAPP` y, desde la spec 052,
- * `TOKEN_INTEGRACION_DRIVE`. Si se filtra uno, el otro no queda abierto, y cada uno se
- * revoca por su lado. Por eso la ruta **dice** qué variable exige, sin valor por defecto:
+ * Cada integración tiene su variable: `TOKEN_INTEGRACION_WHATSAPP`, desde la spec 052
+ * `TOKEN_INTEGRACION_DRIVE` y desde la 053 `TOKEN_INTEGRACION_CORREO`. Si se filtra uno, los
+ * otros no quedan abiertos, y cada uno se revoca por su lado. El del correo importa más que
+ * los otros dos: es el que deja enviar correos en nombre del consorcio. Por eso la ruta **dice** qué variable exige, sin valor por defecto:
  * una ruta nueva que olvidara decirlo heredaría en silencio la puerta de otra. La
  * verificación comprueba que cada ruta de `integraciones/<puerta>/` pide la de su puerta.
  *
@@ -32,7 +33,7 @@
  * posible, y no se notaría hasta que alguien llenara la bandeja de basura.
  *
  * Para emitir un token nuevo: `npx tsx scripts/token-integracion.ts` (WhatsApp) o
- * `npx tsx scripts/token-integracion.ts drive`. Imprime el token (va a n8n) y su hash
+ * `npx tsx scripts/token-integracion.ts drive` (o `correo`). Imprime el token (va a n8n) y su hash
  * (va al `.env`). Cambiar el hash revoca el anterior.
  */
 import { igualEnTiempoConstante } from '@/shared/cripto/comparar';
@@ -41,7 +42,7 @@ import { aHex } from '@/shared/cripto/formato-pbkdf2';
 import { errorDePeticion } from './respuestas';
 
 /** La variable del `.env` con el hash del token de cada integración. */
-export type VariableDeIntegracion = 'TOKEN_INTEGRACION_WHATSAPP' | 'TOKEN_INTEGRACION_DRIVE';
+export type VariableDeIntegracion = 'TOKEN_INTEGRACION_WHATSAPP' | 'TOKEN_INTEGRACION_DRIVE' | 'TOKEN_INTEGRACION_CORREO';
 
 /** SHA-256 en hexadecimal: 64 caracteres. */
 const HASH = /^[0-9a-f]{64}$/;

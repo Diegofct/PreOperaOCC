@@ -27,7 +27,12 @@ COPY . .
 
 # Deja `dist/client` (lo que descarga el navegador) y `dist/server` (el
 # manifiesto de rutas y el código de cada `+api.ts`, ya empaquetado).
-RUN npx expo export --platform web
+#
+# El tope de memoria de Node se sube a mano: con las rutas de la spec 053 el
+# empaquetado pasó del tope por defecto y moría con «JavaScript heap out of
+# memory» (2026-11-26). Se construye en la máquina de desarrollo, no en el VPS
+# (ver `docs/despliegue.md`), así que los 6 GB salen de Docker Desktop.
+RUN NODE_OPTIONS=--max-old-space-size=6144 npx expo export --platform web
 
 # ---------------------------------------------------------------------------
 # Etapa 2: servir

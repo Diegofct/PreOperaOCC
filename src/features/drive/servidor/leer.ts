@@ -6,7 +6,8 @@
  * Word, Excel y texto se leen **en el servidor, sin IA**, con los lectores que ya existen
  * (`leerWord` y `libroConNombres`): ya los leen bien, y gratis. Los PDF y las imágenes los
  * **transcribe la IA** (`leer-con-ia.ts`), también los escaneados (RF-14). Lo que no se lee
- * —video, audio, zip— queda «No se pudo leer: tipo no admitido».
+ * —video, audio, zip— queda «No se pudo leer: tipo no admitido». Desde la spec 053 eso vive en
+ * `leer-bytes.ts`, que comparte con los adjuntos del correo; aquí queda el pulso.
  *
  * ── Dos pasos por pulso ──
  *
@@ -52,11 +53,8 @@ import { uuidv7 } from 'uuidv7';
 
 import { baseServidor } from '@/db/servidor/cliente';
 import { driveArchivos, driveFragmentos, driveVersiones, media } from '@/db/servidor/esquema';
-import { leerWord } from '@/features/asistente/servidor/leer-word';
 import { leer } from '@/features/media/servidor/almacen';
-import { libroConNombres } from '@/features/presupuestos/servidor/leer-excel';
 import { clienteDeIa } from '@/features/servidor/ia';
-import { esOfficeViejo } from '@/shared/rules/archivos-subidos';
 import {
   claseDeArchivoDelDrive,
   CORTADA_DESPUES_DE_MS,
@@ -65,58 +63,21 @@ import {
   lecturaConIaActiva,
   lecturaCortada,
   MOTIVO_SIN_TEXTO,
-  MOTIVO_TIPO_NO_ADMITIDO,
-  paginasDelLibro,
-  paginasDelTexto,
   quedaTiempoEnElPulso,
   seLeeSinIa,
   textoParaResumir,
-  type ClaseDeArchivoDelDrive,
   type PaginaLeida,
 } from '@/shared/rules/drive';
 import { normalizar } from '@/shared/rules/texto';
 
-import { resumir, transcribirImagen, transcribirPdf, type Tokens, type Transcripcion } from './leer-con-ia';
+import { leerBytes, SIN_GASTO } from './leer-bytes';
+import { resumir, type Tokens } from './leer-con-ia';
 
 /** Versiones que mira cada paso del pulso. Lo que de verdad lo limita es el tope de tiempo. */
 const VERSIONES_POR_PULSO = 50;
 
 /** Fragmentos por sentencia: lejos del tope de parámetros de Postgres. */
 const FRAGMENTOS_POR_SENTENCIA = 200;
-
-const SIN_GASTO: Tokens = { tokensEntrada: 0, tokensSalida: 0 };
-
-/** Lee un archivo sin IA. Lanza solo si algo inesperado falla: eso no es culpa del archivo. */
-async function leerSinIa(clase: ClaseDeArchivoDelDrive, bytes: Uint8Array<ArrayBuffer>): Promise<Transcripcion> {
-  switch (clase) {
-    case 'texto':
-      return { paginas: paginasDelTexto(new TextDecoder('utf-8').decode(bytes)), ...SIN_GASTO };
-    case 'word': {
-      const leido = await leerWord(bytes);
-      return 'error' in leido ? { motivo: leido.error, ...SIN_GASTO } : { paginas: paginasDelTexto(leido.texto), ...SIN_GASTO };
-    }
-    case 'excel': {
-      // Los .xls y los .xlsx con contraseña son un contenedor OLE, que `exceljs` no abre.
-      if (esOfficeViejo(bytes)) {
-        return { motivo: 'es un Excel antiguo (.xls) o tiene contraseña; guárdelo como .xlsx o PDF', ...SIN_GASTO };
-      }
-      try {
-        const hojas = await libroConNombres(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-        return { paginas: paginasDelLibro(hojas), ...SIN_GASTO };
-      } catch (fallo) {
-        return { motivo: `no se pudo abrir (${fallo instanceof Error ? fallo.message : 'dañado'})`, ...SIN_GASTO };
-      }
-    }
-    default:
-      return { motivo: MOTIVO_TIPO_NO_ADMITIDO, ...SIN_GASTO };
-  }
-}
-
-function leerVersion(clase: ClaseDeArchivoDelDrive, bytes: Uint8Array<ArrayBuffer>, mime: string, nombre: string) {
-  if (clase === 'pdf') return transcribirPdf(bytes, nombre);
-  if (clase === 'imagen') return transcribirImagen(bytes, mime, nombre);
-  return leerSinIa(clase, bytes);
-}
 
 /** Lo gastado, sumado a lo que ya tenía la versión. */
 function sumarGasto(gasto: Tokens) {
@@ -280,7 +241,7 @@ async function leerLoPendiente(inicio: number, sinIa: string | null, cuenta: Res
     try {
       const archivo = version.clave ? await leer(version.clave) : null;
       if (!archivo) throw new Error('la copia no está en el almacén');
-      const lectura = await leerVersion(clase, archivo.contenido, version.mimeDeLaCopia, version.nombre);
+      const lectura = await leerBytes(clase, archivo.contenido, version.mimeDeLaCopia, version.nombre);
       const gasto = { tokensEntrada: lectura.tokensEntrada, tokensSalida: lectura.tokensSalida };
       const resultado =
         'motivo' in lectura
