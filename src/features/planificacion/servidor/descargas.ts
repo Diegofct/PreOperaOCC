@@ -5,6 +5,9 @@
  * `../exportar.ts`, que es puro, y las cifras salen de `informeParaLaPersona`, la misma función de
  * la pantalla. Así la descarga del Residente sale sin plata por la misma razón que su pantalla: el
  * objeto ya llegó sin ella.
+ *
+ * Desde la spec 055 el Excel lleva además la hoja «Curva S», de `curvaParaLaPersona`, la misma
+ * función de la pantalla. El PDF no la lleva.
  */
 import ExcelJS from 'exceljs';
 import { eq } from 'drizzle-orm';
@@ -19,8 +22,8 @@ import type { PersonaEnSesion } from '@/features/servidor/guardia';
 import { encabezadoDelArchivo } from '@/shared/rules/archivos-del-asistente';
 import type { PeriodoDeMeta } from '@/shared/rules/cumplimiento-de-obra';
 
-import { bloquesDelInforme, hojasDelInforme, nombreDelInforme } from '../exportar';
-import { informeParaLaPersona } from './cumplimiento';
+import { bloquesDelInforme, hojaDeLaCurva, hojasDelInforme, nombreDelInforme } from '../exportar';
+import { curvaParaLaPersona, informeParaLaPersona } from './cumplimiento';
 
 /** RF-92: el libro del periodo, con la obra y cuándo se generó arriba de cada hoja. */
 export async function excelDelInforme(
@@ -29,8 +32,10 @@ export async function excelDelInforme(
   tipo: PeriodoDeMeta['tipo'],
   fecha: string,
 ): Promise<{ archivo: ArrayBuffer; nombre: string }> {
-  const [informe, [obra]] = await Promise.all([
+  const [informe, curva, [obra]] = await Promise.all([
     informeParaLaPersona(sesion, obraId, tipo, fecha),
+    // Spec 055, RF-51: la curva de la obra entera en la periodicidad elegida, con lo que esta persona puede ver.
+    curvaParaLaPersona(sesion, obraId, tipo),
     baseServidor().select({ nombre: obras.nombre, codigo: obras.codigo }).from(obras).where(eq(obras.id, obraId)).limit(1),
   ]);
   const titulo = `Cumplimiento de la planificación · ${obra?.nombre ?? 'Obra'}`;
@@ -39,6 +44,8 @@ export async function excelDelInforme(
 
   const libro = new ExcelJS.Workbook();
   for (const hoja of hojasDelInforme(informe)) escribirHoja(libro, hoja, titulo, subtitulo);
+  // La curva no sigue el periodo del informe: es de la obra entera, hasta hoy.
+  escribirHoja(libro, hojaDeLaCurva(curva), titulo, `Curva S de la obra, por ${tipo === 'mes' ? 'mes' : 'semana'} · generada el ${generado}`);
   marcarLibro(libro);
   return { archivo: (await libro.xlsx.writeBuffer()) as ArrayBuffer, nombre: nombreDelInforme(obra?.codigo ?? 'obra', informe.periodo, 'xlsx') };
 }

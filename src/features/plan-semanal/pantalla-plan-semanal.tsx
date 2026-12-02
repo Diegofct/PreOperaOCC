@@ -16,6 +16,10 @@
  *
  * Debajo de la lista se abre el plan elegido (`editor-plan-semanal.tsx`): para ajustarlo si es un
  * borrador que todavía se puede planear, y en solo lectura si no.
+ *
+ * Encima de la lista va el Gantt (spec 055, `seccion-gantt-semanal.tsx`): las cinco semanas, o el del
+ * plan elegido con el mismo `plan` de la dirección. «Ver las cinco semanas» borra ese `plan`, así que
+ * el editor vuelve también a abrir el plan que abre sin elegir.
  */
 import { useCallback } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -32,6 +36,7 @@ import { alcanza } from '@/shared/rules/permisos';
 import { ArmarPlanSemanal } from './armar-plan-semanal';
 import { EditorPlanSemanal } from './editor-plan-semanal';
 import { estadoEnPantalla, NOMBRE_DE_ORIGEN, semanaEnTexto, semanaPasada, vigenciaDelPlan } from './estados';
+import { SeccionGanttSemanal } from './seccion-gantt-semanal';
 
 const SIN_DATOS: ListaDePlanesSemanales = { semanas: [], planes: [], hayPlanificacion: true };
 
@@ -95,6 +100,8 @@ export default function PantallaPlanSemanal() {
     >
       <View style={estilos.bloques}>
         {cuerpo}
+        {/* Spec 055: el Gantt de las cinco semanas, o el del plan elegido en la lista (`?plan=`). */}
+        {obraId ? <SeccionGanttSemanal obraId={obraId} plan={elegido || null} enCurso={enCurso} alVolver={() => setElegido('')} /> : null}
         <Seccion titulo="Planes de la obra">
           <Tabla filas={lista.planes} columnas={columnas} vacio="Esta obra todavía no tiene planes semanales." />
         </Seccion>

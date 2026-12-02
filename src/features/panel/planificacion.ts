@@ -20,6 +20,8 @@
 import { z } from 'zod';
 
 import type { InformeDeCumplimiento, InformeEnCantidades } from '@/shared/rules/cumplimiento-de-obra';
+import type { RespuestaDeLaCurva, RespuestaDeLaCurvaEnPorcentaje } from '@/shared/rules/curva-s';
+import type { GanttMensual } from '@/shared/rules/gantt';
 import type { RechazadoPorIa } from '@/shared/rules/formulario-presupuesto-ia';
 import {
   CONCEPTOS_INDIRECTOS,
@@ -157,6 +159,25 @@ export type InformeRespuesta = InformeDeCumplimiento | InformeEnCantidades;
 /** ¿Este informe trae plata? Para que la pantalla no pinte columnas de más. */
 export function informeConPlata(informe: InformeRespuesta): informe is InformeDeCumplimiento {
   return 'totales' in informe;
+}
+
+// ── Spec 055: la curva S ──
+
+/** RF-14: la curva por mes o por semana. Sin tipo, por mes. */
+export const pedidoDeCurva = z.object({ tipo: z.enum(['semana', 'mes']).default('mes') });
+
+/**
+ * Lo que recibe la pantalla: con pesos y línea base, o solo % para el Residente (RF-16, RF-17, RF-67),
+ * y cuándo se calculó (RF-69).
+ */
+export type CurvaRespuesta = (RespuestaDeLaCurva | RespuestaDeLaCurvaEnPorcentaje) & { calculadoEn: string };
+
+/** Spec 055, RF-28 a RF-36: el Gantt mensual de una versión, y cuándo se calculó (RF-69). */
+export type GanttMensualRespuesta = GanttMensual & { calculadoEn: string };
+
+/** ¿Esta curva trae pesos? Solo entonces la pantalla ofrece cambiar a pesos (RF-16). */
+export function curvaConPlata(curva: CurvaRespuesta): curva is Extract<RespuestaDeLaCurva, { sinPlanificacion: false }> & { calculadoEn: string } {
+  return !curva.sinPlanificacion && 'total' in curva;
 }
 
 // ── Spec 045 ──

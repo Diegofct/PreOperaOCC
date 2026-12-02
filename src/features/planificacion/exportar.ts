@@ -18,6 +18,8 @@ import type {
   TablaDelArchivo,
 } from '@/shared/rules/archivos-del-asistente';
 import { etiquetaDeEstimada, NOMBRE_DEL_CONCEPTO, type EstadoDeFila } from '@/shared/rules/cumplimiento-de-obra';
+import type { RespuestaDeLaCurva, RespuestaDeLaCurvaEnPorcentaje } from '@/shared/rules/curva-s';
+import { diaCorto } from '@/shared/rules/jornada';
 
 const ESTADO: Record<EstadoDeFila, string> = { normal: '', sin_programacion: 'Sin programación', meta_cumplida: 'Meta cumplida' };
 
@@ -136,6 +138,57 @@ export function hojasDelInforme(informe: InformeRespuesta): HojaDeReporte[] {
   }
   hojas.push(hojaDeAvisos(informe));
   return hojas;
+}
+
+const MESES_LARGOS = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+
+/** «Noviembre de 2026» o «Semana del 23-nov al 29-nov»: el periodo de un punto de la curva. */
+function periodoDeLaCurva(tipo: 'mes' | 'semana', desde: string, hasta: string): string {
+  return tipo === 'mes' ? `${MESES_LARGOS[Number(desde.slice(5, 7)) - 1]} de ${desde.slice(0, 4)}` : `Semana del ${diaCorto(desde)} al ${diaCorto(hasta)}`;
+}
+
+/**
+ * Spec 055, RF-51 a RF-53, RF-68: la hoja «Curva S», una fila por periodo en la periodicidad elegida.
+ *
+ * Va solo en el Excel, no en `hojasDelInforme`: el PDF se arma de esas hojas y no cambia. Como el resto
+ * del informe, decide por lo que trae la curva y no por el rol: la del Residente llega sin pesos ni
+ * línea base (`curvaSinPlata`), y entonces esas columnas no existen. Cuando la línea base es la misma
+ * vigente (RF-12), su columna repite la programada: el Excel lleva siempre las mismas columnas para
+ * quien ve la plata, y una columna vacía haría pensar que falta un dato.
+ *
+ * Un periodo que todavía no llega no tiene ejecutado: la celda va en blanco, no en cero.
+ */
+export function hojaDeLaCurva(curva: RespuestaDeLaCurva | RespuestaDeLaCurvaEnPorcentaje): HojaDeReporte {
+  const nombre = 'Curva S';
+  if (curva.sinPlanificacion) {
+    return { nombre, encabezados: ['Aviso'], filas: [['La obra no tiene una planificación aprobada: no hay curva S.']] };
+  }
+  if (!('total' in curva)) {
+    return {
+      nombre,
+      encabezados: ['Periodo', 'Programado (%)', 'Ejecutado (%)'],
+      formatos: { 'Programado (%)': 'numero', 'Ejecutado (%)': 'numero' },
+      filas: curva.puntos.map((p) => [periodoDeLaCurva(curva.tipo, p.periodo, p.hasta), p.programado.porcentaje, p.ejecutado?.porcentaje ?? null]),
+    };
+  }
+  const encabezados = ['Periodo', 'Programado (%)', 'Línea base (%)', 'Ejecutado (%)', 'Programado ($)', 'Línea base ($)', 'Ejecutado ($)'];
+  return {
+    nombre,
+    encabezados,
+    formatos: Object.fromEntries(encabezados.slice(1).map((e) => [e, 'numero' as const])),
+    filas: curva.puntos.map((p) => {
+      const base = p.base ?? p.programado;
+      return [
+        periodoDeLaCurva(curva.tipo, p.periodo, p.hasta),
+        p.programado.porcentaje,
+        base.porcentaje,
+        p.ejecutado?.porcentaje ?? null,
+        p.programado.pesos,
+        base.pesos,
+        p.ejecutado?.pesos ?? null,
+      ];
+    }),
+  };
 }
 
 /** Las columnas que son plata: en el PDF salen en pesos, con signo y sin decimales. */

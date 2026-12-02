@@ -17,6 +17,7 @@
 import { z } from 'zod';
 
 import type { RechazadoPorIa } from '@/shared/rules/formulario-presupuesto-ia';
+import type { SemanaDelGantt } from '@/shared/rules/gantt';
 import {
   ESTADOS_DE_LECTURA_DE_PLAN,
   TIPOS_DE_ACTIVIDAD,
@@ -201,4 +202,15 @@ export interface EstadoDeLecturaDePlanRespuesta {
   estado: (typeof ESTADOS_DE_LECTURA_DE_PLAN)[number];
   planId: string | null;
   error: string | null;
+}
+
+// ── Spec 055: el Gantt del plan semanal ──
+
+/**
+ * Las cinco semanas (RF-37), o una sola cuando se pide un plan de la lista (RF-81), y cuándo se calculó
+ * (RF-69). Sin plata para nadie: de cada actividad viene solo lo que se dibuja.
+ */
+export interface GanttSemanalRespuesta {
+  semanas: SemanaDelGantt[];
+  calculadoEn: string;
 }
