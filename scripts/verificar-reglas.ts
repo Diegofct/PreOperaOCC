@@ -101,7 +101,31 @@ import {
   versionQueRige,
   pendientesPorLlave,
   etiquetaDeEstimada,
+  ejecutadoPorDiaYLlave,
+  esDiaDeReparto,
+  llaveDeActividad,
+  type PlanSemanalParaMedir,
 } from '../src/shared/rules/cumplimiento-de-obra';
+import {
+  curvaDeLaObra,
+  curvaSinPlata,
+  ejeDeLaCurva,
+  ejecutadoDeLaCurva,
+  estadoDeLaObra,
+  itemsSinPeso,
+  lineasDeLaCurva,
+  programadoCosido,
+  programadoDeLaBase,
+  type VersionDeLaCurva,
+} from '../src/shared/rules/curva-s';
+import {
+  cincoSemanas,
+  cumplimientoDelPlan,
+  ganttDelPlan,
+  ganttMensual,
+  semanaDelGantt,
+  type PlanDeLaSemana,
+} from '../src/shared/rules/gantt';
 import {
   armarItemDePlanificacion,
   cantidadDelMes,
@@ -300,6 +324,7 @@ import {
   cruzarActividad,
   conservarLoQueNoVeElResidente,
   planSinPlata,
+  type ActividadDelPlan,
   type EstructuraDelPlan,
   type VistaDelPlan,
   planQueRige,
@@ -536,7 +561,7 @@ import {
   paginaParaImprimir,
   textoDelPeriodo,
 } from '../src/features/reportes/exportar';
-import { bloquesDelInforme, hojasDelInforme } from '../src/features/planificacion/exportar';
+import { bloquesDelInforme, hojaDeLaCurva, hojasDelInforme } from '../src/features/planificacion/exportar';
 import { hojasDelPlan, nombreDelPlan } from '../src/features/plan-semanal/exportar';
 import type { ReporteDe } from '../src/features/reportes/servidor/reportes';
 import {
@@ -24058,4 +24083,662 @@ prueba('052/RF-9 (T16): «Conectar carpeta» solo para quien asocia, y la lista 
   assert.match(pantalla, /La conecta la gerencia\./);
   // Solo la gerencia tiene `activar` en `drive`.
   assert.deepEqual(ROLES.filter((rol) => alcanza(rol, 'drive', 'activar')), ['admin']);
+});
+
+console.log('\nGantt y curva S (spec 055), lo ejecutado día por día\n');
+
+prueba('055/RF-55, RF-93 (T1): lo ejecutado por día y por ítem suma lo mismo que el acumulado del informe', () => {
+  const llave = llaveDeItemPlanificado(ITEM_MEDIDO_043);
+  const partes = [
+    parte043('2026-11-03', [actividad043(30), actividad043(5)]),
+    parte043('2026-11-03', [actividad043(10)], { cerrado: false }),
+    parte043('2026-11-04', [actividad043(20), actividad043(7, { capituloId: null })]),
+    parte043('2026-11-05', [actividad043(500)], { anulado: true }),
+    parte043('2026-11-06', [actividad043(null), actividad043(4, { item: null })]),
+  ];
+  const porDia = ejecutadoPorDiaYLlave(partes);
+  // Dos partes del mismo día se suman; sin capítulo, sin ítem o sin cantidad no cuentan.
+  assert.deepEqual([...porDia.keys()], ['2026-11-03', '2026-11-04']);
+  assert.equal(porDia.get('2026-11-03')?.get(llave), 45);
+  assert.equal(porDia.get('2026-11-04')?.get(llave), 20);
+  // El anulado no aparece ni como día vacío.
+  assert.equal(porDia.has('2026-11-05'), false);
+  // Sumado, da lo mismo que el acumulado que usan el informe y el plan semanal: 1000 − 65.
+  const sumado = [...porDia.values()].reduce((suma, delDia) => suma + (delDia.get(llave) ?? 0), 0);
+  assert.equal(sumado, 65);
+  assert.equal(pendientesPorLlave([{ ...ITEM_MEDIDO_043, medidaReal: 1000 }], partes).get(llave), 1000 - sumado);
+  // La llave de una actividad es la misma con que se cruza el ítem de la planificación.
+  assert.equal(llaveDeActividad(actividad043(1)), llave);
+});
+
+prueba('055/RF-70 (T1): un día de reparto es de lunes a sábado y no festivo, el mismo del informe', () => {
+  assert.equal(esDiaDeReparto('2026-11-30'), true); // lunes
+  assert.equal(esDiaDeReparto('2026-12-05'), true); // sábado
+  assert.equal(esDiaDeReparto('2026-12-06'), false); // domingo
+  assert.equal(esDiaDeReparto('2026-12-08'), false); // martes festivo (Inmaculada Concepción)
+  assert.deepEqual(diasDeReparto('2026-12').filter((d) => !esDiaDeReparto(d)), []);
+});
+
+console.log('\nGantt y curva S (spec 055), la línea base y lo programado día por día\n');
+
+/** Un ítem a $100 contractuales: noviembre (23 días de reparto) y diciembre (25) dan pesos redondos. */
+const versionDeCurva055 = (
+  numero: number,
+  estado: VersionDeLaCurva['estado'],
+  meses: Record<string, number>,
+  rigeDesde: string,
+  rigeHasta: string | null = null,
+): VersionDeLaCurva => ({
+  ...versionMedible({ id: `v${numero}`, numeroVersion: numero, rigeDesde, rigeHasta }, [{ ...itemConMeses043(meses), precioContractual: 100 }]),
+  estado,
+});
+
+prueba('055/RF-11, RF-12, RF-57 (T2): la línea base es la primera aprobada no anulada; sin vigente no hay curva', () => {
+  const v1 = versionDeCurva055(1, 'anulada', { '2026-11': 230 }, '2026-10-01', '2026-10-09');
+  const v2 = versionDeCurva055(2, 'reemplazada', { '2026-11': 230 }, '2026-10-10', '2026-11-15');
+  const v3 = versionDeCurva055(3, 'vigente', { '2026-11': 460 }, '2026-11-16');
+  const lineas = lineasDeLaCurva([v3, v1, v2]);
+  assert.equal(lineas?.base.id, 'v2');
+  assert.equal(lineas?.vigente.id, 'v3');
+  assert.equal(lineas?.mismaLinea, false);
+  // Una sola versión aprobada: la base es la vigente, y se dibuja una sola línea.
+  assert.equal(lineasDeLaCurva([versionDeCurva055(1, 'vigente', { '2026-11': 230 }, '2026-10-01')])?.mismaLinea, true);
+  // Si la v1 se anuló y no hay otra, no hay planificación aprobada vigente.
+  assert.equal(lineasDeLaCurva([v1]), null);
+  assert.equal(lineasDeLaCurva([]), null);
+});
+
+prueba('055/RF-66, RF-10 (T2): lo programado de cada día es el de la versión que regía; la base no cambia', () => {
+  const v1 = versionDeCurva055(1, 'reemplazada', { '2026-11': 230 }, '2026-10-01', '2026-11-15');
+  // La v2 reescribe noviembre entero, también los días que ya pasaron.
+  const v2 = versionDeCurva055(2, 'vigente', { '2026-11': 460 }, '2026-11-16');
+  const eje = { desde: '2026-11-01', hasta: '2026-11-30' };
+  const cosido = programadoCosido(eje, [v1, v2], []);
+  const base = programadoDeLaBase(eje, v1);
+  // El 10, con la v1: 230 / 23 días × $100. El 17, con la v2: el doble.
+  assert.equal(cosido.get('2026-11-10'), 1000);
+  assert.equal(cosido.get('2026-11-17'), 2000);
+  // La línea base sigue siendo la v1 en todos los días.
+  assert.equal(base.get('2026-11-10'), 1000);
+  assert.equal(base.get('2026-11-17'), 1000);
+  // Domingo y festivo (lunes 16) no tienen programado, ni en una ni en otra.
+  assert.equal(cosido.get('2026-11-22'), 0);
+  assert.equal(cosido.get('2026-11-16'), 0);
+  assert.equal(base.get('2026-11-22'), 0);
+  // Cada línea suma su mes completo: 23 000 la base; la cosida, 11 días de reparto con la v1 (el 2 es
+  // festivo, del 3 al 14) y 12 con la v2 (el 16 es festivo, del 17 al 30).
+  const suma = (serie: ReadonlyMap<string, number>) => [...serie.values()].reduce((a, b) => a + b, 0);
+  assert.equal(suma(base), 23000);
+  assert.equal(suma(cosido), 11 * 1000 + 12 * 2000);
+});
+
+prueba('055/RF-19, RF-20, RF-70 (T2): un plan semanal aprobado manda en sus días en la línea programada, no en la base', () => {
+  const v1 = versionDeCurva055(1, 'vigente', { '2026-11': 230, '2026-12': 250 }, '2026-10-01');
+  const plan: PlanSemanalParaMedir = {
+    id: 'p1',
+    semana: '2026-11-23',
+    rigeDesde: '2026-11-23',
+    rigeHasta: null,
+    metasPorDia: new Map([['2026-11-24', new Map([[LLAVE_043, 7]])]]),
+  };
+  const eje = { desde: '2026-11-23', hasta: '2026-12-31' };
+  const cosido = programadoCosido(eje, [v1], [plan]);
+  const base = programadoDeLaBase(eje, v1);
+  // El martes del plan: 7 × $100. El miércoles el plan no le pide nada al ítem: cero.
+  assert.equal(cosido.get('2026-11-24'), 700);
+  assert.equal(cosido.get('2026-11-25'), 0);
+  assert.equal(base.get('2026-11-24'), 1000);
+  // Fuera de la semana del plan vuelve el reparto del mes; el martes 8 de diciembre es festivo.
+  assert.equal(cosido.get('2026-12-07'), 1000);
+  assert.equal(cosido.get('2026-12-08'), 0);
+});
+
+prueba('055/RF-65, RF-76 (T2): el eje va del primer mes con programado de cualquiera de las dos líneas al último, o hasta hoy', () => {
+  const v1 = versionDeCurva055(1, 'reemplazada', { '2026-10': 270, '2026-11': 230 }, '2026-10-01', '2026-11-15');
+  const v2 = versionDeCurva055(2, 'vigente', { '2026-11': 230, '2026-12': 250 }, '2026-11-16');
+  const lineas = lineasDeLaCurva([v1, v2]);
+  assert.ok(lineas);
+  assert.deepEqual(ejeDeLaCurva(lineas, '2026-12-01'), { desde: '2026-10-01', hasta: '2026-12-31' });
+  // Pasada de plazo: el eje llega hasta hoy.
+  assert.deepEqual(ejeDeLaCurva(lineas, '2027-02-10'), { desde: '2026-10-01', hasta: '2027-02-10' });
+});
+
+console.log('\nGantt y curva S (spec 055), lo ejecutado día por día en pesos\n');
+
+/** La misma versión de los casos anteriores con otro precio contractual (`null` si no tiene). */
+const conPrecio055 = (version: VersionDeLaCurva, contractual: number | null): VersionDeLaCurva => ({
+  ...version,
+  precios: new Map([[LLAVE_043, { costo: 50, contractual }]]),
+});
+
+prueba('055/RF-61, RF-2 (T3): lo ejecutado vale con el precio contractual de la versión de su día', () => {
+  const v1 = versionDeCurva055(1, 'reemplazada', { '2026-11': 230 }, '2026-10-01', '2026-11-15');
+  const v2 = conPrecio055(versionDeCurva055(2, 'vigente', { '2026-11': 230 }, '2026-11-16'), 200);
+  const partes = [parte043('2026-11-10', [actividad043(5)]), parte043('2026-11-17', [actividad043(5)])];
+  const { serie } = ejecutadoDeLaCurva({ eje: { desde: '2026-11-01', hasta: '2026-11-30' }, hoy: '2026-11-20', versiones: [v1, v2], partes, mesesCumplidos: [], programado: new Map() });
+  // El 10 regía la v1 ($100); el 17, la v2 ($200). La v2 no revalora lo del 10.
+  assert.equal(serie.get('2026-11-10'), 500);
+  assert.equal(serie.get('2026-11-17'), 1000);
+  assert.equal(serie.get('2026-11-11'), 0);
+  // Después de hoy no hay ejecutado.
+  assert.equal(serie.has('2026-11-21'), false);
+  assert.equal(serie.has('2026-11-20'), true);
+});
+
+prueba('055/RF-64, RF-7, RF-55, RF-56 (T3): lo de fuera no suma y se cuenta; el anulado no cuenta; el abierto sí, con aviso', () => {
+  const v1 = versionDeCurva055(1, 'vigente', { '2026-11': 230 }, '2026-10-01');
+  const otro = { item: '9.9.9', nombre: 'Otro ítem' };
+  const partes = [
+    parte043('2026-11-10', [actividad043(5), actividad043(3, otro)]),
+    parte043('2026-11-11', [actividad043(4, otro)]),
+    parte043('2026-11-12', [actividad043(500)], { anulado: true }),
+    parte043('2026-11-13', [actividad043(2)], { cerrado: false }),
+  ];
+  const ejecutado = ejecutadoDeLaCurva({ eje: { desde: '2026-11-01', hasta: '2026-11-30' }, hoy: '2026-11-20', versiones: [v1], partes, mesesCumplidos: [], programado: new Map() });
+  assert.equal(ejecutado.serie.get('2026-11-10'), 500);
+  assert.equal(ejecutado.serie.get('2026-11-11'), 0);
+  assert.equal(ejecutado.serie.get('2026-11-12'), 0);
+  assert.equal(ejecutado.serie.get('2026-11-13'), 200);
+  // Un solo ítem fuera, aunque aparezca en dos días.
+  assert.equal(ejecutado.fuera, 1);
+  assert.equal(ejecutado.diasAbiertos, 1);
+});
+
+prueba('055/RF-94 (T3): un ítem sin precio contractual, o en cero, no pesa y se cuenta', () => {
+  const sinPrecio = conPrecio055(versionDeCurva055(1, 'vigente', { '2026-11': 230 }, '2026-10-01'), null);
+  const enCero = conPrecio055(versionDeCurva055(1, 'vigente', { '2026-11': 230 }, '2026-10-01'), 0);
+  for (const version of [sinPrecio, enCero]) {
+    assert.equal(itemsSinPeso(version), 1);
+    const { serie, fuera } = ejecutadoDeLaCurva({
+      eje: { desde: '2026-11-01', hasta: '2026-11-30' },
+      hoy: '2026-11-20',
+      versiones: [version],
+      partes: [parte043('2026-11-10', [actividad043(5)])],
+      mesesCumplidos: [],
+      programado: new Map(),
+    });
+    // No suma, y no es «fuera»: el ítem sí está en la planificación.
+    assert.equal(serie.get('2026-11-10'), 0);
+    assert.equal(fuera, 0);
+  }
+  assert.equal(itemsSinPeso(versionDeCurva055(1, 'vigente', { '2026-11': 230 }, '2026-10-01')), 0);
+});
+
+prueba('055/RF-95, RF-96 (T3): un mes marcado como cumplido cuenta lo programado, no sus partes, y se avisa', () => {
+  const v1 = versionDeCurva055(1, 'vigente', { '2026-10': 270, '2026-11': 230 }, '2026-11-02');
+  const eje = { desde: '2026-10-01', hasta: '2026-11-30' };
+  const programado = programadoCosido(eje, [v1], []);
+  const partes = [parte043('2026-10-06', [actividad043(50)]), parte043('2026-11-10', [actividad043(5)])];
+  const ejecutado = ejecutadoDeLaCurva({ eje, hoy: '2026-11-20', versiones: [v1], partes, mesesCumplidos: ['2026-10'], programado });
+  // Octubre (marcado): cada día vale lo programado ese día, y el parte del 6 no se suma encima.
+  assert.equal(ejecutado.serie.get('2026-10-06'), programado.get('2026-10-06'));
+  assert.equal(ejecutado.serie.get('2026-10-04'), 0); // domingo: tampoco había programado
+  const octubre = [...ejecutado.serie].filter(([dia]) => dia.startsWith('2026-10')).reduce((a, [, pesos]) => a + pesos, 0);
+  assert.ok(Math.abs(octubre - 27000) < 1e-6);
+  // Noviembre no está marcado: cuentan sus partes.
+  assert.equal(ejecutado.serie.get('2026-11-10'), 500);
+  assert.deepEqual(ejecutado.mesesContados, ['2026-10']);
+  // Un mes marcado que queda fuera del eje no se anuncia.
+  assert.deepEqual(ejecutadoDeLaCurva({ eje, hoy: '2026-11-20', versiones: [v1], partes, mesesCumplidos: ['2026-08'], programado }).mesesContados, []);
+});
+
+console.log('\nGantt y curva S (spec 055), los puntos, la diferencia y lo que ve el Residente\n');
+
+const curva055 = (tipo: 'mes' | 'semana', hoy: string, versiones: VersionDeLaCurva[], partes: ReturnType<typeof parte043>[] = []) =>
+  curvaDeLaObra({ tipo, hoy, versiones, planes: [], partes, mesesCumplidos: [] });
+
+/** Una curva con planificación, o falla el caso. */
+function conCurva055(curva: ReturnType<typeof curvaDeLaObra>) {
+  assert.equal(curva.sinPlanificacion, false);
+  if (curva.sinPlanificacion) throw new Error('sin planificación');
+  return curva;
+}
+
+prueba('055/RF-57 (T4): sin planificación vigente, la curva lo dice y no trae puntos', () => {
+  const curva = curva055('mes', '2026-12-01', [versionDeCurva055(1, 'anulada', { '2026-11': 230 }, '2026-10-01', '2026-10-09')]);
+  assert.deepEqual(curva, { sinPlanificacion: true, tipo: 'mes' });
+});
+
+prueba('055/RF-62, RF-63 (T4): las tres líneas en % van sobre el total de la vigente; la base puede no llegar a 100 o pasarlo', () => {
+  const creció = conCurva055(
+    curva055('mes', '2026-12-01', [
+      versionDeCurva055(1, 'reemplazada', { '2026-11': 230 }, '2026-10-01', '2026-11-15'),
+      versionDeCurva055(2, 'vigente', { '2026-11': 460 }, '2026-11-16'),
+    ]),
+  );
+  assert.equal(creció.total, 46000);
+  const ultimo = creció.puntos[creció.puntos.length - 1];
+  // La base vale 23 000 de 46 000: termina en 50 %.
+  assert.equal(ultimo.base?.porcentaje, 50);
+  assert.equal(ultimo.base?.pesos, 23000);
+  const seRedujo = conCurva055(
+    curva055('mes', '2026-12-01', [
+      versionDeCurva055(1, 'reemplazada', { '2026-11': 460 }, '2026-10-01', '2026-11-15'),
+      versionDeCurva055(2, 'vigente', { '2026-11': 230 }, '2026-11-16'),
+    ]),
+  );
+  assert.equal(seRedujo.puntos[seRedujo.puntos.length - 1].base?.porcentaje, 200);
+  // Una sola versión: no hay línea base aparte.
+  const una = conCurva055(curva055('mes', '2026-12-01', [versionDeCurva055(1, 'vigente', { '2026-11': 230 }, '2026-10-01')]));
+  assert.equal(una.mismaLinea, true);
+  assert.equal(una.puntos[0].base, null);
+});
+
+prueba('055/RF-14, RF-21, RF-58, RF-71 (T4): puntos por mes y por semana, el ejecutado hasta hoy y la diferencia a hoy', () => {
+  const v1 = versionDeCurva055(1, 'vigente', { '2026-11': 230, '2026-12': 250 }, '2026-10-01');
+  const partes = [parte043('2026-11-10', [actividad043(5)])];
+  const mensual = conCurva055(curva055('mes', '2026-12-02', [v1], partes));
+  assert.equal(mensual.total, 48000);
+  assert.deepEqual(
+    mensual.puntos.map((p) => [p.periodo, p.hasta, p.programado.pesos, p.ejecutado?.pesos ?? null]),
+    [
+      ['2026-11-01', '2026-11-30', 23000, 500],
+      ['2026-12-01', '2026-12-31', 48000, 500],
+    ],
+  );
+  // Semanal: la semana del 30 de noviembre al 6 de diciembre lleva noviembre entero y cinco días de diciembre.
+  const semanal = conCurva055(curva055('semana', '2026-12-02', [v1], partes));
+  const partida = semanal.puntos.find((p) => p.periodo === '2026-11-30');
+  assert.equal(partida?.hasta, '2026-12-06');
+  assert.equal(partida?.programado.pesos, 28000);
+  assert.equal(partida?.ejecutado?.pesos, 500);
+  // La primera semana empieza el lunes anterior al 1 de noviembre; después de hoy no hay ejecutado.
+  assert.equal(semanal.puntos[0].periodo, '2026-10-26');
+  assert.equal(semanal.puntos.find((p) => p.periodo === '2026-12-07')?.ejecutado, null);
+  // A hoy: 23 000 + dos días de diciembre programados, 500 ejecutados.
+  assert.deepEqual(semanal.hoy.programado, { pesos: 25000, porcentaje: 52.08 });
+  assert.deepEqual(semanal.hoy.ejecutado, { pesos: 500, porcentaje: 1.04 });
+  assert.equal(semanal.hoy.fecha, '2026-12-02');
+  assert.equal(semanal.hoy.diferencia, -51);
+  assert.equal(semanal.hoy.estado, 'critico');
+  // Sin partes, lo ejecutado va en cero hasta hoy.
+  const sinPartes = conCurva055(curva055('mes', '2026-12-02', [v1]));
+  assert.deepEqual(sinPartes.puntos.map((p) => p.ejecutado?.pesos), [0, 0]);
+  assert.deepEqual(sinPartes.hoy.ejecutado, { pesos: 0, porcentaje: 0 });
+});
+
+prueba('055/RF-72 a RF-74 (T4): al día con menos de 5 puntos de atraso, alerta de 5 a 15, crítico por encima', () => {
+  assert.equal(estadoDeLaObra(3), 'al_dia');
+  assert.equal(estadoDeLaObra(0), 'al_dia');
+  assert.equal(estadoDeLaObra(-4.9), 'al_dia');
+  assert.equal(estadoDeLaObra(-5), 'alerta');
+  assert.equal(estadoDeLaObra(-15), 'alerta');
+  assert.equal(estadoDeLaObra(-15.1), 'critico');
+});
+
+prueba('055/RF-17, RF-67 (T4): al Residente no le llega ni un peso ni la línea base', () => {
+  const curva = conCurva055(
+    curva055(
+      'mes',
+      '2026-12-02',
+      [
+        versionDeCurva055(1, 'reemplazada', { '2026-11': 230 }, '2026-10-01', '2026-11-15'),
+        versionDeCurva055(2, 'vigente', { '2026-11': 460 }, '2026-11-16'),
+      ],
+      [parte043('2026-11-10', [actividad043(5)])],
+    ),
+  );
+  const delResidente = curvaSinPlata(curva);
+  const texto = JSON.stringify(delResidente);
+  assert.doesNotMatch(texto, /"pesos"|"base"|"total"/);
+  assert.equal(delResidente.sinPlanificacion, false);
+  if (delResidente.sinPlanificacion) return;
+  assert.equal(delResidente.puntos[0].programado.porcentaje, curva.puntos[0].programado.porcentaje);
+  assert.equal(delResidente.hoy.diferencia, curva.hoy.diferencia);
+  assert.equal(delResidente.hoy.estado, curva.hoy.estado);
+  // Sin planificación también pasa por aquí sin romperse.
+  assert.deepEqual(curvaSinPlata({ sinPlanificacion: true, tipo: 'mes' }), { sinPlanificacion: true, tipo: 'mes' });
+});
+
+prueba('055/RF-93 (T4): un mes de la curva, sin planes, programa lo mismo que la meta mensual del informe en pesos', () => {
+  const v1 = versionDeCurva055(1, 'vigente', { '2026-11': 230, '2026-12': 250 }, '2026-10-01');
+  const diciembre = { desde: '2026-12-01', hasta: '2026-12-31' };
+  const curva = programadoCosido(diciembre, [v1], []);
+  const delMes = [...curva.values()].reduce((a, b) => a + b, 0);
+  const meta = metaDelPeriodo(LLAVE_043, mes043(diciembre.desde, diciembre.hasta), [v1]).meta;
+  assert.ok(meta !== null && Math.abs(delMes - meta * 100) < 1e-6);
+});
+
+console.log('\nGantt y curva S (spec 055), el Gantt mensual\n');
+
+const itemDelGantt055 = (cambio: object = {}) => ({
+  ...ITEM_SANO_043,
+  mesInicio: '2026-10',
+  tiempoEjecucion: 1,
+  medidaReal: 100,
+  programacion: [{ mes: '2026-10', valor: 10000, cantidad: 100 }],
+  ...cambio,
+});
+const rubroDelGantt055 = (cambio: object = {}) => ({ nombre: 'Señalización', valor: 1000, costo: null, programacion: [], ...cambio });
+const gantt055 = (items: ReturnType<typeof itemDelGantt055>[], partes: ReturnType<typeof parte043>[] = [], cambio: object = {}) =>
+  ganttMensual({ items, rubros: [], partes, mesesCumplidos: [], hoy: '2026-11-20', ...cambio });
+
+prueba('055/RF-29, RF-30, RF-33 (T5): una fila por ítem agrupada por capítulo, la barra de sus meses y el mes en curso', () => {
+  const vias = { ...ITEM_SANO_043.delPresupuesto, capitulo: 'Vías', item: '2.1' };
+  const gantt = gantt055([
+    itemDelGantt055({ mesInicio: '2026-10', tiempoEjecucion: 3 }),
+    itemDelGantt055({ delPresupuesto: vias, mesInicio: '2026-12', tiempoEjecucion: 2 }),
+    itemDelGantt055({ delPresupuesto: { ...vias, item: '2.2' }, mesInicio: '2026-11', tiempoEjecucion: 1 }),
+  ]);
+  assert.deepEqual(
+    gantt.capitulos.map((c) => [c.nombre, c.filas.map((f) => f.item)]),
+    [
+      [ALCANTARILLAS_043, ['4.1.8']],
+      ['Vías', ['2.1', '2.2']],
+    ],
+  );
+  assert.deepEqual(gantt.capitulos[0].filas[0].meses, ['2026-10', '2026-11', '2026-12']);
+  assert.deepEqual(gantt.meses, ['2026-10', '2026-11', '2026-12', '2027-01']);
+  assert.equal(gantt.mesActual, '2026-11');
+});
+
+prueba('055/RF-77, RF-34 (T5): el avance es lo ejecutado a hoy sobre la medida real, y puede pasar de 100', () => {
+  const partes = [parte043('2026-10-06', [actividad043(70)]), parte043('2026-11-10', [actividad043(50)]), parte043('2026-11-25', [actividad043(9)])];
+  const fila = gantt055([itemDelGantt055()], partes).capitulos[0].filas[0];
+  // 120 de 100 hasta hoy (el 25 todavía no llega).
+  assert.equal(fila.avance, 120);
+  // Sin medida real no hay con qué medir el avance ni el atraso.
+  const sinMedida = gantt055([itemDelGantt055({ medidaReal: null })], partes).capitulos[0].filas[0];
+  assert.equal(sinMedida.avance, null);
+  assert.equal(sinMedida.atrasado, false);
+});
+
+prueba('055/RF-78 (T5): un ítem va atrasado si a hoy le faltan 5 puntos o más de lo programado', () => {
+  // Todo octubre programado: a hoy debía ir en 100 %.
+  const conAvance = (cantidad: number) => gantt055([itemDelGantt055()], [parte043('2026-10-06', [actividad043(cantidad)])]).capitulos[0].filas[0];
+  assert.equal(conAvance(95.1).programadoAHoy, 100);
+  assert.equal(conAvance(95.1).atrasado, false);
+  assert.equal(conAvance(95).atrasado, true);
+  // A mitad de mes: 15 de los 23 días de reparto de noviembre, de 230 sobre 300.
+  const aMitad = gantt055([itemDelGantt055({ mesInicio: '2026-11', medidaReal: 300, programacion: [{ mes: '2026-11', valor: 23000, cantidad: 230 }] })]);
+  assert.equal(aMitad.capitulos[0].filas[0].programadoAHoy, 50);
+});
+
+prueba('055/RF-97 (T5): un mes marcado como cumplido suma su programado al avance, no sus partes', () => {
+  const fila = gantt055([itemDelGantt055()], [parte043('2026-10-06', [actividad043(30)])], { mesesCumplidos: ['2026-10'] }).capitulos[0].filas[0];
+  assert.equal(fila.avance, 100);
+  assert.equal(fila.atrasado, false);
+});
+
+prueba('055/RF-79, RF-80 (T5): un rubro con meses lleva su barra sin avance; sin mes de inicio, «sin meses»', () => {
+  const gantt = gantt055([itemDelGantt055()], [], {
+    rubros: [rubroDelGantt055({ mesInicio: '2027-01', tiempoEjecucion: 2 }), rubroDelGantt055({ nombre: 'Ambiental', mesInicio: null })],
+  });
+  assert.deepEqual(gantt.rubros, [
+    { nombre: 'Señalización', meses: ['2027-01', '2027-02'], sinMeses: false },
+    { nombre: 'Ambiental', meses: [], sinMeses: true },
+  ]);
+  // Las columnas alcanzan también a los rubros.
+  assert.deepEqual(gantt.meses, ['2026-10', '2026-11', '2026-12', '2027-01', '2027-02']);
+});
+
+console.log('\nGantt y curva S (spec 055), el Gantt de un plan semanal\n');
+
+const actividadDelGantt055 = (cambio: Partial<ActividadDelPlan>): ActividadDelPlan => ({
+  tipo: 'item',
+  frenteDeTrabajo: '1. Excavación',
+  llave: LLAVE_043,
+  item: '4.1.8',
+  renglon: null,
+  descripcion: 'Excavación',
+  unidad: 'm3',
+  metaSemana: null,
+  cantidades: {},
+  valorRubro: null,
+  cuadrilla: '',
+  equipo: '',
+  ...cambio,
+});
+const OTRA_LLAVE_055 = llaveDeActividad(actividad043(1, { item: '9.9.9' }));
+/** Semana del 23 de noviembre; se trabaja de lunes a viernes. Dos frentes del mismo ítem, otro ítem, algo de fuera y un rubro. */
+const PLAN_DEL_GANTT_055 = {
+  dias: ['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27'],
+  actividades: [
+    actividadDelGantt055({ frenteDeTrabajo: '1. Norte', metaSemana: 50, cantidades: { '2026-11-23': 10, '2026-11-24': 10, '2026-11-25': 10, '2026-11-26': 10, '2026-11-27': 10 } }),
+    actividadDelGantt055({ frenteDeTrabajo: '2. Sur', metaSemana: 25, cantidades: { '2026-11-23': 5, '2026-11-24': 5, '2026-11-25': 5, '2026-11-26': 5, '2026-11-27': 5 } }),
+    actividadDelGantt055({ llave: OTRA_LLAVE_055, item: '9.9.9', metaSemana: 6, cantidades: { '2026-11-23': 2, '2026-11-24': 2, '2026-11-25': 2 } }),
+    actividadDelGantt055({ tipo: 'fuera', llave: null, item: '38.6', metaSemana: 4, cantidades: { '2026-11-23': 4 } }),
+    actividadDelGantt055({ tipo: 'rubro', llave: null, item: '', descripcion: 'Componentes', valorRubro: 7300000 }),
+  ],
+};
+const PARTES_DEL_GANTT_055 = [
+  parte043('2026-11-23', [actividad043(15), actividad043(2, { item: '9.9.9' })]),
+  parte043('2026-11-24', [actividad043(10), actividad043(1, { item: '9.9.9' })]),
+  parte043('2026-11-26', [actividad043(3)]),
+  parte043('2026-11-28', [actividad043(4)]),
+  parte043('2026-11-29', [actividad043(1, { item: '9.9.9' })]),
+];
+const ganttDelPlan055 = (hoy: string) => ganttDelPlan({ semana: '2026-11-23', estructura: PLAN_DEL_GANTT_055, partes: PARTES_DEL_GANTT_055, hoy });
+const celda055 = (gantt: ReturnType<typeof ganttDelPlan055>, fila: number, fecha: string) => {
+  const celda = gantt.filas[fila].celdas.find((c) => c.fecha === fecha);
+  assert.ok(celda, `no hay celda del ${fecha}`);
+  return celda;
+};
+
+prueba('055/RF-83 a RF-86 (T6): de lunes a sábado; el no marcado «no se trabaja»; trabajo ahí o en domingo, «fuera del plan»', () => {
+  const gantt = ganttDelPlan055('2026-11-30');
+  // El domingo aparece solo porque hubo trabajo de un ítem del plan.
+  assert.deepEqual(
+    gantt.dias.map((d) => [d.fecha, d.marcado]),
+    [
+      ['2026-11-23', true],
+      ['2026-11-24', true],
+      ['2026-11-25', true],
+      ['2026-11-26', true],
+      ['2026-11-27', true],
+      ['2026-11-28', false],
+      ['2026-11-29', false],
+    ],
+  );
+  assert.equal(celda055(gantt, 0, '2026-11-23').programado, 10);
+  // El sábado no se trabaja: sin programado. El frente Norte tuvo 4 ese día: fuera del plan.
+  assert.deepEqual(celda055(gantt, 0, '2026-11-28'), { fecha: '2026-11-28', programado: null, ejecutado: 4, noSeTrabaja: false, noCumplida: false, fueraDelPlan: true });
+  assert.equal(celda055(gantt, 2, '2026-11-28').noSeTrabaja, true);
+  assert.equal(celda055(gantt, 2, '2026-11-29').fueraDelPlan, true);
+  assert.equal(celda055(gantt, 0, '2026-11-29').noSeTrabaja, true);
+  // Sin trabajo el domingo, el domingo no aparece.
+  const sinDomingo = ganttDelPlan({ semana: '2026-11-23', estructura: PLAN_DEL_GANTT_055, partes: PARTES_DEL_GANTT_055.slice(0, 4), hoy: '2026-11-30' });
+  assert.equal(sinDomingo.dias.length, 6);
+});
+
+prueba('055/RF-43, RF-44, RF-89, RF-90 (T6): lo ejecutado del día contra lo programado; dos frentes del mismo ítem se comparan juntos', () => {
+  const gantt = ganttDelPlan055('2026-11-30');
+  // Norte y Sur comparten ítem: 15 programados entre los dos el lunes, 15 ejecutados.
+  assert.equal(gantt.filas[0].compartido, true);
+  assert.equal(gantt.filas[1].compartido, true);
+  assert.equal(gantt.filas[2].compartido, false);
+  assert.equal(celda055(gantt, 0, '2026-11-23').ejecutado, 15);
+  assert.equal(celda055(gantt, 0, '2026-11-23').noCumplida, false);
+  assert.equal(celda055(gantt, 1, '2026-11-23').noCumplida, false);
+  // El martes, 10 contra 15: no cumplido en los dos frentes. El miércoles, nada.
+  assert.equal(celda055(gantt, 0, '2026-11-24').noCumplida, true);
+  assert.equal(celda055(gantt, 1, '2026-11-24').noCumplida, true);
+  assert.equal(celda055(gantt, 0, '2026-11-25').ejecutado, 0);
+  assert.equal(celda055(gantt, 0, '2026-11-25').noCumplida, true);
+  // El otro ítem: 2 de 2 el lunes, 1 de 2 el martes.
+  assert.equal(celda055(gantt, 2, '2026-11-23').noCumplida, false);
+  assert.equal(celda055(gantt, 2, '2026-11-24').noCumplida, true);
+  // Un día marcado sin nada programado para la actividad no es incumplido.
+  assert.equal(celda055(gantt, 2, '2026-11-27').noCumplida, false);
+});
+
+prueba('055/RF-43 (T6): hoy muestra lo ejecutado sin marcarlo todavía; un día futuro no tiene ejecutado', () => {
+  const gantt = ganttDelPlan055('2026-11-26');
+  assert.equal(celda055(gantt, 0, '2026-11-26').ejecutado, 3);
+  assert.equal(celda055(gantt, 0, '2026-11-26').noCumplida, false);
+  assert.equal(celda055(gantt, 0, '2026-11-27').ejecutado, null);
+  assert.equal(celda055(gantt, 0, '2026-11-27').noCumplida, false);
+  // El trabajo del sábado y del domingo todavía no pasó: no se ve.
+  assert.equal(gantt.dias.length, 6);
+  assert.equal(celda055(gantt, 0, '2026-11-28').ejecutado, null);
+});
+
+prueba('055/RF-45 (T6): lo que no es un ítem y los rubros llevan lo programado, sin ejecutado, y «no se mide»', () => {
+  const gantt = ganttDelPlan055('2026-11-30');
+  assert.equal(gantt.filas[3].noSeMide, true);
+  assert.equal(gantt.filas[4].noSeMide, true);
+  assert.equal(gantt.filas[0].noSeMide, false);
+  assert.equal(celda055(gantt, 3, '2026-11-23').programado, 4);
+  assert.ok(gantt.filas[3].celdas.every((c) => c.ejecutado === null && !c.noCumplida));
+  assert.ok(gantt.filas[4].celdas.every((c) => c.ejecutado === null && !c.noCumplida));
+});
+
+console.log('\nGantt y curva S (spec 055), las cinco semanas y el % de cumplimiento\n');
+
+const planDeLaSemana055 = (semana: string, estado: PlanDeLaSemana['estado'], cambio: Partial<PlanDeLaSemana> = {}): PlanDeLaSemana => ({
+  id: `${estado}-${semana}`,
+  semana,
+  estado,
+  rigeDesde: estado === 'borrador' ? null : semana,
+  estructura: PLAN_DEL_GANTT_055,
+  ...cambio,
+});
+
+prueba('055/RF-37, RF-40, RF-41, RF-87, RF-88 (T7): cinco semanas desde la de hoy, cada una con su plan aprobado, su borrador o vacía', () => {
+  const planes = [
+    planDeLaSemana055('2026-11-30', 'vigente', { rigeDesde: '2026-12-02' }),
+    planDeLaSemana055('2026-12-07', 'borrador'),
+    planDeLaSemana055('2026-12-14', 'anulado'),
+    planDeLaSemana055('2026-12-21', 'borrador'),
+    planDeLaSemana055('2026-12-21', 'vigente'),
+    planDeLaSemana055('2026-11-23', 'vigente'),
+  ];
+  const semanas = cincoSemanas(planes, [], '2026-12-02');
+  assert.deepEqual(
+    semanas.map((s) => [s.semana, s.plan?.id ?? null, s.sinAprobar]),
+    [
+      ['2026-11-30', 'vigente-2026-11-30', false],
+      ['2026-12-07', 'borrador-2026-12-07', true],
+      ['2026-12-14', null, false],
+      ['2026-12-21', 'vigente-2026-12-21', false],
+      ['2026-12-28', null, false],
+    ],
+  );
+  // Aprobado el miércoles de su semana: se dice cuándo. Aprobado el lunes, no hace falta.
+  assert.equal(semanas[0].plan?.aprobadoTarde, '2026-12-02');
+  assert.equal(semanas[3].plan?.aprobadoTarde, null);
+  // La semana vacía no tiene Gantt; la del plan, sí, con sus filas.
+  assert.equal(semanas[2].gantt, null);
+  assert.equal(semanas[0].gantt?.filas.length, PLAN_DEL_GANTT_055.actividades.length);
+});
+
+prueba('055/RF-46 a RF-49 (T7): el % de un plan terminado cuenta las actividades de ítem que alcanzaron su meta', () => {
+  const diez = Array.from({ length: 10 }, (_, n) =>
+    actividadDelGantt055({ llave: llaveDeActividad(actividad043(1, { item: `${n + 1}` })), item: `${n + 1}`, metaSemana: 10 }),
+  );
+  const estructura = {
+    dias: PLAN_DEL_GANTT_055.dias,
+    actividades: [...diez, PLAN_DEL_GANTT_055.actividades[3], PLAN_DEL_GANTT_055.actividades[4]],
+  };
+  // Siete alcanzan su meta, una se queda en 9 y dos no se trabajan.
+  const partes = [
+    parte043('2026-11-24', [1, 2, 3, 4, 5, 6, 7].map((n) => actividad043(10, { item: `${n}` }))),
+    parte043('2026-11-25', [actividad043(9, { item: '8' })]),
+  ];
+  const plan = planDeLaSemana055('2026-11-23', 'vigente', { estructura });
+  assert.deepEqual(cumplimientoDelPlan(plan, partes, '2026-11-30'), { cumplidas: 7, total: 10, porcentaje: 70 });
+  // Lo del domingo de esa semana también cuenta para la meta de la semana.
+  const conDomingo = [...partes, parte043('2026-11-29', [actividad043(1, { item: '8' })])];
+  assert.equal(cumplimientoDelPlan(plan, conDomingo, '2026-11-30')?.cumplidas, 8);
+});
+
+prueba('055/RF-91 (T7): dos frentes del mismo ítem cuentan como una actividad, cumplida si el ítem alcanza la suma', () => {
+  const plan = planDeLaSemana055('2026-11-23', 'vigente');
+  // El ítem compartido programó 75 y se hicieron 32; el otro, 6 y se hicieron 4. Ninguno cumple.
+  assert.deepEqual(cumplimientoDelPlan(plan, PARTES_DEL_GANTT_055, '2026-11-30'), { cumplidas: 0, total: 2, porcentaje: 0 });
+  const masPartes = [...PARTES_DEL_GANTT_055, parte043('2026-11-27', [actividad043(43)])];
+  assert.deepEqual(cumplimientoDelPlan(plan, masPartes, '2026-11-30'), { cumplidas: 1, total: 2, porcentaje: 50 });
+});
+
+prueba('055/RF-50 (T7): un anulado, un borrador o una semana que no ha terminado no tienen %', () => {
+  assert.equal(cumplimientoDelPlan(planDeLaSemana055('2026-11-23', 'anulado'), PARTES_DEL_GANTT_055, '2026-11-30'), null);
+  assert.equal(cumplimientoDelPlan(planDeLaSemana055('2026-11-23', 'borrador'), PARTES_DEL_GANTT_055, '2026-11-30'), null);
+  // El domingo 29 todavía es su semana.
+  assert.equal(cumplimientoDelPlan(planDeLaSemana055('2026-11-23', 'vigente'), PARTES_DEL_GANTT_055, '2026-11-29'), null);
+  // Un plan que solo trae lo de fuera y rubros no tiene con qué medirse.
+  const sinItems = planDeLaSemana055('2026-11-23', 'vigente', { estructura: { dias: PLAN_DEL_GANTT_055.dias, actividades: PLAN_DEL_GANTT_055.actividades.slice(3) } });
+  assert.equal(cumplimientoDelPlan(sinItems, [], '2026-11-30'), null);
+  // La semana de un plan pasado, abierta sola, trae su Gantt y su %.
+  const semana = semanaDelGantt(planDeLaSemana055('2026-11-23', 'vigente'), PARTES_DEL_GANTT_055, '2026-11-30');
+  assert.equal(semana.cumplimiento?.total, 2);
+  assert.equal(semana.gantt?.semana, '2026-11-23');
+});
+
+prueba('055/RF-17 (T10): el Gantt de un plan no lleva plata: de cada actividad, solo lo que se dibuja', () => {
+  const gantt = ganttDelPlan055('2026-11-30');
+  // El rubro del plan trae su valor en pesos; en el Gantt no aparece, ni el de nadie.
+  assert.doesNotMatch(JSON.stringify(gantt), /valorRubro|7300000/);
+  assert.deepEqual(Object.keys(gantt.filas[4].actividad).sort(), ['descripcion', 'frenteDeTrabajo', 'item', 'metaSemana', 'tipo', 'unidad']);
+  assert.equal(gantt.filas[0].actividad.frenteDeTrabajo, '1. Norte');
+  assert.equal(gantt.filas[0].actividad.metaSemana, 50);
+});
+
+// ── Spec 055, T18: la hoja «Curva S» del Excel del cumplimiento ──
+
+const curvaDelExcel055 = () =>
+  conCurva055(
+    curva055(
+      'mes',
+      '2026-11-20',
+      [
+        versionDeCurva055(1, 'reemplazada', { '2026-11': 230, '2026-12': 230 }, '2026-10-01', '2026-11-15'),
+        versionDeCurva055(2, 'vigente', { '2026-11': 460, '2026-12': 460 }, '2026-11-16'),
+      ],
+      [parte043('2026-11-10', [actividad043(5)])],
+    ),
+  );
+
+prueba('055/RF-51 a RF-53 (T18): gerencia lleva una fila por periodo con programado, línea base y ejecutado, en % y en pesos', () => {
+  const curva = curvaDelExcel055();
+  const hoja = hojaDeLaCurva(curva);
+  assert.equal(hoja.nombre, 'Curva S');
+  assert.deepEqual(hoja.encabezados, [
+    'Periodo',
+    'Programado (%)',
+    'Línea base (%)',
+    'Ejecutado (%)',
+    'Programado ($)',
+    'Línea base ($)',
+    'Ejecutado ($)',
+  ]);
+  assert.equal(hoja.filas.length, curva.puntos.length);
+  const [nov, dic] = curva.puntos;
+  assert.deepEqual(hoja.filas[0], [
+    'Noviembre de 2026',
+    nov.programado.porcentaje,
+    nov.base?.porcentaje,
+    nov.ejecutado?.porcentaje,
+    nov.programado.pesos,
+    nov.base?.pesos,
+    nov.ejecutado?.pesos,
+  ]);
+  // Un periodo que todavía no llega no tiene ejecutado: la celda va en blanco, no en cero.
+  assert.equal(dic.ejecutado, null);
+  assert.equal(hoja.filas[1][3], null);
+  assert.equal(hoja.filas[1][6], null);
+  assert.equal(hoja.formatos?.['Ejecutado ($)'], 'numero');
+});
+
+prueba('055/RF-12, RF-52 (T18): con la línea base igual a la vigente, su columna repite la programada', () => {
+  const curva = conCurva055(curva055('mes', '2026-11-20', [versionDeCurva055(1, 'vigente', { '2026-11': 230 }, '2026-10-01')]));
+  assert.equal(curva.mismaLinea, true);
+  const fila = hojaDeLaCurva(curva).filas[0];
+  assert.equal(fila[2], fila[1]);
+  assert.equal(fila[5], fila[4]);
+});
+
+prueba('055/RF-68 (T18): el Residente lleva solo periodo, programado y ejecutado, en %', () => {
+  const curva = curvaDelExcel055();
+  const hoja = hojaDeLaCurva(curvaSinPlata(curva));
+  assert.deepEqual(hoja.encabezados, ['Periodo', 'Programado (%)', 'Ejecutado (%)']);
+  assert.deepEqual(hoja.filas[0], ['Noviembre de 2026', curva.puntos[0].programado.porcentaje, curva.puntos[0].ejecutado?.porcentaje]);
+  assert.doesNotMatch(JSON.stringify(hoja), /base|\$/i);
+});
+
+prueba('055/RF-51 (T18): por semana, el periodo dice sus dos extremos; sin planificación, una fila que lo dice', () => {
+  const semanal = conCurva055(curva055('semana', '2026-11-20', [versionDeCurva055(1, 'vigente', { '2026-11': 230 }, '2026-10-01')]));
+  assert.equal(hojaDeLaCurva(semanal).filas[0][0], `Semana del ${diaCorto(semanal.puntos[0].periodo)} al ${diaCorto(semanal.puntos[0].hasta)}`);
+  const vacia = hojaDeLaCurva({ sinPlanificacion: true, tipo: 'mes' });
+  assert.equal(vacia.nombre, 'Curva S');
+  assert.deepEqual(vacia.filas, [['La obra no tiene una planificación aprobada: no hay curva S.']]);
 });

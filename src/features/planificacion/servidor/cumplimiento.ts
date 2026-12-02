@@ -20,6 +20,13 @@
  *
  * Lo que se quita para el Residente se quita aquí, con `informeSegunRol`, antes de que salga del
  * servidor: la pantalla no esconde columnas, nunca las recibe (RF-88, RF-89).
+ *
+ * ── La curva S (spec 055) ──
+ *
+ * La curva sale de las mismas lecturas que el informe —versiones aprobadas, partes y planes semanales
+ * aprobados— y de `curvaDeLaObra`, que hace toda la cuenta. A diferencia del informe, es la obra entera:
+ * trae todos los planes que alguna vez se aprobaron y los partes hasta hoy. Al Residente se le quitan
+ * los pesos y la línea base aquí, con `curvaSinPlata` (RF-17, RF-67), por la misma razón que el informe.
  */
 import { and, eq, gte, inArray, isNotNull, lte } from 'drizzle-orm';
 
@@ -38,11 +45,16 @@ import {
   type PlanSemanalParaMedir,
   type VersionDelInforme,
 } from '@/shared/rules/cumplimiento-de-obra';
+import { curvaDeLaObra, curvaSinPlata, type RespuestaDeLaCurva, type RespuestaDeLaCurvaEnPorcentaje } from '@/shared/rules/curva-s';
 import { fechaDeJornada } from '@/shared/rules/jornada';
 import { lunesDe, metasPorDiaDelPlan } from '@/shared/rules/plan-semanal';
+import type { EstadoDePlanificacion } from '@/shared/rules/planificacion';
+
+/** Una versión aprobada con su estado: la curva lo necesita para hallar la vigente y la línea base. */
+type VersionConEstado = VersionDelInforme & { estado: EstadoDePlanificacion };
 
 /** Las versiones que alguna vez se aprobaron, también las reemplazadas y anuladas (RF-52, RF-57). */
-async function versionesDeLaObra(obraId: string): Promise<{ versiones: VersionDelInforme[]; mesesCumplidos: string[] }> {
+async function versionesDeLaObra(obraId: string): Promise<{ versiones: VersionConEstado[]; mesesCumplidos: string[] }> {
   const filas = await baseServidor()
     .select()
     .from(planificaciones)
@@ -63,14 +75,27 @@ async function versionesDeLaObra(obraId: string): Promise<{ versiones: VersionDe
       },
     ),
     items: p.estructura.items,
+    estado: p.estado,
   }));
   // RF-121 a RF-125: los meses se marcan al aprobar la primera, y siguen marcados con las demás.
   const mesesCumplidos = [...new Set(filas.flatMap((p) => p.mesesCumplidos.map((m) => m.mes)))].sort();
   return { versiones, mesesCumplidos };
 }
 
+/**
+ * RF-121 a RF-125: los meses marcados como cumplidos de la obra, de todas sus versiones aprobadas. El
+ * Gantt mensual de la 055 los lee de aquí para contar igual que el informe y la curva.
+ */
+export async function mesesCumplidosDeLaObra(obraId: string): Promise<string[]> {
+  const filas = await baseServidor()
+    .select({ mesesCumplidos: planificaciones.mesesCumplidos })
+    .from(planificaciones)
+    .where(and(eq(planificaciones.obraId, obraId), isNotNull(planificaciones.aprobadoEn)));
+  return [...new Set(filas.flatMap((p) => p.mesesCumplidos.map((m) => m.mes)))].sort();
+}
+
 /** Los partes de la obra hasta el fin del periodo, para lo del periodo y el acumulado (RF-129). */
-async function partesHasta(obraId: string, hasta: string): Promise<ParteMedido[]> {
+export async function partesHasta(obraId: string, hasta: string): Promise<ParteMedido[]> {
   const filas = await baseServidor()
     .select({ fecha: partesDeObra.fecha, cerradoEn: partesDeObra.cerradoEn, anuladoEn: partesDeObra.anuladoEn, actividades: partesDeObra.actividades })
     .from(partesDeObra)
@@ -82,9 +107,11 @@ async function partesHasta(obraId: string, hasta: string): Promise<ParteMedido[]
  * Spec 044, RF-68, RF-70: los planes de las semanas del periodo que alguna vez se aprobaron. Un
  * borrador o un descartado nunca rigió; un anulado sí, hasta el día anterior a anularlo.
  */
-async function planesAprobados(obraId: string, periodo: PeriodoDeMeta): Promise<PlanSemanalParaMedir[]> {
-  // 044/RF-74: la meta del mes no sale de los planes, así que no se consultan.
-  if (periodo.tipo !== 'semana') return [];
+async function planesAprobados(obraId: string, periodo: PeriodoDeMeta | null): Promise<PlanSemanalParaMedir[]> {
+  // 044/RF-74: la meta del mes no sale de los planes, así que no se consultan. La curva (`null`) los
+  // quiere todos: es una sola serie para el mes y la semana (055/RF-19).
+  if (periodo !== null && periodo.tipo !== 'semana') return [];
+  const deLasSemanas = periodo === null ? [] : [gte(planesSemanales.semana, lunesDe(periodo.desde)), lte(planesSemanales.semana, periodo.hasta)];
   const filas = await baseServidor()
     .select({
       id: planesSemanales.id,
@@ -99,8 +126,7 @@ async function planesAprobados(obraId: string, periodo: PeriodoDeMeta): Promise<
         eq(planesSemanales.obraId, obraId),
         inArray(planesSemanales.estado, ['vigente', 'anulado']),
         isNotNull(planesSemanales.rigeDesde),
-        gte(planesSemanales.semana, lunesDe(periodo.desde)),
-        lte(planesSemanales.semana, periodo.hasta),
+        ...deLasSemanas,
       ),
     );
   return filas.map((p) => ({
@@ -153,4 +179,26 @@ export async function informeParaLaPersona(
   fecha: string,
 ): Promise<InformeDeCumplimiento | InformeEnCantidades> {
   return informeSegunRol(await informeDeLaObra(obraId, tipo, fecha), sesion.rol);
+}
+
+/** La curva S de toda la obra, con pesos y línea base (055/RF-8 a RF-25, RF-61 a RF-76, RF-93 a RF-96). */
+export async function curvaDeLaObraCompleta(obraId: string, tipo: 'mes' | 'semana'): Promise<RespuestaDeLaCurva> {
+  const hoy = fechaDeJornada();
+  const [{ versiones, mesesCumplidos }, partes, planes] = await Promise.all([
+    versionesDeLaObra(obraId),
+    partesHasta(obraId, hoy),
+    planesAprobados(obraId, null),
+  ]);
+  return curvaDeLaObra({ tipo, hoy, versiones, planes, partes, mesesCumplidos });
+}
+
+/** 055/RF-16, RF-17, RF-67, RF-69: la curva que le toca a quien pregunta, con la hora del cálculo. */
+export async function curvaParaLaPersona(
+  sesion: PersonaEnSesion,
+  obraId: string,
+  tipo: 'mes' | 'semana',
+): Promise<(RespuestaDeLaCurva | RespuestaDeLaCurvaEnPorcentaje) & { calculadoEn: string }> {
+  const curva = await curvaDeLaObraCompleta(obraId, tipo);
+  const segunRol = sesion.rol === 'residente' ? curvaSinPlata(curva) : curva;
+  return { ...segunRol, calculadoEn: new Date().toISOString() };
 }

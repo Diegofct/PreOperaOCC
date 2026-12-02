@@ -128,7 +128,8 @@ export function mesesAnterioresPorMarcar(items: readonly Pick<ItemDeLaPlanificac
 
 const DOMINGO = 0;
 
-function esDiaDeReparto(dia: string): boolean {
+/** RF-65: de lunes a sábado y no festivo. La 055 lo usa para repartir la curva S con la misma cuenta. */
+export function esDiaDeReparto(dia: string): boolean {
   return diaDeLaSemana(dia) !== DOMINGO && !esFestivo(dia);
 }
 
@@ -379,7 +380,8 @@ export interface PedidoDeEjecucion {
   planesSemanales?: readonly PlanSemanalParaMedir[];
 }
 
-function llaveDeActividad(actividad: ActividadLeida): string {
+/** La llave con que una actividad del parte se cruza con un ítem de la planificación (RF-126). */
+export function llaveDeActividad(actividad: ActividadLeida): string {
   return llaveDelItem(actividad.grupo ?? '', actividad.capitulo ?? '', actividad.item ?? '');
 }
 
@@ -389,15 +391,33 @@ function estaMarcado(periodo: PeriodoDeMeta, mesesCumplidos: readonly string[]):
   return periodo.hasta.slice(0, 7) === mes && mesesCumplidos.includes(mes);
 }
 
-function sumarPorLlave(partes: readonly ParteMedido[]): Map<string, number> {
-  const suma = new Map<string, number>();
+/**
+ * Lo ejecutado de cada ítem, día por día: `fecha → llave → cantidad`. Sin los partes anulados, y solo
+ * las actividades con ítem, capítulo y cantidad (RF-126). Dos partes del mismo día se suman.
+ *
+ * Es la única cuenta de lo ejecutado: el acumulado del informe (`sumarPorLlave`) la suma, y la curva S y
+ * los Gantt de la spec 055 la leen por día. Si cada uno filtrara los partes a su manera, la curva y el
+ * informe dirían cifras distintas para la misma obra (principio 3).
+ */
+export function ejecutadoPorDiaYLlave(partes: readonly ParteMedido[]): Map<string, Map<string, number>> {
+  const porDia = new Map<string, Map<string, number>>();
   for (const parte of partes) {
     if (parte.anulado) continue;
     for (const actividad of parte.actividades) {
       if (!actividad.item || !actividad.capituloId || !actividad.cantidad) continue;
       const llave = llaveDeActividad(actividad);
-      suma.set(llave, (suma.get(llave) ?? 0) + actividad.cantidad);
+      const delDia = porDia.get(parte.fecha) ?? new Map<string, number>();
+      delDia.set(llave, (delDia.get(llave) ?? 0) + actividad.cantidad);
+      porDia.set(parte.fecha, delDia);
     }
+  }
+  return porDia;
+}
+
+function sumarPorLlave(partes: readonly ParteMedido[]): Map<string, number> {
+  const suma = new Map<string, number>();
+  for (const delDia of ejecutadoPorDiaYLlave(partes).values()) {
+    for (const [llave, cantidad] of delDia) suma.set(llave, (suma.get(llave) ?? 0) + cantidad);
   }
   return suma;
 }

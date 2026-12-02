@@ -26,9 +26,11 @@ import { lugarDeLaRuta, type EmpresaId } from '@/shared/rules/empresas';
 import type {
   AprobacionDePlanificacion,
   BorradorGuardado,
+  CurvaRespuesta,
   EdicionDeBorradorPedida,
   EstadoDeLectura,
   FuenteDeIndirectosFila,
+  GanttMensualRespuesta,
   InformeRespuesta,
   LecturaIniciada,
   PedidoDesdePresupuesto,
@@ -63,6 +65,7 @@ import type {
 } from '@/features/panel/requisiciones-occ';
 import type {
   EstadoDeLecturaDePlanRespuesta,
+  GanttSemanalRespuesta,
   GuardadoDePlanSemanal,
   LecturaDePlanIniciada,
   ListaDePlanesSemanales,
@@ -1228,6 +1231,8 @@ reportes: {
     de: (id: string) => panel<PlanificacionDetalle>(`/planificaciones/${encodeURIComponent(id)}`),
     /** Spec 048, RF-42, RF-52: lo comprometido por las requisiciones contra la vigente. */
     comprometido: (id: string) => panel<ResumenComprometidoRespuesta>(`/planificaciones/${encodeURIComponent(id)}/comprometido`),
+    /** Spec 055, RF-28: el Gantt mensual de esa versión. */
+    gantt: (id: string) => panel<GanttMensualRespuesta>(`/planificaciones/${encodeURIComponent(id)}/gantt`),
     /** El Excel tal como se subió (RF-8, RF-50). */
     excel: (id: string) => descargar(`/api/panel/planificaciones/${encodeURIComponent(id)}/excel`),
     /** RF-4: qué hojas propone la IA. No escribe nada. */
@@ -1284,6 +1289,9 @@ reportes: {
     /** RF-2, RF-78: las semanas que se pueden planear hoy y los planes de la obra. */
     listar: (obraId: string) => panel<ListaDePlanesSemanales>(`/planes-semanales${conObra(obraId)}`),
     de: (id: string) => panel<PlanSemanalDetalle>(`/planes-semanales/${encodeURIComponent(id)}`),
+    /** Spec 055: el Gantt de las cinco semanas, o el de un plan de la lista (RF-37, RF-81). */
+    gantt: (obraId: string, planId?: string) =>
+      panel<GanttSemanalRespuesta>(`/planes-semanales/gantt?${new URLSearchParams(planId ? { obraId, plan: planId } : { obraId })}`),
     /** RF-22, RF-23, RF-86: guarda el borrador. 400 si una actividad no cuadra; 409 si cambió desde que se abrió. */
     guardar: (id: string, datos: GuardadoDePlanSemanal) =>
       panelEnviar<{ version: number }>(`/planes-semanales/${encodeURIComponent(id)}`, 'PUT', datos),
@@ -1323,6 +1331,8 @@ reportes: {
     /** RF-92, RF-93: el mismo informe en Excel o PDF; al Residente, sin plata. */
     descargar: (obraId: string, tipo: 'semana' | 'mes', fecha: string, formato: 'excel' | 'pdf') =>
       descargar(`/api/panel/cumplimiento/exportar?${new URLSearchParams({ obraId, tipo, fecha, formato })}`),
+    /** Spec 055: la curva S de toda la obra; al Residente, solo en % y sin línea base (RF-17, RF-67). */
+    curva: (obraId: string, tipo: 'semana' | 'mes') => panel<CurvaRespuesta>(`/cumplimiento/curva?${new URLSearchParams({ obraId, tipo })}`),
   },
 
   /**

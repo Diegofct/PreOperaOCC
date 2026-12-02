@@ -13,9 +13,16 @@
  * Ambos van en la dirección (`periodo`, `fecha`), para que recargar o compartir el enlace deje a
  * quien lo abre en el mismo periodo.
  *
+ * Encima del informe va la curva S de la obra (spec 055, `seccion-curva-s.tsx`): sigue el selector
+ * Semana / Mes, pero no la fecha, porque la curva es la obra entera y su diferencia es siempre a hoy.
+ * La curva y el informe se piden a la vez y cada uno se pinta cuando llega: por eso esta pantalla no le
+ * pasa `cargando` al marco, que escondería la curva hasta que terminara el informe (T21 de la 055: en
+ * la demo la curva salía a los 6,5 s por esa espera, y la spec pide menos de 3 s).
+ *
  * Ninguna cifra se calcula en esta pantalla: todas vienen hechas del servidor (RF-96).
  */
-import { useCallback, useState } from 'react';
+import { useLocalSearchParams } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import { FuentePanel, Panel, TextoPanel } from '@/constants/theme';
@@ -32,6 +39,7 @@ import { diaCorto, fechaDeJornada } from '@/shared/rules/jornada';
 import { periodoDe, periodoVecino } from '@/shared/rules/periodos';
 
 import { PlataDelCumplimiento } from './plata-del-cumplimiento';
+import { SeccionCurvaS } from './seccion-curva-s';
 
 type TipoDelInforme = 'semana' | 'mes';
 const TIPOS: { valor: TipoDelInforme; titulo: string }[] = [
@@ -54,6 +62,15 @@ export default function PantallaCumplimiento() {
   const obraId = useObraDeLaRuta();
   const hoy = fechaDeJornada();
   const [tipoLeido, setTipo] = useParametroDeDireccion('periodo', 'semana');
+  // Spec 055, RF-27: el resumen de Planificación abre esta pantalla en «Mes» con un enlace dentro de
+  // la app; al montarse, la dirección todavía no cambió, así que se toma también la del router (como
+  // Requisiciones en la 048).
+  const { periodo: delEnlace } = useLocalSearchParams<{ periodo?: string }>();
+  useEffect(() => {
+    if (delEnlace && delEnlace !== tipoLeido) setTipo(delEnlace);
+    // Solo cuando llega un enlace nuevo: cambiar el selector a mano no debe volver al del enlace.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [delEnlace]);
   const tipo: TipoDelInforme = tipoLeido === 'mes' ? 'mes' : 'semana';
   const [fechaLeida, setFecha] = useParametroDeDireccion('fecha', hoy);
   const fecha = /^\d{4}-\d{2}-\d{2}$/.test(fechaLeida) ? fechaLeida : hoy;
@@ -88,7 +105,6 @@ export default function PantallaCumplimiento() {
       titulo="Cumplimiento"
       descripcion="Qué se cumplió de la planificación aprobada en la semana o el mes, con lo que registran los partes diarios."
       error={informe.error}
-      cargando={informe.cargando}
       // Spec 050, RF-30: sacar el informe es la acción de esta pantalla.
       acciones={
         <>
@@ -115,6 +131,9 @@ export default function PantallaCumplimiento() {
 
         {errorDeDescarga ? <Aviso tono="error">{errorDeDescarga}</Aviso> : null}
 
+        {/* Spec 055: la curva S de la obra entera, con la periodicidad del selector de arriba. */}
+        {obraId ? <SeccionCurvaS obraId={obraId} tipo={tipo} /> : null}
+        {informe.cargando ? <Text style={estilos.nota}>Cargando el informe del periodo…</Text> : null}
         {datos ? <Informe datos={datos} /> : null}
         {datos && informeConPlata(datos) ? <PlataDelCumplimiento informe={datos} /> : null}
       </View>

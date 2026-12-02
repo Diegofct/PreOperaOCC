@@ -8,6 +8,8 @@
  *
  * Arriba, qué versión es, en qué estado está y desde cuándo rige; debajo, lo que dice
  * (`resumen-planificacion.tsx`): el resumen con las dos medidas, los hallazgos y lo descartado.
+ * Después, el Gantt de esa versión (spec 055); en la vigente, además, el resumen de la curva S
+ * (spec 055) y lo comprometido (spec 048).
  */
 import { useCallback, useState } from 'react';
 import { StyleSheet, View } from 'react-native';
@@ -25,7 +27,9 @@ import { alcanza } from '@/shared/rules/permisos';
 import { AccionesPlanificacion } from './acciones-planificacion';
 import { EditorPlanificacion } from './editor-planificacion';
 import { NOMBRE_DE_ESTADO, TONO_DE_ESTADO } from './estados';
+import { GanttMensual } from './gantt-mensual';
 import { ResumenComprometido } from './resumen-comprometido';
+import { ResumenCurvaS } from './resumen-curva-s';
 import { ResumenPlanificacion } from './resumen-planificacion';
 
 function fecha(iso: string | null): string {
@@ -146,6 +150,12 @@ export function DetallePlanificacion({
           />
         ) : null}
         <ResumenPlanificacion p={p} />
+        {/* Spec 055, RF-28: el Gantt de la versión que se mira, sea cual sea su estado. La llave lleva la
+            versión del registro: al guardar un borrador, el Gantt se vuelve a pedir. */}
+        <GanttMensual key={`${p.id}-${p.version}`} planificacionId={p.id} />
+        {/* Spec 055, RF-26: la curva S de la obra, solo en la vigente, que es contra la que mide. Va antes
+            de lo comprometido porque es un vistazo, y esa tabla es larga. */}
+        {p.estado === 'vigente' ? <ResumenCurvaS obraId={p.obraId} /> : null}
         {/* Spec 048, RF-42: lo comprometido por las requisiciones, solo en la vigente. */}
         {p.estado === 'vigente' ? <ResumenComprometido planificacionId={p.id} obraId={p.obraId} /> : null}
       </View>
