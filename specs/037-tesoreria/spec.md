@@ -40,8 +40,8 @@ Esta spec llena **Solicitudes de pago** (en cada obra, OCC y Geolab) y **Tesorer
 
 - RF-1: EL SISTEMA muestra en **Solicitudes de pago** de cada obra, de OCC y de Geolab las solicitudes de ese lugar, en lugar de «Este módulo está en construcción».
 - RF-2: EL SISTEMA muestra Solicitudes de pago de la obra al residente y al almacenista de esa obra y a gerencia; las de Geolab al laboratorista y a gerencia; las de OCC al Encargado de OCC y a gerencia (RF-51 de la spec 033).
-- RF-3: EL SISTEMA muestra **Tesorería** de Elemental con las pestañas **Solicitudes de pago** (las de todo el grupo, con filtros por lugar, estado, urgencia, fechas y texto), **Compras por pagar**, **Pagos** y **Cortes**, en lugar de «en construcción».
-- RF-4: EL SISTEMA muestra Tesorería a gerencia y, de consulta, a la auxiliar de RR. HH. (D9).
+- RF-3: EL SISTEMA muestra **Tesorería** de Elemental con las pestañas **Solicitudes de pago** (las de todo el grupo, con filtros por lugar, estado, urgencia, fechas y texto), **Compras por pagar**, **Pagos** y **Cortes**, en lugar de «en construcción». *Cambiado por la 058 (2026-12-07): las pestañas de Tesorería son Aprobadas, Pagadas, Pagos, Cortes y Gasto; «Solicitudes de pago» se retiró.*
+- RF-4: EL SISTEMA muestra Tesorería a gerencia y, de consulta, a la auxiliar de RR. HH. (D9). *Cambiado por la 058 (2026-12-07): Tesorería la ven la Auxiliar Administrativa, la Administradora y la Gerencia.*
 - RF-5: EL SISTEMA deja aprobar, rechazar, devolver, registrar y anular pagos, y registrar y anular cortes, solo a gerencia.
 - RF-5a: EL SISTEMA no le muestra al almacenista el valor de las solicitudes de pago que no pidió él, ni sus pagos ni sus comprobantes (D1).
 
@@ -61,7 +61,7 @@ Esta spec llena **Solicitudes de pago** (en cada obra, OCC y Geolab) y **Tesorer
 
 ### Aprobar, rechazar o devolver (H3)
 
-- RF-10: EL SISTEMA muestra en Tesorería primero las solicitudes que esperan aprobación, las urgentes arriba y luego por «para cuándo», y arriba cuántas esperan aprobación, cuántas están aprobadas sin pagar (y por cuánto) y cuántas están vencidas (la fecha «para cuándo» ya pasó y no se ha pagado del todo).
+- RF-10: EL SISTEMA muestra en Tesorería primero las solicitudes que esperan aprobación, las urgentes arriba y luego por «para cuándo», y arriba cuántas esperan aprobación, cuántas están aprobadas sin pagar (y por cuánto) y cuántas están vencidas (la fecha «para cuándo» ya pasó y no se ha pagado del todo). *Cambiado por la 058 (2026-12-07): Aprobadas ordena primero lo vencido, después lo urgente y después por «para cuándo».*
 - RF-11: CUANDO gerencia **aprueba** una solicitud, EL SISTEMA la pasa a **Aprobada**; gerencia puede aprobar un valor menor que el pedido, y queda anotado.
 - RF-12: CUANDO gerencia **rechaza** o **devuelve** una solicitud, EL SISTEMA pide el motivo; la rechazada no se vuelve a abrir y la devuelta vuelve a quien la pidió para corregirla.
 
@@ -74,8 +74,8 @@ Esta spec llena **Solicitudes de pago** (en cada obra, OCC y Geolab) y **Tesorer
 
 ### Compras por pagar (H5)
 
-- RF-17: EL SISTEMA muestra en **Compras por pagar** las compras vigentes de la spec 036 que no están pagadas del todo, con su solicitud, lugar, proveedor, valor, fecha, factura y lo que falta por pagar, la más antigua primero (D4).
-- RF-18: EL SISTEMA deja a gerencia registrar el pago de una compra, con las mismas reglas de RF-13 a RF-16, sin pedir una solicitud de pago aparte.
+- RF-17: EL SISTEMA muestra en **Compras por pagar** las compras vigentes de la spec 036 que no están pagadas del todo, con su solicitud, lugar, proveedor, valor, fecha, factura y lo que falta por pagar, la más antigua primero (D4). *Cambiado por la 058 (2026-12-07): «Compras por pagar» se retiró: lo aprobado, comprado o no, está en Aprobadas.*
+- RF-18: EL SISTEMA deja a gerencia registrar el pago de una compra, con las mismas reglas de RF-13 a RF-16, sin pedir una solicitud de pago aparte. *Cambiado por la 058 (2026-12-07): el pago de una compra se registra en el detalle de su requisición, en Tesorería.*
 - RF-19: EL SISTEMA muestra en el detalle de la solicitud de compra (spec 036) si cada compra está pagada, en parte o sin pagar, a quien ve los valores (spec 036, RF-31).
 
 ### Seguir las solicitudes (H2)

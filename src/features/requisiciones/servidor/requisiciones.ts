@@ -24,8 +24,11 @@ import { uuidv7 } from 'uuidv7';
 
 import { baseServidor } from '@/db/servidor/cliente';
 import {
+  compraRenglones,
+  compras as tablaDeCompras,
   obras,
   recepcionesCompra,
+  requisicionObraImportaciones,
   solicitudCompraEventos,
   solicitudCompraRenglones,
   solicitudesCompra,
@@ -50,12 +53,13 @@ import type {
   RequisicionesDelLugar,
 } from '@/features/panel/requisiciones';
 import type { PersonaEnSesion } from '@/features/servidor/guardia';
-import { errorDePeticion, noEncontrado } from '@/features/servidor/respuestas';
+import { codigoPostgres, errorDePeticion, indiceUnicoViolado, noEncontrado } from '@/features/servidor/respuestas';
 import { solicitudDePagoAlAlcance, tomarLaVersionDelPago } from '@/features/tesoreria/servidor/solicitudes-pago';
 import {
   aprobacionDeLaSolicitud,
   faltasDeLaSolicitud,
   fechaMasCercana,
+  proveedorDelRenglonQueSeGuarda,
   valorEstimadoDeLosRenglones,
   veLosValores,
   yaLaDecidioOtro,
@@ -91,6 +95,7 @@ import {
   numeroQueSeVe,
   ordenDeRequisiciones,
   pasoInicial,
+  porCotizarDeLaRequisicion,
   reacomodar,
   resumenDeRequisiciones,
   type FilaDeRequisicion,
@@ -131,11 +136,32 @@ function eventosDeSaltos(saltos: readonly PasoSaltado[], por: string) {
  * Pide una requisición de compra o de pago: la deja Enviada en su primer paso, con su número RQ,
  * el evento `enviada` y los saltos. La fila, sus renglones y sus eventos se escriben juntos.
  */
+/**
+ * Spec 056, RF-5, RF-37, RF-67: la importación que se confirma con esta requisición. Va en el mismo
+ * `batch`, así que o quedan las dos o ninguna.
+ */
+export interface ImportacionQueSeConfirma {
+  id: string;
+  version: number;
+  nombreArchivo: string;
+  /**
+   * Spec 056, RF-45: los valores de la planilla por renglón, cuando confirma quien no los ve. Salen de
+   * la lectura guardada en el servidor, no del navegador, y se guardan aunque la 048 deje en blanco lo
+   * que pide el Almacenista.
+   */
+  valoresDeLaPlanilla?: (number | null)[];
+}
+
 export async function crearRequisicion(
   sesion: PersonaEnSesion,
   lugar: LugarDeRequisiciones,
   pedido: RequisicionDeCompraPedida | RequisicionDePagoPedida,
+  opciones: { importacion?: ImportacionQueSeConfirma } = {},
 ): Promise<RequisicionCreada | Response> {
+  const { importacion } = opciones;
+  if (importacion && (pedido.tipo !== 'compra' || lugar.tipo !== 'obra')) {
+    return errorDePeticion('La planilla importada crea una requisición de compra de obra.', 422);
+  }
   if (lugar.tipo === 'obra' && !lugar.activa) {
     return errorDePeticion('La obra no está activa: no recibe requisiciones nuevas.', 409);
   }
@@ -145,15 +171,16 @@ export async function crearRequisicion(
   }
 
   // Spec 048: las de obra se imputan a la planificación (RF-1 a RF-8) y sus renglones de compra
-  // llevan valor estimado, salvo los del Almacenista (RF-11 a RF-13).
+  // llevan valor estimado, salvo los del Almacenista (RF-11 a RF-13). Spec 056: y cada uno su
+  // proveedor o «por cotizar» (RF-30, RF-42); GeoLab sigue con el proveedor sugerido de la cabecera.
   const deObra = lugar.tipo === 'obra';
   const delAlmacenista = sesion.rol === 'almacenista';
   let imputados: RenglonImputado[] | null = null;
   let imputacionDelPago: ImputacionDelRenglon | null = null;
   if (pedido.tipo === 'compra') {
-    const datos = datosDeLaCompra(pedido, deObra && !delAlmacenista);
+    const datos = datosDeLaCompra(pedido, deObra, delAlmacenista);
     const faltas = [
-      ...faltasDeLaSolicitud(datos, fechaDeJornada(), { requisicion: true, deObra, delAlmacenista }),
+      ...faltasDeLaSolicitud(datos, fechaDeJornada(), { requisicion: true, deObra, delAlmacenista, proveedorPorRenglon: deObra }),
       ...(await faltasDeLosMateriales(lugar, datos)),
     ];
     if (lugar.tipo === 'obra') {
@@ -162,6 +189,8 @@ export async function crearRequisicion(
       imputados = imputacion.renglones;
     }
     if (faltas.length) return Response.json({ error: faltas[0], faltas }, { status: 422 });
+    const deLaPlanilla = importacion?.valoresDeLaPlanilla;
+    if (imputados && deLaPlanilla) imputados = imputados.map((r, i) => ({ ...r, valorEstimado: deLaPlanilla[i] ?? null }));
   } else {
     const faltas = faltasDeLaSolicitudDePago({ ...pedido, beneficiarioDocumento: pedido.beneficiarioDocumento });
     if (lugar.tipo === 'obra') {
@@ -181,45 +210,85 @@ export async function crearRequisicion(
     obraId: lugar.tipo === 'obra' ? lugar.obraId : null,
   };
   const numero = sql<number>`nextval('requisicion_numero')`;
-  const eventos = [{ id: uuidv7(), paso: 'enviada', motivo: null, cambios: [{ paso }], por: sesion.id }, ...eventosDeSaltos(saltos, sesion.id)];
+  // Spec 056, RF-41: el evento de envío dice de qué archivo salió.
+  const enviada = importacion ? [{ paso, importacionId: importacion.id, nombreArchivo: importacion.nombreArchivo }] : [{ paso }];
+  const eventos = [{ id: uuidv7(), paso: 'enviada', motivo: null, cambios: enviada, por: sesion.id }, ...eventosDeSaltos(saltos, sesion.id)];
 
   let numeroRequisicion: number;
   if (pedido.tipo === 'compra') {
-    const datos = datosDeLaCompra(pedido, deObra && !delAlmacenista);
-    const [[creada]] = await db.batch([
-      db
-        .insert(solicitudesCompra)
-        .values({
-          id,
-          ...donde,
-          paraCuando: datos.paraCuando,
-          urgente: datos.urgente,
-          paraQue: datos.paraQue,
-          proveedorSugerido: datos.proveedorSugerido,
-          valorEstimado: datos.valorEstimado,
-          pedidaPor: sesion.id,
-          numeroRequisicion: numero,
-          paso,
-        })
-        .returning({ numeroRequisicion: solicitudesCompra.numeroRequisicion }),
-      db.insert(solicitudCompraRenglones).values(
-        pedido.renglones.map((r, i) => ({
-          id: uuidv7(),
-          solicitudId: id,
-          orden: i + 1,
-          descripcion: r.descripcion.trim(),
-          materialId: r.materialId,
-          cantidad: String(r.cantidad),
-          unidad: r.unidad.trim(),
-          necesitaEl: r.necesitaEl,
-          paraQue: r.paraQue.trim(),
-          valorEstimado: imputados?.[i].valorEstimado ?? null,
-          imputacion: imputados?.[i].imputacion ?? null,
-        })),
-      ),
-      db.insert(solicitudCompraEventos).values(eventos.map((e) => ({ ...e, solicitudId: id }))),
-    ]);
-    numeroRequisicion = creada.numeroRequisicion as number;
+    const datos = datosDeLaCompra(pedido, deObra, delAlmacenista);
+    const ahora = new Date();
+    // Spec 056, RF-67: con importación, la deja confirmada en el mismo lote y comprueba que de verdad
+    // lo quedó: si otra petición la descartó o la confirmó primero, el `update` no toca nada, la cuenta
+    // da cero y la división falla, y Postgres revierte el lote entero. Sin transacciones interactivas
+    // (Neon por HTTP) es la forma de que «crear la RQ» dependa de «la importación seguía lista».
+    const confirmarLaImportacion = importacion
+      ? [
+          db
+            .update(requisicionObraImportaciones)
+            .set({ estado: 'confirmada', solicitudId: id, confirmadaEn: ahora, confirmadaPor: sesion.id, version: importacion.version + 1, actualizadoEn: ahora })
+            .where(
+              and(
+                eq(requisicionObraImportaciones.id, importacion.id),
+                eq(requisicionObraImportaciones.estado, 'lista'),
+                eq(requisicionObraImportaciones.version, importacion.version),
+              ),
+            ),
+          db.execute(sql`
+            select 1 / (
+              select count(*)::int from ${requisicionObraImportaciones}
+              where id = ${importacion.id} and estado = 'confirmada' and solicitud_id = ${id}
+            ) as confirmada
+          `),
+        ]
+      : [];
+    let creadas;
+    try {
+      creadas = await db.batch([
+        db
+          .insert(solicitudesCompra)
+          .values({
+            id,
+            importacionId: importacion?.id ?? null,
+            ...donde,
+            paraCuando: datos.paraCuando,
+            urgente: datos.urgente,
+            paraQue: datos.paraQue,
+            proveedorSugerido: datos.proveedorSugerido,
+            // Spec 056, RF-45: con los valores de la planilla, la cabecera es su suma, como en las de obra.
+            valorEstimado: importacion?.valoresDeLaPlanilla && imputados ? valorEstimadoDeLosRenglones(imputados) : datos.valorEstimado,
+            pedidaPor: sesion.id,
+            numeroRequisicion: numero,
+            paso,
+          })
+          .returning({ numeroRequisicion: solicitudesCompra.numeroRequisicion }),
+        db.insert(solicitudCompraRenglones).values(
+          pedido.renglones.map((r, i) => ({
+            id: uuidv7(),
+            solicitudId: id,
+            orden: i + 1,
+            descripcion: r.descripcion.trim(),
+            materialId: r.materialId,
+            cantidad: String(r.cantidad),
+            unidad: r.unidad.trim(),
+            necesitaEl: r.necesitaEl,
+            paraQue: r.paraQue.trim(),
+            valorEstimado: imputados?.[i].valorEstimado ?? null,
+            imputacion: imputados?.[i].imputacion ?? null,
+            ...proveedorDelRenglonQueSeGuarda(r, deObra),
+          })),
+        ),
+        db.insert(solicitudCompraEventos).values(eventos.map((e) => ({ ...e, solicitudId: id }))),
+        ...confirmarLaImportacion,
+      ]);
+    } catch (fallo) {
+      if (importacion) {
+        const choque = await choqueAlConfirmar(fallo, importacion.id);
+        if (choque) return choque;
+      }
+      throw fallo;
+    }
+    numeroRequisicion = creadas[0][0].numeroRequisicion as number;
   } else {
     const [[creada]] = await db.batch([
       db
@@ -250,10 +319,36 @@ export async function crearRequisicion(
 }
 
 /**
- * Lo que valida y guarda la 036, desde lo que llega de una RQ de compra (RF-9, RF-10, RF-13). En
- * una de obra con valores por renglón, la cabecera es su suma (048, RF-18).
+ * Spec 056, RF-67: el 409 de una importación que ya no se podía confirmar. Si la confirmó otra petición
+ * (el índice único de `importacion_id`), dice qué RQ quedó; si cambió de otra forma (la guarda dividió
+ * por cero), lo dice. Cualquier otro fallo sigue su camino.
  */
-function datosDeLaCompra(pedido: RequisicionDeCompraPedida, valoresPorRenglon: boolean): DatosDeLaSolicitud {
+async function choqueAlConfirmar(fallo: unknown, importacionId: string): Promise<Response | null> {
+  if (indiceUnicoViolado(fallo) === 'ux_solicitud_compra_importacion') {
+    const [ya] = await baseServidor()
+      .select({ id: solicitudesCompra.id, numero: solicitudesCompra.numero, numeroRequisicion: solicitudesCompra.numeroRequisicion })
+      .from(solicitudesCompra)
+      .where(eq(solicitudesCompra.importacionId, importacionId))
+      .limit(1);
+    const codigo = ya ? numeroQueSeVe({ tipo: 'compra', numero: ya.numero, numeroRequisicion: ya.numeroRequisicion }) : null;
+    return Response.json(
+      { error: codigo ? `Esta lectura ya creó la ${codigo}.` : 'Esta lectura ya creó su requisición.', id: ya?.id ?? null, codigo },
+      { status: 409 },
+    );
+  }
+  if (codigoPostgres(fallo) === '22012') {
+    return errorDePeticion('La importación cambió mientras se confirmaba: ya se descartó o ya creó su requisición. Vuelva a abrirla.', 409);
+  }
+  return null;
+}
+
+/**
+ * Lo que valida y guarda la 036, desde lo que llega de una RQ de compra (RF-9, RF-10, RF-13). En
+ * una de obra con valores por renglón, la cabecera es su suma (048, RF-18). En una de obra la
+ * cabecera ya no lleva proveedor sugerido: va por renglón (056, RF-79).
+ */
+function datosDeLaCompra(pedido: RequisicionDeCompraPedida, deObra: boolean, delAlmacenista: boolean): DatosDeLaSolicitud {
+  const valoresPorRenglon = deObra && !delAlmacenista;
   return {
     renglones: pedido.renglones.map((r) => ({ ...r, necesitaEl: r.necesitaEl || null, paraQue: r.paraQue })),
     // La fecha de la cabecera es la más cercana de los renglones, para ordenar la bandeja.
@@ -261,10 +356,11 @@ function datosDeLaCompra(pedido: RequisicionDeCompraPedida, valoresPorRenglon: b
     urgente: pedido.urgente,
     // En una RQ, la cabecera guarda la nota general en el «para qué» de la 036 (RF-9).
     paraQue: pedido.nota.trim(),
-    proveedorSugerido: pedido.proveedorSugerido.trim(),
+    proveedorSugerido: deObra ? '' : pedido.proveedorSugerido.trim(),
     valorEstimado: valoresPorRenglon ? valorEstimadoDeLosRenglones(pedido.renglones) : pedido.valorEstimado,
   };
 }
+
 
 /* ── Reacomodar (RF-71) ── */
 
@@ -420,7 +516,7 @@ export async function filasDeRequisiciones(
   ]);
 
   const ids = compras.map((c) => c.id);
-  const [renglones, recibidos] = ids.length
+  const [renglones, recibidos, cubiertos] = ids.length
     ? await Promise.all([
         db
           .select({
@@ -431,6 +527,8 @@ export async function filasDeRequisiciones(
             cantidadAprobada: solicitudCompraRenglones.cantidadAprobada,
             unidad: solicitudCompraRenglones.unidad,
             necesitaEl: solicitudCompraRenglones.necesitaEl,
+            proveedor: solicitudCompraRenglones.proveedor,
+            porCotizar: solicitudCompraRenglones.porCotizar,
           })
           .from(solicitudCompraRenglones)
           .where(and(inArray(solicitudCompraRenglones.solicitudId, ids), isNull(solicitudCompraRenglones.reemplazadoEn)))
@@ -440,9 +538,16 @@ export async function filasDeRequisiciones(
           .from(recepcionesCompra)
           .where(inArray(recepcionesCompra.solicitudId, ids))
           .groupBy(recepcionesCompra.renglonId),
+        // Spec 056, RF-71, RF-72: qué renglones cubre una compra vigente, para contar lo por cotizar.
+        db
+          .select({ renglonId: compraRenglones.renglonId, proveedor: tablaDeCompras.proveedor })
+          .from(compraRenglones)
+          .innerJoin(tablaDeCompras, eq(tablaDeCompras.id, compraRenglones.compraId))
+          .where(and(inArray(tablaDeCompras.solicitudId, ids), isNull(tablaDeCompras.anuladaEn))),
       ])
-    : [[], []];
+    : [[], [], []];
   const recibidoDe = new Map(recibidos.map((r) => [r.renglonId, Number(r.total)]));
+  const compraVigenteDe = new Map(cubiertos.map((c) => [c.renglonId, { proveedor: c.proveedor }]));
 
   const hoy = fechaDeJornada();
   const lugarDe = (f: { empresaId: string | null; obraId: string | null; obraNombre: string | null }) =>
@@ -487,6 +592,7 @@ export async function filasDeRequisiciones(
       marcas: marcasDeLaRequisicion(regla, hoy),
       esperaMiAprobacion: false,
       version: c.version,
+      porCotizar: porCotizarDeLaRequisicion(suyos.map((r) => ({ ...r, compraVigente: compraVigenteDe.get(r.id) ?? null }))),
     };
     // RF-52: para el Almacenista el campo no existe.
     if (veLosValores(sesion.rol)) lista.valor = c.valorEstimado;

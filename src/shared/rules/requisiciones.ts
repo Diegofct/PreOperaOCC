@@ -288,6 +288,59 @@ export function reacomodar(
   });
 }
 
+/* ── Proveedor y «por cotizar» de un renglón (spec 056, RF-38, RF-71 a RF-76, RF-80) ── */
+
+/**
+ * Lo que dice el renglón de compra tal como se pidió. Los dos nulos: es de antes de la 056, de
+ * GeoLab o una SC, y su proveedor es el sugerido de la cabecera.
+ */
+export interface RenglonConProveedor {
+  proveedor: string | null;
+  porCotizar: boolean | null;
+}
+
+/** La compra vigente (no anulada) que cubre el renglón; `null` si no hay. */
+export interface CompraQueCubre {
+  proveedor: string;
+}
+
+/**
+ * Si el renglón sigue «por cotizar» (RF-38, RF-75, RF-76). No se escribe nada al comprar ni al
+ * anular: lo dice la compra vigente que lo cubre. Por eso anular la compra devuelve la marca sola, y
+ * `porCotizar` queda en el renglón como la historia de que lo estuvo (constitución, principio 4).
+ */
+export function estaPorCotizar(renglon: RenglonConProveedor, compraVigente: CompraQueCubre | null): boolean {
+  return renglon.porCotizar === true && compraVigente === null;
+}
+
+/**
+ * El proveedor que se ve del renglón (RF-74, RF-80): el de la compra vigente que lo cubre; si no hay,
+ * el del renglón; si el renglón es de antes, el sugerido de la cabecera. `''` si está por cotizar.
+ */
+export function proveedorQueSeVe(renglon: RenglonConProveedor, compraVigente: CompraQueCubre | null, cabecera: string): string {
+  const deLaCompra = compraVigente?.proveedor.trim();
+  if (deLaCompra) return deLaCompra;
+  if (renglon.porCotizar === null) return cabecera.trim();
+  return renglon.porCotizar ? '' : (renglon.proveedor ?? '').trim();
+}
+
+/**
+ * El proveedor que se propone al registrar una compra (RF-73, RF-74): el de los renglones escogidos
+ * si todos dicen el mismo; si no —difieren, alguno sigue por cotizar o no se escogió ninguno—, el
+ * sugerido de la cabecera, como antes de la 056. Recibe el proveedor que se ve de cada renglón
+ * (`proveedorQueSeVe`), que en una SC de antes ya es el de la cabecera.
+ */
+export function proveedorPropuestoParaLaCompra(deLosRenglones: readonly string[], cabecera: string): string {
+  const distintos = new Set(deLosRenglones.map((p) => p.trim()));
+  const [unico] = distintos;
+  return distintos.size === 1 && unico ? unico : cabecera.trim();
+}
+
+/** Cuántos renglones de una requisición siguen por cotizar, para la lista y la bandeja (RF-71, RF-72). */
+export function porCotizarDeLaRequisicion(renglones: readonly (RenglonConProveedor & { compraVigente: CompraQueCubre | null })[]): number {
+  return renglones.filter((r) => estaPorCotizar(r, r.compraVigente)).length;
+}
+
 /* ── La lista del lugar y la bandeja (RF-5, RF-16, RF-17, RF-45 a RF-51, RF-82, RF-83) ── */
 
 export type TipoDeRequisicion = 'compra' | 'pago';
@@ -610,21 +663,24 @@ export function textoDelEventoDeLaCadena(e: EventoDeLaHistoria): string | null {
 /** Decidir una solicitud: aprobar, rechazar o devolver. */
 const PASOS_QUE_DECIDEN: readonly string[] = ['aprobar', 'rechazar', 'devolver'];
 /** Lo que se hace con una compra aprobada: registrarla, anularla y recibir. */
-const PASOS_DE_LA_COMPRA: readonly string[] = ['registrar_compra', 'anular_compra', 'recibir'];
+const PASOS_DE_LA_COMPRA: readonly string[] = ['registrar_compra', 'anular_compra'];
+const PASOS_DE_LA_RECEPCION: readonly string[] = ['recibir'];
 /** Lo que se hace con un pago aprobado: registrarlo y anularlo. */
 const PASOS_DEL_PAGO: readonly string[] = ['registrar_pago', 'anular_pago'];
 
 /**
  * Qué botones de la gerencia ofrece cada pantalla de Elemental (RF-40, RF-47, RF-83, RF-89). Desde el
  * cambio del 2026-11-17 Requisiciones y Compras son un solo módulo: en Requisiciones de Elemental se
- * decide lo que espera aprobación —también las SC y SP de antes— y se hace lo de la compra aprobada
- * (registrarla, anularla, recibir); en Tesorería, lo del pago aprobado. Sin esta separación un mismo
+ * decide lo que espera aprobación —también las SC y SP de antes— y se recibe lo que llegó; en
+ * Tesorería se registra y se anula la compra y se paga (spec 058, D1, D2, D3: antes la compra se hacía
+ * en Requisiciones, y ahora la hace la Auxiliar en Tesorería). Sin esta separación un mismo
  * paso salía en dos pantallas. Corregir y cancelar no salen en ninguna de las dos: son de quien la
  * pidió (o de la Administradora y la Gerencia, RF-37) y los da el propio detalle.
  * Quién puede dar el paso lo sigue decidiendo el servidor con `pasos`; esto solo dice dónde.
  */
 export function pasosDeLaPantalla<P extends string>(pasos: readonly P[], donde: 'requisiciones' | 'tesoreria'): P[] {
-  const deAqui = donde === 'requisiciones' ? [...PASOS_QUE_DECIDEN, ...PASOS_DE_LA_COMPRA] : PASOS_DEL_PAGO;
+  // Spec 058 (RF-22, RF-27, RF-31, RF-32): comprar y anular la compra pasan a Tesorería; recibir se queda.
+  const deAqui = donde === 'requisiciones' ? [...PASOS_QUE_DECIDEN, ...PASOS_DE_LA_RECEPCION] : [...PASOS_DE_LA_COMPRA, ...PASOS_DEL_PAGO];
   return pasos.filter((p) => deAqui.includes(p));
 }
 

@@ -148,7 +148,7 @@ export function PantallaPagos({ alAbrir }: { alAbrir: (solicitudPagoId: string) 
       {anulando ? (
         <VentanaDeMotivo
           titulo={`Anular el pago de ${enPesos(anulando.valor)} · ${anulando.origen.codigo}`}
-          aviso={`El pago a ${anulando.origen.quien} queda anulado con el motivo, y la compra vuelve a Compras por pagar.`}
+          aviso={`El pago a ${anulando.origen.quien} queda anulado con el motivo, y lo que falta por pagar vuelve a Aprobadas.`}
           accion="Anular el pago"
           alCerrar={() => setAnulando(null)}
           alConfirmar={async (motivo) => {

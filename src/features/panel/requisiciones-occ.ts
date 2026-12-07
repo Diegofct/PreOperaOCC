@@ -173,25 +173,6 @@ export interface RequisicionOccDetallada extends RequisicionOccEnLaLista {
   puede: Record<AccionOcc, boolean>;
 }
 
-/** Una línea autorizada por pagar, en Tesorería (RF-43). */
-export interface LineaOccPorPagar {
-  requisicionId: string;
-  codigo: string;
-  viernes: string;
-  /** La de la requisición: se manda al pagar (RF-75). */
-  version: number;
-  lineaId: string;
-  numero: number;
-  beneficiario: string;
-  concepto: string;
-  especificaciones: string;
-  valor: number;
-  pagado: number;
-  porPagar: number;
-  rutMediaId: string | null;
-  cuentaMediaId: string | null;
-}
-
 /** Lo que responde subir una planilla (RF-59): la lectura sigue por detrás. */
 export interface ImportacionOccIniciada {
   importacionId: string;

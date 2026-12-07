@@ -16,6 +16,7 @@
  */
 import {
   imputacionPedida,
+  proveedorDelRenglon,
   valorEstimadoDelRenglon,
   type PlanificacionDelRenglon,
   type RequisicionEnElDetalle,
@@ -27,6 +28,7 @@ import type { CatalogoDeActividades } from '@/shared/rules/actividades-de-obra';
 import type { EstadoDelCorreo } from '@/shared/rules/correo';
 import type { EstadoDeSolicitud, PasoDeSolicitud } from '@/shared/rules/compras';
 import type { EstadoDePago, PasoDePago } from '@/shared/rules/pagos';
+import type { FilaEnTesoreria, ResumenDeAprobadas } from '@/shared/rules/tesoreria';
 import { cambiaDeClaseAlCorregir, NO_CAMBIA_DE_CLASE } from '@/shared/rules/requisiciones';
 import type { ValoresDelCorte } from '@/shared/rules/cortes';
 import type { AvisoDeVencimiento } from '@/shared/rules/documentos';
@@ -3910,6 +3912,8 @@ export const solicitudPedida = z.object({
         // Spec 048: al corregir una requisición de obra, el valor estimado y la imputación de cada renglón.
         valorEstimado: valorEstimadoDelRenglon,
         imputacion: imputacionPedida,
+        // Spec 056, RF-81: al corregir, el proveedor o «por cotizar» y la nota de cada renglón.
+        ...proveedorDelRenglon,
       }),
     )
     .max(100),
@@ -4014,6 +4018,19 @@ export interface SolicitudDetallada extends Omit<SolicitudEnElLugar, 'renglones'
     valorEstimado?: number | null;
     /** Spec 048: a qué parte de la planificación va, con sus cifras y su aviso. */
     planificacion?: PlanificacionDelRenglon;
+    /**
+     * Spec 056, RF-38, RF-74 a RF-76, RF-80: el proveedor que se ve (`proveedorQueSeVe`), si sigue por
+     * cotizar (`estaPorCotizar`), si lo estuvo, y su nota (nula si no tiene).
+     */
+    proveedor: string;
+    porCotizar: boolean;
+    estuvoPorCotizar: boolean;
+    nota: string | null;
+    /**
+     * Spec 056, RF-80: si el renglón lleva su propio proveedor o la marca «por cotizar». Los de antes
+     * no: se ven con el proveedor sugerido de la cabecera, como siempre.
+     */
+    conProveedorPropio: boolean;
   }[];
   compras: {
     id: string;
@@ -4030,6 +4047,8 @@ export interface SolicitudDetallada extends Omit<SolicitudEnElLugar, 'renglones'
     registradaEn: string;
     anulada: { en: string; por: string; motivo: string } | null;
   }[];
+  /** Spec 058 (RF-18a): los pagos de sus compras, con a cuál corresponde; solo para quien ve los valores. */
+  pagos?: (PagoRegistrado & { compraId: string })[];
   recepciones: {
     id: string;
     renglonId: string;
@@ -4044,6 +4063,11 @@ export interface SolicitudDetallada extends Omit<SolicitudEnElLugar, 'renglones'
   pasos: PasoDeSolicitud[];
   /** Spec 046: si es una requisición, su número RQ, su estado y su cadena. */
   requisicion?: RequisicionEnElDetalle;
+  /**
+   * Spec 056, RF-41, RF-77, RF-83: la planilla de la que se importó. `mediaId` es nulo para el
+   * Almacenista, que no abre el archivo; ausente si la requisición se tecleó.
+   */
+  importada?: { nombreArchivo: string; mediaId: string | null };
 }
 
 /**
@@ -4248,19 +4272,26 @@ export const pagoAnulado = z.object({
   motivo: z.string().trim().max(1000).default(''),
 });
 
-/** Una compra de la spec 036 que falta por pagar (RF-17). */
-export interface CompraPorPagar {
+/**
+ * Spec 058 (RF-2 a RF-7, RF-15a, RF-15b): una requisición aprobada en Tesorería, de cualquier clase.
+ * `id` es el de su solicitud de compra, de pago o requisición de OCC, según `clase`, para abrir su
+ * detalle. `queSePide`: lo que se lee en la fila (el primer renglón y cuántos más, o a quién se
+ * paga); `pagado`: lo pagado sin anular.
+ */
+export interface RequisicionEnTesoreria extends FilaEnTesoreria {
   id: string;
-  solicitudId: string;
-  /** `SC-0001`, el de su solicitud de compra. */
-  codigoSolicitud: string;
   lugar: { tipo: 'empresa' | 'obra'; id: string; nombre: string };
-  proveedor: string;
-  valor: number;
-  fecha: string;
-  factura: string;
+  queSePide: string;
   pagado: number;
-  porPagar: number;
+}
+
+/** Spec 058: Aprobadas y Pagadas sin filtrar (se filtran en la pantalla), el resumen y el día de hoy. */
+export interface TesoreriaAprobadas {
+  aprobadas: RequisicionEnTesoreria[];
+  pagadas: RequisicionEnTesoreria[];
+  resumen: ResumenDeAprobadas;
+  /** `YYYY-MM-DD`, el día de la jornada en el servidor: con él se marca lo vencido. */
+  hoy: string;
 }
 
 /** Tesorería de Elemental (RF-3, RF-10): lo filtrado, en el orden de la bandeja, y el resumen de todo el grupo. */

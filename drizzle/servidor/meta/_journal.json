@@ -372,6 +372,13 @@
       "when": 1795629932969,
       "tag": "0052_colossal_energizer",
       "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1796417974806,
+      "tag": "0053_loud_psylocke",
+      "breakpoints": true
     }
   ]
 }

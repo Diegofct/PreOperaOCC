@@ -250,7 +250,8 @@ function detallePostgres(fallo: unknown): { code?: string; constraint?: string }
   return null;
 }
 
-function codigoPostgres(fallo: unknown): string | null {
+/** El código de error de Postgres del fallo (`23505`, `22012`…), o `null` si no viene de la base. */
+export function codigoPostgres(fallo: unknown): string | null {
   return detallePostgres(fallo)?.code ?? null;
 }
 

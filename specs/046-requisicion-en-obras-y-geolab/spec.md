@@ -1,6 +1,6 @@
 # Spec 046 — Requisición en las obras y en GeoLab, con su cadena de aprobación, y la Administradora de Elemental
 
-> Estado: **Cumplida el 2026-11-17** (`validacion.md`, 91/91 RF vigentes, con el cambio del 2026-11-17, D15–D19) — antes Cumplida el 2026-11-16 con 85/85 · **Aprobada por Diego el 2026-11-16** (entrevista D1–D6, dudas D7–D9; clarificación D10–D14 del mismo día) · Fecha: 2026-11-16 · Segunda de la tanda 045–048 (plan del 2026-11-13). **Modifica la 036 (compras), la 037 (tesorería) y la 040 (Auxiliar Administrativa).** La 047 hará la requisición de OCC con su formato y la 048 amarrará las de obra a la planificación. · **Modificada por la spec 050** (2026-11-18): las requisiciones filtran por estado con cifras; «Nueva requisición» va en el encabezado; quien solo lleva requisiciones entra al Asistente (D12); lo aprobado se avisa abajo — ver `specs/050-interfaz-ordenada-y-responsive/spec.md`
+> Estado: **Cumplida el 2026-11-17** (`validacion.md`, 91/91 RF vigentes, con el cambio del 2026-11-17, D15–D19) — antes Cumplida el 2026-11-16 con 85/85 · **Aprobada por Diego el 2026-11-16** (entrevista D1–D6, dudas D7–D9; clarificación D10–D14 del mismo día) · Fecha: 2026-11-16 · Segunda de la tanda 045–048 (plan del 2026-11-13). **Modifica la 036 (compras), la 037 (tesorería) y la 040 (Auxiliar Administrativa).** La 047 hará la requisición de OCC con su formato y la 048 amarrará las de obra a la planificación. · **Modificada por la spec 050** (2026-11-18): las requisiciones filtran por estado con cifras; «Nueva requisición» va en el encabezado; quien solo lleva requisiciones entra al Asistente (D12); lo aprobado se avisa abajo — ver `specs/050-interfaz-ordenada-y-responsive/spec.md` · **Modificada por la spec 056** (2026-12-04): en las requisiciones de compra nuevas de obra cada renglón lleva su proveedor o «por cotizar», y la cabecera deja de llevar proveedor sugerido (RF-13, D14) — ver `specs/056-importar-requisicion-de-obra/spec.md`
 
 ## Contexto y objetivo
 
@@ -85,17 +85,17 @@ Hoy una obra o GeoLab que necesita algo lo pide por dos módulos distintos: **So
 - RF-81: SI al aprobar se quitarían todos los renglones de una requisición de compra, ENTONCES EL SISTEMA no lo deja y dice que para eso se rechaza.
 - RF-35: MIENTRAS una requisición está Enviada (en cualquier paso) o Devuelta, EL SISTEMA deja a quien la pidió cancelarla con un motivo.
 - RF-36: MIENTRAS una requisición está Devuelta, EL SISTEMA deja a quien la pidió corregirla. *(Cambia la 036 y la 037, que dejaban corregir también mientras estaba Enviada: con la cadena, lo que un paso ya aprobó no cambia sin que se devuelva.)*
-- RF-37: MIENTRAS una requisición no está Aprobada, Rechazada ni Cancelada, EL SISTEMA deja cancelarla con un motivo a la Administradora de Elemental y a la Gerencia.
+- RF-37: MIENTRAS una requisición no está Aprobada, Rechazada ni Cancelada, EL SISTEMA deja cancelarla con un motivo a la Administradora de Elemental y a la Gerencia. *Cambiado por la 058 (2026-12-07): una aprobada sin compras (o, si es de pago, sin pagos) también la cancelan la Administradora y la Gerencia.*
 
 ### Después de aprobada (H4, H5)
 
 - ~~RF-38: CUANDO una requisición de compra queda Aprobada, EL SISTEMA la lleva a Compras de Elemental para registrar la compra, como la 036.~~ **Sustituido por RF-89 (2026-11-17).**
-- RF-89: CUANDO una requisición de compra queda Aprobada, EL SISTEMA la deja en Requisiciones de Elemental para registrar la compra, anularla y marcar lo recibido, como la 036 (D15).
-- RF-90: EL SISTEMA no muestra en Elemental un módulo Compras aparte: lo que hacía —ver las solicitudes del grupo, registrar y anular compras, recibir— se hace en Requisiciones de Elemental (D15).
+- RF-89: CUANDO una requisición de compra queda Aprobada, EL SISTEMA la deja en Requisiciones de Elemental para registrar la compra, anularla y marcar lo recibido, como la 036 (D15). *Cambiado por la 058 (2026-12-07): en Requisiciones de Elemental la aprobada solo se recibe; la compra se registra y se anula en Tesorería.*
+- RF-90: EL SISTEMA no muestra en Elemental un módulo Compras aparte: lo que hacía —ver las solicitudes del grupo, registrar y anular compras, recibir— se hace en Requisiciones de Elemental (D15). *Cambiado por la 058 (2026-12-07): registrar y anular compras pasó a Tesorería.*
 - RF-91: EL SISTEMA muestra en Requisiciones de Elemental, además de las que esperan aprobación (RF-47), las aprobadas por comprar, las compradas sin recibir del todo y las cerradas, de todo el grupo (D15).
-- RF-92: EL SISTEMA muestra Requisiciones de Elemental también a la Auxiliar Administrativa, sin aprobar, devolver, rechazar ni registrar o anular compras, para que marque lo recibido (RF-85) (D15).
+- RF-92: EL SISTEMA muestra Requisiciones de Elemental también a la Auxiliar Administrativa, sin aprobar, devolver, rechazar ni registrar o anular compras, para que marque lo recibido (RF-85) (D15). *Cambiado por la 058 (2026-12-07): la Auxiliar registra la compra en Tesorería, no en Requisiciones.*
 - RF-93: EL SISTEMA muestra en Tesorería de Elemental el gasto por obra y por empresa que hoy muestra Compras en su pestaña «Gasto», a quienes hoy lo ven (D17).
-- RF-39: EL SISTEMA deja registrar y anular compras a la Administradora de Elemental y a la Gerencia.
+- RF-39: EL SISTEMA deja registrar y anular compras a la Administradora de Elemental y a la Gerencia. *Cambiado por la 058 (2026-12-07): registra la compra la Auxiliar, en Tesorería; la Administradora y la Gerencia, solo sin Auxiliar activa; anulan la Administradora y la Gerencia, en Tesorería, y no si la compra tiene pagos.*
 - RF-40: CUANDO una requisición de pago queda Aprobada, EL SISTEMA la lleva a Tesorería para pagarla, como la 037.
 - RF-41: EL SISTEMA deja registrar pagos de requisiciones de pago y de compras a la Auxiliar Administrativa, a la Administradora de Elemental y a la Gerencia.
 - RF-42: EL SISTEMA deja anular pagos a la Administradora de Elemental y a la Gerencia.
@@ -109,7 +109,7 @@ Hoy una obra o GeoLab que necesita algo lo pide por dos módulos distintos: **So
 - RF-46: EL SISTEMA muestra en cada requisición en qué paso está y quién puede aprobarla en ese paso.
 - RF-47: EL SISTEMA muestra a la Administradora de Elemental y a la Gerencia, en Elemental, una sola bandeja **Requisiciones** con las requisiciones del grupo de compra y de pago que esperan el paso de la Administradora, las urgentes arriba y luego por la fecha más cercana en que se necesitan (D8).
 - RF-83: EL SISTEMA muestra en esa misma bandeja las solicitudes de compra y de pago anteriores a esta spec y las de OCC que esperan aprobación, con su número SC o SP y la marca «Anterior» u «OCC» (D13). *(Desde RF-86, las nuevas de OCC son requisiciones RQ; la marca «OCC» queda para las SC y SP de OCC anteriores al cambio.)*
-- RF-84: EL SISTEMA muestra a la Auxiliar Administrativa, en Tesorería, las requisiciones de pago Aprobadas y las compras por pagar, para pagarlas, y no las que todavía recorren la cadena.
+- RF-84: EL SISTEMA muestra a la Auxiliar Administrativa, en Tesorería, las requisiciones de pago Aprobadas y las compras por pagar, para pagarlas, y no las que todavía recorren la cadena. *Cambiado por la 058 (2026-12-07): la Auxiliar ve en Tesorería todo lo aprobado, en Aprobadas y Pagadas.*
 - RF-48: EL SISTEMA muestra en esa bandeja cuántas esperan el paso de la Administradora, cuántas son urgentes y cuántas están vencidas.
 - RF-49: EL SISTEMA muestra en Requisiciones de un lugar, primero, las abiertas y después las cerradas (Recibida, Pagada, Rechazada, Cancelada).
 - RF-50: EL SISTEMA deja buscar requisiciones por número (RQ, SC o SP), texto de los renglones, beneficiario, proveedor o quien pidió, sin distinguir mayúsculas ni tildes.
@@ -134,7 +134,7 @@ Hoy una obra o GeoLab que necesita algo lo pide por dos módulos distintos: **So
 ### La Auxiliar Administrativa
 
 - RF-62: EL SISTEMA no deja a la Auxiliar Administrativa aprobar, devolver, rechazar ni cancelar requisiciones, ni solicitudes de compra o de pago anteriores o de OCC.
-- RF-63: EL SISTEMA no deja a la Auxiliar Administrativa registrar ni anular compras, ni anular pagos.
+- RF-63: EL SISTEMA no deja a la Auxiliar Administrativa registrar ni anular compras, ni anular pagos. *Cambiado por la 058 (2026-12-07): la Auxiliar vuelve a registrar compras; sigue sin anular compras ni pagos.*
 - RF-64: EL SISTEMA conserva a la Auxiliar Administrativa lo que hoy tiene en Recursos Humanos, Documentos y cortes.
 - RF-85: EL SISTEMA conserva a la Auxiliar Administrativa marcar lo recibido de una requisición de compra, como la 040 (RF-5), aunque ya no registre compras (decidido al planificar, 2026-11-16).
 

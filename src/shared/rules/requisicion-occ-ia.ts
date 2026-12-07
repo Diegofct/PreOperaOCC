@@ -103,19 +103,19 @@ export interface ContextoDeLaLecturaOcc {
   hojas: readonly HojaDelLibro[];
 }
 
-const comparable = (t: string) => normalizar(t).replace(/[^a-z0-9]/g, '');
-const limpio = (t: string) => t.replace(/\s+/g, ' ').trim();
+export const comparable = (t: string) => normalizar(t).replace(/[^a-z0-9]/g, '');
+export const limpio = (t: string) => t.replace(/\s+/g, ' ').trim();
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
 
 /** RF-64: la fila de títulos o la del total, por si la IA la devuelve igual. */
-function esTituloOTotal(l: LineaLeidaOcc): boolean {
+export function esTituloOTotal(l: Pick<LineaLeidaOcc, 'beneficiario' | 'concepto'>): boolean {
   const b = comparable(l.beneficiario);
   const c = comparable(l.concepto);
   return b === 'beneficiario' || c === 'concepto' || b.startsWith('total') || c.startsWith('total');
 }
 
 /** RF-64: sin beneficiario, concepto ni valor no es una línea (las filas con solo `FALSO`). */
-const estaVacia = (l: LineaLeidaOcc) => !limpio(l.beneficiario) && !limpio(l.concepto) && !(l.valor > 0);
+export const estaVacia = (l: Pick<LineaLeidaOcc, 'beneficiario' | 'concepto' | 'valor'>) => !limpio(l.beneficiario) && !limpio(l.concepto) && !(l.valor > 0);
 
 /** RF-65: las observaciones sin «Autorizado» / «NO Autorizado», que da quien autoriza en el panel. */
 function sinRespuesta(observaciones: string): string {
@@ -123,7 +123,7 @@ function sinRespuesta(observaciones: string): string {
 }
 
 /** La fila citada; `null` si la cita no es de ninguna de las hojas enviadas. */
-function filaCitada(hojas: readonly HojaDelLibro[], cita: string) {
+export function filaCitada(hojas: readonly HojaDelLibro[], cita: string) {
   const partes = /^H(\d+)F(\d+)$/.exec(cita.trim());
   return partes ? (hojas[Number(partes[1]) - 1]?.filas[Number(partes[2]) - 1] ?? null) : null;
 }

@@ -42,7 +42,7 @@ Las **solicitudes de pago** y Tesorería son de la spec 037; aquí no se pagan f
 - RF-2: EL SISTEMA muestra Solicitudes de compra de la obra al residente y al almacenista de esa obra y a gerencia; las de Geolab al laboratorista y a gerencia; las de OCC al Encargado de OCC y a gerencia (RF-51 de la spec 033).
 - RF-3: EL SISTEMA muestra en **Compras** de Elemental las solicitudes de todo el grupo, con filtro por lugar (Elemental, OCC, Geolab, cada obra), estado, urgencia y rango de fechas.
 - RF-4: EL SISTEMA muestra Compras de Elemental a gerencia y, de consulta, a la auxiliar de RR. HH. (D6).
-- RF-5: EL SISTEMA deja aprobar, rechazar, devolver y registrar la compra solo a gerencia (D2 y D4).
+- RF-5: EL SISTEMA deja aprobar, rechazar, devolver y registrar la compra solo a gerencia (D2 y D4). *Cambiado por la 058 (2026-12-07): registra la compra la Auxiliar Administrativa, en Tesorería; la gerencia, solo sin Auxiliar activa.*
 - RF-6: MIENTRAS la spec 037 no esté hecha, EL SISTEMA muestra la parte de **Solicitudes de pago** como «en construcción»; las solicitudes de compra no esperan a la 037.
 
 ### Pedir una compra (H1)
@@ -69,7 +69,7 @@ Las **solicitudes de pago** y Tesorería son de la spec 037; aquí no se pagan f
 
 ### Registrar la compra (H4)
 
-- RF-16: CUANDO gerencia registra la compra de una solicitud Aprobada, EL SISTEMA pide el **proveedor**, el **valor total** en pesos, la **fecha de compra** y, opcional, el número de factura o de remisión, y la pasa a **Comprada**.
+- RF-16: CUANDO gerencia registra la compra de una solicitud Aprobada, EL SISTEMA pide el **proveedor**, el **valor total** en pesos, la **fecha de compra** y, opcional, el número de factura o de remisión, y la pasa a **Comprada**. *Cambiado por la 058 (2026-12-07): la compra la registra la Auxiliar desde Tesorería (D1).*
 - RF-17: EL SISTEMA deja adjuntar a la compra la cotización, la orden de compra y la factura, con las reglas de la spec 034 (tipos PDF, imágenes, Word y Excel; hasta 20 MB; tipo real revisado; nada se borra, se anula con motivo).
 - RF-18: SI el valor total no es un valor en pesos mayor que cero, ENTONCES EL SISTEMA no registra la compra y lo dice.
 - RF-19: EL SISTEMA deja registrar una solicitud aprobada en **varias compras** (por ejemplo, dos proveedores), y la marca Comprada cuando todos sus renglones tienen compra (D4).

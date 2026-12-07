@@ -49,7 +49,7 @@ OCC no pide como una obra. Cada semana arma **una sola requisición de pagos** p
 
 - RF-19: MIENTRAS una requisición de pagos OCC está en **Borrador**, EL SISTEMA deja a quien la elaboró, y a la Gerencia, agregar, cambiar y quitar líneas.
 - RF-20: CUANDO se quita una línea de un Borrador, EL SISTEMA la marca como quitada, con quién y cuándo, y no la muestra entre las vigentes; no la borra (constitución, principio 4).
-- RF-21: CUANDO quien la elaboró envía la requisición, EL SISTEMA la deja **En autorización**, en el paso de la Administradora de Elemental.
+- RF-21: CUANDO quien la elaboró envía la requisición, EL SISTEMA la deja **En autorización**, en el paso de la Administradora de Elemental. *Cambiado por la 057 (2026-12-07): también la Gerencia, aunque no la haya elaborado.*
 - RF-22: SI se envía una requisición sin ninguna línea, ENTONCES EL SISTEMA no la envía y lo dice.
 - RF-23: MIENTRAS una requisición está En autorización o después, EL SISTEMA no deja agregarle líneas: lo que llegue después va a la del viernes siguiente (D6).
 - RF-24: MIENTRAS una requisición está en Borrador, En autorización o Devuelta, EL SISTEMA deja a quien la elaboró cancelarla con un motivo.
@@ -68,7 +68,7 @@ OCC no pide como una obra. Cada semana arma **una sola requisición de pagos** p
 - RF-33: EL SISTEMA no deja cambiar el valor de una línea al autorizarla: si el valor no cuadra, se marca NO autorizada con su motivo o se devuelve la requisición.
 - RF-34: MIENTRAS una requisición está En autorización, EL SISTEMA deja a la Administradora de Elemental y a la Gerencia **devolverla** a quien la elaboró, con qué debe corregirse.
 - RF-35: CUANDO se devuelve una requisición, EL SISTEMA guarda en la historia las respuestas que ya tenían sus líneas, y al reenviarse todas las líneas vuelven a esperar respuesta.
-- RF-36: MIENTRAS una requisición está **Devuelta**, EL SISTEMA deja a quien la elaboró agregar, cambiar y quitar líneas, como en Borrador, y reenviarla.
+- RF-36: MIENTRAS una requisición está **Devuelta**, EL SISTEMA deja a quien la elaboró agregar, cambiar y quitar líneas, como en Borrador, y reenviarla. *Cambiado por la 057 (2026-12-07): también la Gerencia, aunque no la haya elaborado.*
 - RF-37: CUANDO se cambia una línea de una requisición devuelta, EL SISTEMA marca como reemplazada la línea de antes, con cuándo y en qué corrección; no la borra (RF-94 de la 046).
 - RF-38: CUANDO una requisición queda Autorizada o No autorizada, EL SISTEMA no deja cambiar las respuestas de sus líneas.
 - RF-39: EL SISTEMA guarda en la historia de la requisición cada envío, devolución, respuesta, cancelación y pago, con quién, cuándo y el motivo si lo hay.
@@ -81,7 +81,7 @@ OCC no pide como una obra. Cada semana arma **una sola requisición de pagos** p
 
 ### Pagar (H4)
 
-- RF-43: EL SISTEMA muestra a la Auxiliar Administrativa, en Tesorería, las líneas Autorizadas por pagar de cada requisición de pagos OCC, agrupadas por viernes de entrega.
+- RF-43: EL SISTEMA muestra a la Auxiliar Administrativa, en Tesorería, las líneas Autorizadas por pagar de cada requisición de pagos OCC, agrupadas por viernes de entrega. *Cambiado por la 058 (2026-12-07): lo autorizado de OCC está en Aprobadas, una fila por requisición; se paga línea por línea en su detalle; «OCC por viernes» se retiró.*
 - RF-44: EL SISTEMA deja registrar uno o varios pagos de cada línea Autorizada, con fecha, valor, medio y, opcionales, referencia y comprobante, como la 037 (RF-13, RF-14), a la Auxiliar Administrativa, a la Administradora de Elemental y a la Gerencia (D12).
 - RF-80: SI un pago haría que lo pagado de una línea pase de su valor, ENTONCES EL SISTEMA no lo registra y dice cuánto le falta por pagar, como la 037 (RF-15) (D12).
 - RF-81: EL SISTEMA muestra cada línea Autorizada como **Sin pagar**, **Pagada en parte** o **Pagada**, según lo pagado contra su valor (D12).
@@ -108,7 +108,7 @@ OCC no pide como una obra. Cada semana arma **una sola requisición de pagos** p
 
 ### Importar con IA (H2)
 
-- RF-59: MIENTRAS una requisición está en Borrador o Devuelta, EL SISTEMA deja a quien puede armarla (RF-19, RF-36) subir un archivo de requisición para que la IA proponga sus líneas (D7).
+- RF-59: MIENTRAS una requisición está en Borrador o Devuelta, EL SISTEMA deja a quien puede armarla (RF-19, RF-36) subir un archivo de requisición para que la IA proponga sus líneas (D7). *Cambiado por la 057 (2026-12-07): también la Gerencia, aunque no la haya elaborado.*
 - RF-78: EL SISTEMA acepta para importar el archivo Excel de requisición de pagos con el formato de OCC (D9).
 - RF-79: SI el archivo subido no es un Excel, ENTONCES EL SISTEMA no lo lee y dice qué archivo se espera (D9).
 - RF-60: CUANDO se sube un archivo para crear una requisición nueva, EL SISTEMA propone también el viernes de entrega que trae el archivo, y aplica RF-6 a RF-8.

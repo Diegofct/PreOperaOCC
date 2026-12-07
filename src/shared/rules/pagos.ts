@@ -211,6 +211,14 @@ export function porQueNoPuedeDarPaso(
   // Spec 046 (RF-25, RF-36): la misma regla que en las de compra.
   const deRequisicion = porQueNoEnUnaRequisicion(paso, solicitud);
   if (deRequisicion) return deRequisicion;
+  // Spec 058 (RF-35c, D13): una RQ de pago aprobada la cancelan también la Administradora y la
+  // Gerencia, mientras no tenga pagos; con pagos, primero se anulan.
+  if (cancelaCualquierRequisicion(paso, persona.rol, solicitud)) {
+    if (solicitud.estado === 'aprobada') return null;
+    if (solicitud.estado === 'pagada_en_parte' || solicitud.estado === 'pagada') {
+      return { estado: 409, mensaje: 'Tiene pagos registrados: anúlelos antes de cancelarla.' };
+    }
+  }
   if (!DESDE[paso].includes(solicitud.estado)) {
     const estado = nombreDeEstadoDePago(solicitud.estado).toLowerCase();
     return { estado: 409, mensaje: `Esta solicitud está ${estado}: no se puede ${QUE_SE_INTENTABA[paso]}.` };

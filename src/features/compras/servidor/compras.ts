@@ -31,6 +31,7 @@ import { errorDePeticion, noEncontrado } from '@/features/servidor/respuestas';
 import {
   estadoTrasComprasYRecibos,
   faltaDelMotivo,
+  faltaParaAnularLaCompra,
   faltasDeLaCompra,
   faltasDelRecibo,
   porQueNoPuedeDar,
@@ -41,7 +42,9 @@ import {
 import { enPesos } from '@/shared/rules/pesos';
 import { valoresDeLaCompraPorRenglon } from '@/shared/rules/requisicion-planificacion';
 
-import { MENSAJE_DE_SOLICITUD_CAMBIADA, solicitudAlAlcance, tomarLaVersion } from './solicitudes';
+import { pagadoDeLaCompra } from '@/features/tesoreria/servidor/pagos';
+
+import { hayAuxiliarActiva, MENSAJE_DE_SOLICITUD_CAMBIADA, solicitudAlAlcance, tomarLaVersion } from './solicitudes';
 
 /** Cada renglón con lo que ya le pasó: su compra vigente, si la tiene, y lo recibido. */
 async function renglonesConComprasYRecibos(solicitudId: string) {
@@ -66,6 +69,7 @@ async function renglonesConComprasYRecibos(solicitudId: string) {
     id: r.id,
     orden: r.orden,
     imputacion: r.imputacion,
+    porCotizar: r.porCotizar,
     cantidadAprobada: r.cantidadAprobada === null ? null : Number(r.cantidadAprobada),
     compraId: enlaces.find((e) => e.renglonId === r.id)?.compraId ?? null,
     recibido: recibos.filter((x) => x.renglonId === r.id).reduce((suma, x) => suma + Number(x.cantidad), 0),
@@ -87,6 +91,8 @@ export async function registrarCompra(
   const rechazo = porQueNoPuedeDar('registrar_compra', sesion, {
     ...fila,
     tieneCompraVigente: renglones.some((r) => r.compraId),
+    // Spec 058 (RF-21, RF-21a): la Administradora y la Gerencia compran solo sin Auxiliar activa.
+    hayAuxiliarActiva: await hayAuxiliarActiva(),
   });
   if (rechazo) return errorDePeticion(rechazo.mensaje, rechazo.estado);
   if (fila.version !== pedido.version) return errorDePeticion(MENSAJE_DE_SOLICITUD_CAMBIADA, 409);
@@ -131,7 +137,15 @@ export async function registrarCompra(
       id: uuidv7(),
       solicitudId,
       paso: 'registrar_compra',
-      cambios: [{ compraId, proveedor, renglones: renglones.filter((r) => elegidos.has(r.id)).map((r) => r.orden) }],
+      cambios: [
+        {
+          compraId,
+          proveedor,
+          renglones: renglones.filter((r) => elegidos.has(r.id)).map((r) => r.orden),
+          // Spec 056, RF-75: cuáles de los cubiertos estaban por cotizar, para la historia.
+          porCotizar: renglones.filter((r) => elegidos.has(r.id) && r.porCotizar === true).map((r) => r.orden),
+        },
+      ],
       por: sesion.id,
     }),
   ]);
@@ -155,6 +169,9 @@ export async function anularCompra(
   if (rechazo) return errorDePeticion(rechazo.mensaje, rechazo.estado);
   if (compra.anuladaEn) return errorDePeticion('Esa compra ya está anulada.', 409);
   if (fila.version !== pedido.version) return errorDePeticion(MENSAJE_DE_SOLICITUD_CAMBIADA, 409);
+  // Spec 058 (RF-25, D9): con pagos vigentes no se anula; primero se anulan los pagos.
+  const conPagos = faltaParaAnularLaCompra(await pagadoDeLaCompra(compraId));
+  if (conPagos) return errorDePeticion(conPagos, 409);
   const faltaMotivo = faltaDelMotivo('anular_compra', pedido.motivo);
   if (faltaMotivo) return errorDePeticion(faltaMotivo, 422);
 

@@ -18,6 +18,7 @@ import type {
   OpcionParaImputar,
   ResumenDeLoComprometido,
 } from '@/shared/rules/requisicion-planificacion';
+import type { PropuestaDeRequisicionObra } from '@/shared/rules/requisicion-obra-ia';
 import { DECISIONES, type PasoDeLaCadena, type TipoDeRequisicion } from '@/shared/rules/requisiciones';
 
 /**
@@ -48,6 +49,18 @@ export const valorEstimadoDelRenglon = pesosPedidos('El valor estimado va en pes
   .nullish()
   .transform((v) => v ?? null);
 
+/**
+ * Spec 056, RF-29, RF-42: el proveedor del renglón o «por cotizar», y su nota. Con valores por
+ * defecto para que un pedido de antes —y uno de GeoLab, que no los lleva— siga pasando: que una
+ * requisición de compra de obra traiga uno y solo uno lo dice la regla (`faltasPorCampo`, con
+ * `proveedorPorRenglon`), junto a su renglón. Crear y corregir comparten este trozo.
+ */
+export const proveedorDelRenglon = {
+  proveedor: z.string().trim().max(200, { error: 'El proveedor de un renglón va en 200 caracteres a lo más.' }).default(''),
+  porCotizar: z.boolean().default(false),
+  nota: z.string().trim().max(500, { error: 'La nota de un renglón va en 500 caracteres a lo más.' }).default(''),
+};
+
 /** Un renglón de una requisición de compra (RF-10): lo de la 036 más la fecha y el para qué. */
 const renglonDeRequisicion = z.object({
   descripcion: z.string().trim().max(300),
@@ -63,6 +76,7 @@ const renglonDeRequisicion = z.object({
   paraQue: z.string({ error: 'Diga para qué es cada renglón.' }).trim().max(500),
   valorEstimado: valorEstimadoDelRenglon,
   imputacion: imputacionPedida,
+  ...proveedorDelRenglon,
 });
 
 /** Una requisición de compra al pedirla (RF-9, RF-10, RF-13). `nota` es la nota general opcional. */
@@ -100,6 +114,24 @@ export const requisicionPedida = z.discriminatedUnion('tipo', [requisicionDeComp
 });
 
 export type RequisicionPedida = z.input<typeof requisicionPedida>;
+
+/**
+ * Spec 056, RF-33 a RF-35: confirmar una importación. Llegan los renglones como quedaron en la vista
+ * previa —sin los quitados—, con la versión que se revisó; se validan como los de una requisición a mano.
+ * Cada uno dice de qué fila de la planilla salió (`cita`): con eso el servidor le pone el valor de la
+ * planilla a lo que confirma quien no ve valores (RF-45), sin que el valor pase por el navegador.
+ */
+export const confirmacionDeImportacionObra = z.object({
+  version: z.number().int(),
+  urgente: z.boolean().default(false),
+  nota: z.string().trim().max(1000).default(''),
+  renglones: z
+    .array(renglonDeRequisicion.extend({ cita: z.string().trim().max(40).nullish() }), {
+      error: 'Diga lo que se necesita, renglón por renglón.',
+    })
+    .max(100),
+});
+export type ConfirmacionDeImportacionObra = z.output<typeof confirmacionDeImportacionObra>;
 export type RequisicionDeCompraPedida = z.output<typeof requisicionDeCompraPedida>;
 export type RequisicionDePagoPedida = z.output<typeof requisicionDePagoPedida>;
 
@@ -172,6 +204,8 @@ export interface RequisicionEnLaLista {
   version: number;
   /** Spec 048, RF-31: «Se pasa de lo planeado» o «Fuera de lo planeado»; ausente para quien no ve valores. */
   marcaDePlanificacion?: MarcaDePlanificacion;
+  /** Spec 056, RF-71, RF-72: cuántos renglones siguen por cotizar; ausente en las de pago. */
+  porCotizar?: number;
 }
 
 /** Requisiciones de una obra o de GeoLab (RF-1, RF-45, RF-49). */
@@ -251,4 +285,29 @@ export interface RequisicionEnElDetalle {
   codigo: string;
   estadoQueSeVe: string;
   cadena: CadenaDeLaRequisicion;
+}
+
+/* ── Importar la planilla en una obra (spec 056) ── */
+
+/** Un archivo idéntico ya importado en la misma obra: cuándo y con qué RQ quedó (RF-46, RF-68). */
+export interface ImportacionRepetida {
+  /** ISO: cuándo se confirmó. */
+  fecha: string;
+  codigo: string;
+}
+
+/**
+ * En qué va una importación y, si está lista, su propuesta (RF-25, RF-44, RF-46, RF-47, RF-49, RF-68,
+ * RF-69). Al Almacenista la propuesta le llega sin valores (`propuestaSinValores`).
+ */
+export interface ImportacionObraDetalle {
+  id: string;
+  obraId: string;
+  nombreArchivo: string;
+  /** `fallida` también cuando la lectura se perdió o la propuesta venció; `error` dice cuál. */
+  estado: 'en_curso' | 'lista' | 'fallida' | 'confirmada' | 'descartada';
+  error: string | null;
+  propuesta: PropuestaDeRequisicionObra | null;
+  version: number;
+  repetida: ImportacionRepetida[];
 }

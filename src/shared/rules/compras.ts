@@ -64,6 +64,15 @@ export interface RenglonPedido {
    * Almacenista no lo pone: lo completa el primer paso de la cadena (RF-13, RF-14).
    */
   valorEstimado?: number | null;
+  /**
+   * Spec 056, RF-42: en una requisición de compra de obra nueva, el proveedor del renglón o la marca
+   * «por cotizar», una y solo una. Ausentes en GeoLab, en las SC y en las de antes de la 056, que
+   * llevan el proveedor sugerido en la cabecera (RF-80).
+   */
+  proveedor?: string;
+  porCotizar?: boolean;
+  /** Spec 056, RF-16: la nota del renglón (el beneficiario, si la planilla traía otro). */
+  nota?: string;
 }
 
 /**
@@ -110,6 +119,8 @@ export interface FaltasPorCampo {
     paraQue: string | null;
     /** Spec 048, RF-12: solo en una requisición de obra, y no al Almacenista. */
     valorEstimado: string | null;
+    /** Spec 056, RF-30: solo con `proveedorPorRenglon`. */
+    proveedor: string | null;
   }[];
   paraCuando: string | null;
   valorEstimado: string | null;
@@ -124,15 +135,60 @@ export interface OpcionesDeLasFaltas {
    */
   deObra?: boolean;
   delAlmacenista?: boolean;
+  /**
+   * Spec 056, RF-30, RF-42: cada renglón dice su proveedor o que está «por cotizar». Solo en las
+   * requisiciones de compra de obra nuevas; las de antes, GeoLab y las SC no lo llevan (RF-80).
+   */
+  proveedorPorRenglon?: boolean;
 }
 
 /** Pesos: entero y mayor que cero. */
 const pesosValidos = (valor: number): boolean => Number.isInteger(valor) && valor > 0 && valor < 1e15;
 
 /** Spec 048, RF-18: el valor estimado de la cabecera de una requisición de obra, la suma de sus renglones. */
+/**
+ * Spec 056, RF-65 y RF-35: los renglones cuyo material del catálogo ya no está vivo en el Almacén de la
+ * obra, cada uno por su número. Antes se decía «uno de los materiales» y quien pedía tenía que adivinar
+ * cuál; en una planilla importada de trece renglones, eso es revisarlos todos. `vivos` son los ids que
+ * el servidor encontró en el catálogo de la obra, sin dar de baja.
+ */
+export function faltasDeMaterialesPerdidos(
+  renglones: readonly { materialId?: string | null }[],
+  vivos: ReadonlySet<string>,
+): string[] {
+  return renglones.flatMap((r, i) =>
+    r.materialId && !vivos.has(r.materialId) ? [`El material del renglón ${i + 1} ya no está en el catálogo del Almacén de esta obra.`] : [],
+  );
+}
+
 export function valorEstimadoDeLosRenglones(renglones: readonly Pick<RenglonPedido, 'valorEstimado'>[]): number | null {
   const valores = renglones.map((r) => r.valorEstimado).filter((v): v is number => typeof v === 'number' && v > 0);
   return valores.length === 0 ? null : valores.reduce((a, b) => a + b, 0);
+}
+
+/**
+ * Spec 056, RF-42: lo que se guarda del proveedor de un renglón, al crear (046) y al corregir (036).
+ * En una de obra, el proveedor o la marca, uno y solo uno, como exige la base; en GeoLab y en las SC,
+ * nada: los dos nulos dicen que su proveedor es el sugerido de la cabecera (RF-80). La nota se
+ * guarda donde venga, y vacía es nula. Antes se llama a `faltasDeLaSolicitud`: aquí no se valida.
+ */
+export function proveedorDelRenglonQueSeGuarda(
+  r: Pick<RenglonPedido, 'proveedor' | 'porCotizar' | 'nota'>,
+  deObra: boolean,
+): { proveedor: string | null; porCotizar: boolean | null; nota: string | null } {
+  const nota = r.nota?.trim() || null;
+  if (!deObra) return { proveedor: null, porCotizar: null, nota };
+  return r.porCotizar === true ? { proveedor: null, porCotizar: true, nota } : { proveedor: (r.proveedor ?? '').trim(), porCotizar: false, nota };
+}
+
+/**
+ * Spec 056, RF-30, RF-42: proveedor o «por cotizar», uno y solo uno. Las dos a la vez también es una
+ * falta: la base lo rechazaría, y mejor que lo diga junto al renglón que un error del servidor.
+ */
+function faltaDelProveedor(renglon: RenglonPedido, n: number): string | null {
+  const conProveedor = Boolean(renglon.proveedor?.trim());
+  if (renglon.porCotizar === true) return conProveedor ? `El renglón ${n} tiene proveedor y está por cotizar: deje una de las dos.` : null;
+  return conProveedor ? null : `El renglón ${n} no dice proveedor ni está por cotizar.`;
 }
 
 /**
@@ -173,6 +229,7 @@ export function faltasPorCampo(
           : typeof renglon.valorEstimado !== 'number' || !pesosValidos(renglon.valorEstimado)
             ? `Diga el valor estimado del renglón ${n}, en pesos y mayor que cero.`
             : null,
+        proveedor: opciones.proveedorPorRenglon === true ? faltaDelProveedor(renglon, n) : null,
       };
     }),
     paraCuando: requisicion
@@ -202,7 +259,7 @@ export function faltasDeLaSolicitud(
   const f = faltasPorCampo(datos, hoy, opciones);
   return [
     f.renglones,
-    ...f.porRenglon.flatMap((r) => [r.descripcion, r.cantidad, r.unidad, r.necesitaEl, r.paraQue, r.valorEstimado]),
+    ...f.porRenglon.flatMap((r) => [r.descripcion, r.cantidad, r.unidad, r.necesitaEl, r.paraQue, r.valorEstimado, r.proveedor]),
     f.paraCuando,
     f.valorEstimado,
   ].filter((x): x is string => x !== null);
@@ -301,6 +358,11 @@ export interface SolicitudParaPaso {
   tieneCompraVigente: boolean;
   /** Spec 046: es una requisición (RQ), no una SC de antes. */
   requisicion?: boolean;
+  /**
+   * Spec 058 (RF-21, RF-21a): ¿hay al menos una Auxiliar Administrativa activa? Sin el dato se
+   * toma que sí: lo seguro es que la Gerencia no compre por encima de la Auxiliar por un descuido.
+   */
+  hayAuxiliarActiva?: boolean;
 }
 
 /** Los pasos que en una requisición no se dan aquí, sino en su paso de la cadena (046, RF-25). */
@@ -314,6 +376,40 @@ const SE_DECIDEN_EN_LA_CADENA: readonly string[] = ['aprobar', 'rechazar', 'devo
  */
 export function cancelaCualquierRequisicion(paso: string, rol: Rol, solicitud: { requisicion?: boolean }): boolean {
   return paso === 'cancelar' && Boolean(solicitud.requisicion) && (rol === 'admin' || rol === 'administradora_elemental');
+}
+
+/**
+ * Spec 058 (RF-35a, RF-35b, D12): los estados de una requisición aprobada desde los que la
+ * Administradora y la Gerencia la cancelan, si no tiene compras vigentes. Con una compra no: primero
+ * se anula, porque cancelar una requisición que ya se compró dejaría una compra sin a qué pertenecer.
+ */
+const SE_CANCELA_APROBADA: readonly EstadoDeSolicitud[] = ['aprobada', 'comprada', 'recibida_en_parte'];
+
+/** RF-35b: lo que se dice, también en el detalle, donde el botón de cancelar no sale. */
+export const NO_SE_CANCELA_CON_COMPRAS = 'Tiene compras registradas: anúlelas antes de cancelarla.';
+
+/**
+ * Spec 058 (RF-19, RF-21, RF-21a, RF-21b, D1, D10, D11): quién registra la compra. La Auxiliar
+ * Administrativa, que es quien compra; la Administradora y la Gerencia, solo si no hay ninguna
+ * Auxiliar activa, para que la compra no se quede parada. Va aparte de la tabla de permisos porque
+ * «solo si no hay Auxiliar» no cabe en ella, y porque darle a la Auxiliar `compras·escribir` no le
+ * abre nada más: hoy solo este paso lo pide.
+ */
+function porQueNoRegistraLaCompra(rol: Rol, hayAuxiliarActiva: boolean): { estado: 403; mensaje: string } | null {
+  if (rol === 'auxiliar_administrativa') return null;
+  if (rol === 'admin' || rol === 'administradora_elemental') {
+    return hayAuxiliarActiva ? { estado: 403, mensaje: 'Registra la compra la Auxiliar Administrativa.' } : null;
+  }
+  // El mensaje de la tabla diría que compran la gerencia y la Administradora: ya no es así.
+  return { estado: 403, mensaje: 'No puede registrar compras: las registra la Auxiliar Administrativa.' };
+}
+
+/**
+ * Spec 058 (RF-25, D9): una compra con pagos vigentes no se anula. Anularla dejaría pagado algo
+ * que ya no se compró, y el reintegro se gestiona fuera; primero se anulan sus pagos.
+ */
+export function faltaParaAnularLaCompra(pagadoVigente: number): string | null {
+  return pagadoVigente > 0 ? 'Tiene pagos registrados: anúlelos antes de anular la compra.' : null;
 }
 
 /** Spec 046, RF-36: una requisición se corrige solo devuelta; las SC de antes, también enviadas. */
@@ -331,7 +427,10 @@ export function porQueNoPuedeDar(
 ): { estado: 403 | 409; mensaje: string } | null {
   const [modulo, accion] = PERMISO[paso];
   const otro = TAMBIEN_CON[paso];
-  if (!cancelaCualquierRequisicion(paso, persona.rol, solicitud)) {
+  if (paso === 'registrar_compra') {
+    const quien = porQueNoRegistraLaCompra(persona.rol, solicitud.hayAuxiliarActiva ?? true);
+    if (quien) return quien;
+  } else if (!cancelaCualquierRequisicion(paso, persona.rol, solicitud)) {
     const tienePermiso = alcanza(persona.rol, modulo, accion) || (otro !== undefined && alcanza(persona.rol, otro[0], otro[1]));
     if (!tienePermiso) return { estado: 403, mensaje: motivoDeRechazo(modulo, accion) };
     const soloQuienPidio = SOLO_QUIEN_PIDIO[paso];
@@ -339,6 +438,10 @@ export function porQueNoPuedeDar(
   }
   const deRequisicion = porQueNoEnUnaRequisicion(paso, solicitud);
   if (deRequisicion) return deRequisicion;
+  // Spec 058 (RF-35a, RF-35b): la Administradora y la Gerencia cancelan una RQ aprobada sin compras.
+  if (cancelaCualquierRequisicion(paso, persona.rol, solicitud) && SE_CANCELA_APROBADA.includes(solicitud.estado)) {
+    return solicitud.tieneCompraVigente ? { estado: 409, mensaje: NO_SE_CANCELA_CON_COMPRAS } : null;
+  }
   if (!DESDE[paso].includes(solicitud.estado)) {
     const estado = nombreDeEstadoDeSolicitud(solicitud.estado).toLowerCase();
     return { estado: 409, mensaje: `Esta solicitud está ${estado}: no se puede ${QUE_SE_INTENTABA[paso]}.` };

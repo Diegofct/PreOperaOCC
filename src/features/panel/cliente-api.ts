@@ -42,7 +42,9 @@ import type {
 } from '@/features/panel/planificacion';
 import type {
   BandejaDeRequisiciones,
+  confirmacionDeImportacionObra,
   DecisionPedida,
+  ImportacionObraDetalle,
   LugarDeRequisiciones,
   OpcionesParaImputar,
   RequisicionCreada,
@@ -55,7 +57,6 @@ import type {
   ImportacionOccDetalle,
   ImportacionOccIniciada,
   LineaOccPedida,
-  LineaOccPorPagar,
   PagoDeLineaOccPedido,
   PasoOccPedido,
   RequisicionOccCreada,
@@ -133,8 +134,7 @@ import type {
   FichaDeLaPersona,
   FichaEditada,
   BandejaDeCompras,
-  BandejaDeTesoreria,
-  CompraPorPagar,
+  TesoreriaAprobadas,
   CompraPedida,
   GastoDeCompras,
   PasoPedido,
@@ -755,6 +755,28 @@ export const api = {
         pedido,
       ),
 
+    /**
+     * Spec 056: importar la planilla de requisición en una obra. El archivo va tal cual, con su nombre
+     * en una cabecera codificada, como en OCC; la lectura sigue por detrás (202).
+     */
+    importaciones: {
+      subir: (obraId: string, archivo: File) =>
+        pedir<{ importacionId: string }>(`/api/panel/requisiciones/importaciones?${new URLSearchParams({ obraId })}`, {
+          method: 'POST',
+          headers: { 'Content-Type': archivo.type || 'application/octet-stream', 'X-Nombre-Archivo': encodeURIComponent(archivo.name) },
+          body: archivo,
+        }),
+      /** La que quien pregunta dejó en lectura o lista en esa obra, para retomarla; o `null`. */
+      pendiente: (obraId: string) =>
+        panel<ImportacionObraDetalle | null>(`/requisiciones/importaciones?${new URLSearchParams({ obraId })}`),
+      /** En qué va y, si está lista, su propuesta. Liviana: se consulta seguido. */
+      de: (id: string) => panel<ImportacionObraDetalle>(`/requisiciones/importaciones/${encodeURIComponent(id)}`),
+      /** Crea la RQ con los renglones revisados; 422 con `faltas`, 409 si ya la creó o cambió. */
+      confirmar: (id: string, datos: z.input<typeof confirmacionDeImportacionObra>) =>
+        panelEnviar<RequisicionCreada>(`/requisiciones/importaciones/${encodeURIComponent(id)}`, 'POST', datos),
+      descartar: (id: string) => panelEnviar<{ id: string }>(`/requisiciones/importaciones/${encodeURIComponent(id)}`, 'DELETE'),
+    },
+
     /** Spec 047: la requisición de pagos de OCC, una por viernes, autorizada línea por línea. */
     occ: {
       listar: () => panel<RequisicionOccEnLaLista[]>('/requisiciones-occ'),
@@ -808,8 +830,6 @@ export const api = {
           headers: { 'Content-Type': archivo.type || 'application/octet-stream', 'X-Nombre-Archivo': encodeURIComponent(archivo.name) },
           body: archivo,
         }),
-      /** RF-43: lo autorizado por pagar de todas, por viernes. */
-      porPagar: () => panel<LineaOccPorPagar[]>('/requisiciones-occ/por-pagar'),
       /** RF-52: el `.xlsx` con el formato de OCC. */
       excel: (id: string) => descargar(`/api/panel/requisiciones-occ/${encodeURIComponent(id)}/excel`),
       importaciones: {
@@ -896,8 +916,8 @@ export const api = {
     /** Cancelar, aprobar, rechazar o devolver, con la versión que se leyó. */
     paso: (id: string, pedido: PasoDePagoPedido) =>
       panelEnviar<{ estado: EstadoDePago; version: number }>(`/solicitudes-pago/${encodeURIComponent(id)}/paso`, 'POST', pedido),
-    /** Tesorería de Elemental: todas las del grupo, en su orden, con el resumen (RF-3, RF-10). */
-    bandeja: () => panel<BandejaDeTesoreria>('/tesoreria'),
+    /** Spec 058: Aprobadas y Pagadas de las tres clases, con el resumen (RF-1 a RF-15f). */
+    aprobadas: () => panel<TesoreriaAprobadas>('/tesoreria/aprobadas'),
     /** Un pago de una solicitud aprobada, con la versión que se leyó (RF-13). */
     registrarPago: (id: string, pago: PagoPedido) =>
       panelEnviar<{ pagoId: string; estado: EstadoDePago; version: number }>(
@@ -908,8 +928,6 @@ export const api = {
     /** Con la versión de su solicitud, si es de una; y el motivo (RF-16). */
     anularPago: (pagoId: string, pedido: { version?: number; motivo: string }) =>
       panelEnviar<{ estado: string; version?: number }>(`/pagos/${encodeURIComponent(pagoId)}/anular`, 'POST', pedido),
-    /** Las compras de la 036 que faltan por pagar, la más antigua primero (RF-17). */
-    comprasPorPagar: () => panel<CompraPorPagar[]>('/tesoreria/compras-por-pagar'),
     /** Pagar una compra, sin versión: lo ya pagado lo revisa el servidor (RF-18). */
     pagarCompra: (compraId: string, pago: PagoPedido) =>
       panelEnviar<{ pagoId: string; pago: PagoDeLaCompra }>(`/compras/${encodeURIComponent(compraId)}/pagos`, 'POST', pago),
