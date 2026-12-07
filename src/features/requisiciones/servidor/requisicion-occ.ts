@@ -38,7 +38,6 @@ import { claveDeObjeto, guardar } from '@/features/media/servidor/almacen';
 import type { PagoRegistrado } from '@/features/panel/contratos';
 import type {
   LineaOccEnElDetalle,
-  LineaOccPorPagar,
   RequisicionOccCreada,
   RequisicionOccDetallada,
   RequisicionOccEnLaLista,
@@ -50,7 +49,6 @@ import { aHex } from '@/shared/cripto/formato-pbkdf2';
 import { BYTES_DE_FIRMA, revisarDocumento } from '@/shared/rules/documentos';
 import { fechaDeJornada } from '@/shared/rules/jornada';
 import { faltaDelMotivoDePago, type DatosDelPago } from '@/shared/rules/pagos';
-import { alcanza } from '@/shared/rules/permisos';
 import {
   estaVencidaOcc,
   faltaDelViernes,
@@ -952,44 +950,3 @@ export async function anularPagoDeLineaOcc(
   return { estado, version: pedido.version + 1 };
 }
 
-/**
- * Lo autorizado por pagar de todas las requisiciones de OCC (RF-43): cada línea autorizada con algo
- * por pagar, agrupadas por viernes —el más antiguo primero— y en el orden de su requisición.
- */
-export async function lineasOccPorPagar(sesion: PersonaEnSesion): Promise<LineaOccPorPagar[]> {
-  if (!alcanza(sesion.rol, 'tesoreria', 'ver')) return [];
-  const db = baseServidor();
-  const abiertas = await db
-    .select()
-    .from(requisicionesOcc)
-    .where(inArray(requisicionesOcc.estado, ['autorizada', 'pagada_en_parte']))
-    .orderBy(asc(requisicionesOcc.viernes), asc(requisicionesOcc.numeroRequisicion));
-  const lista: LineaOccPorPagar[] = [];
-  for (const r of abiertas) {
-    const vigentes = await lineasVigentes(r.id);
-    const pagado = await pagadoPorLinea(vigentes.map((l) => l.id));
-    vigentes.forEach((l, i) => {
-      if (l.respuesta !== 'autorizada') return;
-      const yaPagado = pagado.get(l.id) ?? 0;
-      const porPagar = porPagarDeLaLineaOcc({ valor: l.valor, pagado: yaPagado });
-      if (porPagar <= 0) return;
-      lista.push({
-        requisicionId: r.id,
-        codigo: numeroDeRequisicionOcc(r.numeroRequisicion),
-        viernes: r.viernes,
-        version: r.version,
-        lineaId: l.id,
-        numero: i + 1,
-        beneficiario: l.beneficiario,
-        concepto: l.concepto,
-        especificaciones: l.especificaciones,
-        valor: l.valor,
-        pagado: yaPagado,
-        porPagar,
-        rutMediaId: l.rutMediaId,
-        cuentaMediaId: l.cuentaMediaId,
-      });
-    });
-  }
-  return lista;
-}

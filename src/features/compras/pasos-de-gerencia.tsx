@@ -27,12 +27,12 @@ import {
   Selector,
 } from '@/features/panel/componentes';
 import type { SolicitudDetallada } from '@/features/panel/contratos';
-import { aprobacionDeLaSolicitud, faltasDeLaCompra } from '@/shared/rules/compras';
+import { aprobacionDeLaSolicitud, faltaParaAnularLaCompra, faltasDeLaCompra } from '@/shared/rules/compras';
 import { ACEPTA_DOCUMENTOS, BYTES_DE_FIRMA, revisarDocumento } from '@/shared/rules/documentos';
 import { fechaDeJornada } from '@/shared/rules/jornada';
 import { enPesos } from '@/shared/rules/pesos';
 import { compraVaAVariasPartes, valoresDeLaCompraPorRenglon } from '@/shared/rules/requisicion-planificacion';
-import { pasosDeLaPantalla } from '@/shared/rules/requisiciones';
+import { pasosDeLaPantalla, proveedorPropuestoParaLaCompra } from '@/shared/rules/requisiciones';
 
 import { VentanaDeMotivo } from './vista-de-la-solicitud';
 
@@ -134,7 +134,15 @@ function VentanaDeComprar({
   const enCompra = new Set(solicitud.compras.filter((c) => !c.anulada).flatMap((c) => c.renglonIds));
   const libres = solicitud.renglones.filter((r) => (r.cantidadAprobada ?? 0) > 0 && !enCompra.has(r.id));
   const [elegidos, setElegidos] = useState<string[]>(libres.map((r) => r.id));
-  const [proveedor, setProveedor] = useState(solicitud.proveedorSugerido);
+  // Spec 056, RF-73, RF-74: se propone el proveedor común de los renglones escogidos, y sigue a la
+  // elección hasta que alguien lo escribe; desde ahí manda lo escrito.
+  const [proveedorEscrito, setProveedor] = useState<string | null>(null);
+  const proveedor =
+    proveedorEscrito ??
+    proveedorPropuestoParaLaCompra(
+      solicitud.renglones.filter((r) => elegidos.includes(r.id)).map((r) => r.proveedor),
+      solicitud.proveedorSugerido,
+    );
   const [valor, setValor] = useState('');
   const [fecha, setFecha] = useState(fechaDeJornada());
   const [factura, setFactura] = useState('');
@@ -301,6 +309,8 @@ function VentanaDeAnularCompra({
   const avisos = useAvisos();
   const [enviando, setEnviando] = useState(false);
   const elegida = vigentes.find((c) => c.id === compra);
+  // Spec 058 (RF-25): con pagos vigentes no se anula; se dice antes de enviarla, con la misma regla.
+  const conPagos = elegida ? faltaParaAnularLaCompra(elegida.pagado ?? 0) : null;
   return (
     <Modal titulo={`Anular una compra · ${solicitud.codigo}`} onCerrar={alCerrar} angosta>
       <Text style={estilos.texto}>
@@ -318,6 +328,7 @@ function VentanaDeAnularCompra({
         vacio="Elija la compra"
         ancho={360}
       />
+      {conPagos ? <Aviso tono="error">{conPagos}</Aviso> : null}
       <Campo etiqueta="Motivo" obligatorio valor={motivo} onChange={setMotivo} multilinea compacto />
       {error ? <Aviso tono="error">{error}</Aviso> : null}
       <AccionesFormulario>
@@ -325,7 +336,7 @@ function VentanaDeAnularCompra({
         <Boton
           titulo={enviando ? 'Anulando…' : 'Anular la compra'}
           tono="peligro"
-          deshabilitado={!elegida || !motivo.trim() || enviando}
+          deshabilitado={!elegida || conPagos !== null || !motivo.trim() || enviando}
           onPress={async () => {
             if (!elegida) return;
             setEnviando(true);
@@ -346,7 +357,8 @@ function VentanaDeAnularCompra({
 
 /**
  * Los botones de la gerencia y sus ventanas, para `accionesExtra` del detalle. Spec 046 (T16):
- * `donde` dice cuáles salen: en Requisiciones de Elemental, decidir y comprar (cambio del 17-nov).
+ * `donde` dice cuáles salen. Desde la 058 (D1, D2), en Requisiciones de Elemental se decide, y en
+ * Tesorería se registra la compra (la Auxiliar) y se anula (la Administradora y la Gerencia).
  */
 export function PasosDeGerencia({
   solicitud,

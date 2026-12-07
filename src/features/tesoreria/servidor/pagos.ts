@@ -10,7 +10,7 @@
  * Un pago no se edita: se anula con motivo (RF-16), y la solicitud vuelve al estado que le
  * toca (`estadoTrasPagos`).
  */
-import { and, asc, eq, gte, isNull, lte, sql } from 'drizzle-orm';
+import { and, eq, gte, isNull, lte, sql } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
 
 import { baseServidor, baseServidorSerializable } from '@/db/servidor/cliente';
@@ -26,7 +26,7 @@ import {
   requisicionOccLineas,
 } from '@/db/servidor/esquema';
 import { solicitudAlAlcance } from '@/features/compras/servidor/solicitudes';
-import type { BandejaDeTesoreria, CompraPorPagar, PagosDelRango } from '@/features/panel/contratos';
+import type { BandejaDeTesoreria, PagosDelRango } from '@/features/panel/contratos';
 import { anularPagoDeLineaOcc } from '@/features/requisiciones/servidor/requisicion-occ';
 import type { PersonaEnSesion } from '@/features/servidor/guardia';
 import { conReintentoSiChoca, errorDePeticion, noEncontrado } from '@/features/servidor/respuestas';
@@ -146,7 +146,7 @@ export async function registrarPagoDeSolicitud(
 /**
  * Anula un pago con su motivo (RF-16): solo la gerencia. El pago se queda, marcado. Si es de
  * una solicitud, toma su versión y la devuelve al estado que le toca; si es de una compra, la
- * compra vuelve a Compras por pagar.
+ * compra vuelve a Aprobadas, con lo que le falta (spec 058).
  */
 export async function anularPago(
   sesion: PersonaEnSesion,
@@ -203,8 +203,8 @@ async function compraParaPagar(sesion: PersonaEnSesion, compraId: string) {
   return compra;
 }
 
-/** Lo pagado sin anular de una compra. */
-async function pagadoDeLaCompra(compraId: string): Promise<number> {
+/** Lo pagado sin anular de una compra. Spec 058 (RF-25): también lo usa anular la compra. */
+export async function pagadoDeLaCompra(compraId: string): Promise<number> {
   const filas = await baseServidor()
     .select({ valor: pagos.valor })
     .from(pagos)
@@ -279,48 +279,6 @@ async function anularPagoDeCompra(
     .returning({ id: pagos.id });
   if (!anulado) return errorDePeticion('Ese pago ya está anulado.', 409);
   return { estado: pagoDeLaCompra(compra.valor, await pagadoDeLaCompra(compra.id)) };
-}
-
-/**
- * Compras por pagar (RF-17): las compras vigentes de la 036 que no están pagadas del todo,
- * con su solicitud, su lugar, lo pagado y lo que falta; la más antigua primero.
- */
-export async function comprasPorPagar(): Promise<CompraPorPagar[]> {
-  const filas = await baseServidor()
-    .select({
-      id: compras.id,
-      solicitudId: compras.solicitudId,
-      numero: solicitudesCompra.numero,
-      empresaId: solicitudesCompra.empresaId,
-      obraId: solicitudesCompra.obraId,
-      obraNombre: obras.nombre,
-      proveedor: compras.proveedor,
-      valor: compras.valor,
-      fecha: compras.fecha,
-      factura: compras.factura,
-      pagado: sql<string>`coalesce((select sum(p.valor) from pagos p where p.compra_id = ${compras.id} and p.anulado_en is null), 0)`,
-    })
-    .from(compras)
-    .innerJoin(solicitudesCompra, eq(solicitudesCompra.id, compras.solicitudId))
-    .leftJoin(obras, eq(obras.id, solicitudesCompra.obraId))
-    .where(isNull(compras.anuladaEn))
-    .orderBy(asc(compras.fecha), asc(compras.registradaEn));
-  return filas
-    .map((f) => ({
-      id: f.id,
-      solicitudId: f.solicitudId,
-      codigoSolicitud: numeroDeSolicitud(f.numero),
-      lugar: f.empresaId
-        ? { tipo: 'empresa' as const, id: f.empresaId, nombre: nombreDeEmpresa(f.empresaId) }
-        : { tipo: 'obra' as const, id: f.obraId as string, nombre: f.obraNombre ?? '' },
-      proveedor: f.proveedor,
-      valor: f.valor,
-      fecha: f.fecha,
-      factura: f.factura,
-      pagado: Number(f.pagado),
-      porPagar: f.valor - Number(f.pagado),
-    }))
-    .filter((c) => c.porPagar > 0);
 }
 
 /* ── La bandeja y los pagos (T12) ───────────────────────────────────────── */

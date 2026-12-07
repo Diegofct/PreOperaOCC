@@ -50,7 +50,7 @@ import {
   type Columna,
 } from '@/features/panel/componentes';
 import { MarcoPantalla, useListado } from '@/features/panel/marco';
-import type { LugarDeRequisiciones, RequisicionEnLaLista } from '@/features/panel/requisiciones';
+import type { ImportacionObraDetalle, LugarDeRequisiciones, RequisicionEnLaLista } from '@/features/panel/requisiciones';
 import type { RequisicionOccEnLaLista } from '@/features/panel/requisiciones-occ';
 import { useParametroDeDireccion } from '@/features/panel/usar-parametro-direccion';
 import { FormularioDePago } from '@/features/tesoreria/formulario-de-pago';
@@ -70,6 +70,7 @@ import {
   type TipoDeRequisicion,
 } from '@/shared/rules/requisiciones';
 
+import { ImportarPlanillaObra } from './importar-planilla-obra';
 import { ImportarPlanillaOcc } from './occ/importar-planilla-occ';
 import { EstadoOcc } from './occ/partes-occ';
 import { VentanaNuevaOcc } from './occ/ventanas-occ';
@@ -126,7 +127,12 @@ export default function PantallaRequisiciones() {
     // Solo cuando llega un enlace nuevo; cerrar la abierta no debe volver a abrirla.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [delEnlace]);
-  const [pidiendo, setPidiendo] = useState<TipoDeRequisicion | 'occ' | 'importar_occ' | null>(null);
+  const [pidiendo, setPidiendo] = useState<TipoDeRequisicion | 'occ' | 'importar_occ' | 'importar_obra' | null>(null);
+  // Spec 056, RF-1, RF-2: la planilla se importa solo en una obra, y la importa quien puede pedir ahí.
+  const obraDeImportar = pedido && 'obraId' in pedido ? pedido.obraId : null;
+  // La importación que quien pregunta dejó leyéndose o lista en esta obra, para retomarla al volver.
+  const [pendiente, setPendiente] = useState<ImportacionObraDetalle | null>(null);
+  const [retomando, setRetomando] = useState<ImportacionObraDetalle | null>(null);
   // Spec 050, RF-55: lo que salió bien va al aviso de abajo, que se va solo.
   const avisos = useAvisos();
   const avisarHecho = (texto: string | null) => {
@@ -151,6 +157,12 @@ export default function PantallaRequisiciones() {
     ),
   );
   const cargado = cargadas.datos[0];
+  const importaAqui = Boolean(obraDeImportar && cargado?.sePuedePedir);
+  const buscarPendiente = useCallback(() => {
+    const deAqui = importaAqui ? obraDeImportar : null;
+    (deAqui ? api.requisiciones.importaciones.pendiente(deAqui) : Promise.resolve(null)).then(setPendiente).catch(() => setPendiente(null));
+  }, [obraDeImportar, importaAqui]);
+  useEffect(buscarPendiente, [buscarPendiente]);
   const filas = cargado?.requisiciones ?? [];
   const conValores = filas.some((f) => 'valor' in f);
   const pasaCon = (f: (typeof filas)[number], conFiltros: FiltrosDeRequisiciones) =>
@@ -228,6 +240,8 @@ export default function PantallaRequisiciones() {
               {m}
             </Etiqueta>
           ))}
+          {/* Spec 056, RF-71, RF-72: cuántos renglones faltan por cotizar; la misma tabla es la de la bandeja. */}
+          {f.porCotizar ? <Etiqueta tono="atencion">{`${f.porCotizar} por cotizar`}</Etiqueta> : null}
           {/* Spec 048, RF-31: se pasa de lo planeado, o algo va fuera de la planificación. */}
           {f.marcaDePlanificacion ? (
             <Etiqueta tono={f.marcaDePlanificacion === 'se_pasa' ? 'malo' : 'atencion'}>{TEXTO_DE_LA_MARCA[f.marcaDePlanificacion]}</Etiqueta>
@@ -333,6 +347,16 @@ export default function PantallaRequisiciones() {
               <>
                 <Boton titulo="Nueva requisición de compra" onPress={() => setPidiendo('compra')} />
                 <Boton titulo="Nueva requisición de pago" tono="secundario" onPress={() => setPidiendo('pago')} />
+                {importaAqui ? (
+                  <Boton
+                    titulo="Importar planilla"
+                    tono="secundario"
+                    onPress={() => {
+                      setRetomando(null);
+                      setPidiendo('importar_obra');
+                    }}
+                  />
+                ) : null}
               </>
             ) : null}
             {cargado?.sePuedePedirOcc ? (
@@ -353,6 +377,44 @@ export default function PantallaRequisiciones() {
       ) : null}
       {pidiendo === 'pago' && pedido ? (
         <FormularioDePago requisicion lugar={pedido} alCerrar={() => setPidiendo(null)} alGuardar={listo} />
+      ) : null}
+      {pendiente && pidiendo !== 'importar_obra' ? (
+        <View style={estilos.pendiente}>
+          <Aviso tono="info">
+            {pendiente.estado === 'en_curso'
+              ? `La IA sigue leyendo «${pendiente.nombreArchivo}».`
+              : `«${pendiente.nombreArchivo}» ya está leída y espera su revisión.`}
+          </Aviso>
+          <Boton
+            titulo="Seguir con la planilla"
+            tono="secundario"
+            onPress={() => {
+              setRetomando(pendiente);
+              setPidiendo('importar_obra');
+            }}
+          />
+        </View>
+      ) : null}
+      {pidiendo === 'importar_obra' && obraDeImportar ? (
+        <ImportarPlanillaObra
+          obraId={obraDeImportar}
+          inicial={retomando}
+          alCerrar={() => {
+            setPidiendo(null);
+            buscarPendiente();
+          }}
+          alCrearAMano={() => {
+            setPidiendo('compra');
+            buscarPendiente();
+          }}
+          alCrear={(mensaje, id) => {
+            // Spec 056, RF-33: creada, se abre la RQ.
+            setPidiendo(null);
+            setPendiente(null);
+            avisarHecho(mensaje);
+            setAbierta(`compra:${id}`);
+          }}
+        />
       ) : null}
       {pidiendo === 'occ' ? (
         <VentanaNuevaOcc
@@ -470,6 +532,7 @@ const estilos = StyleSheet.create({
   celdaDoble: { gap: Spacing.half, alignItems: 'flex-start' },
   marcas: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.half },
   casilla: { paddingBottom: Spacing.two },
+  pendiente: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: Spacing.two },
   fuerte: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.cuerpo, fontWeight: '600', color: Panel.texto },
   texto: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.cuerpo, color: Panel.texto },
   apoyo: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.apoyo, color: Panel.textoApoyo },

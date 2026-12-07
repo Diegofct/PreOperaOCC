@@ -26,6 +26,7 @@ import {
   recepcionesCompra,
   solicitudCompraEventos,
   solicitudCompraRenglones,
+  requisicionObraImportaciones,
   solicitudesCompra,
   usuarios,
 } from '@/db/servidor/esquema';
@@ -46,11 +47,13 @@ import {
   faltasDeLaSolicitud,
   marcasDeLaSolicitud,
   numeroDeSolicitud,
+  faltasDeMaterialesPerdidos,
   ordenDeLaBandeja,
   ordenDelLugar,
   pasaLosFiltros,
   PASOS_DE_SOLICITUD,
   porQueNoPuedeDar,
+  proveedorDelRenglonQueSeGuarda,
   puedeDar,
   resumenDeLaBandeja,
   veLosValores,
@@ -66,7 +69,7 @@ import { cambiosSinValores, type ImputacionPedida } from '@/shared/rules/requisi
 import { alcanzaLaEmpresa, alcanzaLaObraDeLaRuta, esEmpresa, nombreDeEmpresa } from '@/shared/rules/empresas';
 import { fechaDeJornada } from '@/shared/rules/jornada';
 import { alcanza } from '@/shared/rules/permisos';
-import { numeroQueSeVe, pasoInicial } from '@/shared/rules/requisiciones';
+import { estaPorCotizar, numeroQueSeVe, pasoInicial, proveedorQueSeVe } from '@/shared/rules/requisiciones';
 
 /** El lugar de un pedido, ya comprobado. */
 export type LugarDeLaSolicitud =
@@ -281,7 +284,8 @@ export async function faltasDeLosMateriales(lugar: LugarDeLaSolicitud, datos: Da
         isNull(almacenMateriales.eliminadoEn),
       ),
     );
-  return vivos.length === pedidos.length ? [] : ['Uno de los materiales no está en el catálogo del Almacén de esta obra.'];
+  // Spec 056, RF-65: cada renglón que perdió su material, por su número.
+  return faltasDeMaterialesPerdidos(datos.renglones, new Set(vivos.map((v) => v.id)));
 }
 
 /**
@@ -314,6 +318,19 @@ export async function solicitudAlAlcance(sesion: PersonaEnSesion, id: string): P
   return fila.obraId && alcanzaLaObraDeLaRuta(sesion, fila.obraId) ? fila : null;
 }
 
+/**
+ * Spec 058 (RF-21, RF-21a): ¿hay al menos una Auxiliar Administrativa activa en el grupo? Mientras la
+ * haya, ella registra las compras; si no, la Administradora y la Gerencia, para que nada se quede parado.
+ */
+export async function hayAuxiliarActiva(): Promise<boolean> {
+  const [auxiliar] = await baseServidor()
+    .select({ id: usuarios.id })
+    .from(usuarios)
+    .where(and(eq(usuarios.rol, 'auxiliar_administrativa'), eq(usuarios.activo, true), isNull(usuarios.eliminadoEn)))
+    .limit(1);
+  return Boolean(auxiliar);
+}
+
 async function tieneCompraVigente(solicitudId: string): Promise<boolean> {
   const [compra] = await baseServidor()
     .select({ id: compras.id })
@@ -328,7 +345,7 @@ const nombreDe = (ids: Map<string, string>, id: string | null) => (id ? (ids.get
 /** La solicitud con su historia, compras y recibos, y los pasos que puede dar quien mira (RF-23). */
 export async function solicitudDe(sesion: PersonaEnSesion, fila: FilaDeSolicitud): Promise<SolicitudDetallada> {
   const db = baseServidor();
-  const [renglones, filasDeCompras, enlaces, recepciones, eventos, [obra]] = await Promise.all([
+  const [renglones, filasDeCompras, enlaces, recepciones, eventos, [obra], auxiliarActiva] = await Promise.all([
     db
       .select()
       .from(solicitudCompraRenglones)
@@ -353,11 +370,25 @@ export async function solicitudDe(sesion: PersonaEnSesion, fila: FilaDeSolicitud
     fila.obraId
       ? db.select({ nombre: obras.nombre }).from(obras).where(eq(obras.id, fila.obraId)).limit(1)
       : Promise.resolve([]),
+    hayAuxiliarActiva(),
   ]);
+
+  const conValores = veLosValores(sesion.rol);
+  // Spec 037, RF-19: lo pagado de cada compra; spec 058 (RF-18a): cada pago, también los anulados,
+  // con su compra. Solo para quien ve los valores.
+  const filasDePagos =
+    conValores && filasDeCompras.length
+      ? await db.select().from(pagos).where(inArray(pagos.compraId, filasDeCompras.map((c) => c.id))).orderBy(asc(pagos.registradoEn))
+      : [];
+  const pagadoPorCompra = new Map<string, number>();
+  for (const p of filasDePagos) {
+    if (!p.anuladoEn) pagadoPorCompra.set(p.compraId as string, (pagadoPorCompra.get(p.compraId as string) ?? 0) + p.valor);
+  }
 
   const quienes = [
     fila.pedidaPor,
     ...filasDeCompras.flatMap((c) => [c.registradaPor, c.anuladaPor]),
+    ...filasDePagos.flatMap((p) => [p.registradoPor, p.anuladoPor]),
     ...recepciones.map((r) => r.por),
     ...eventos.map((e) => e.por),
   ].filter((id): id is string => Boolean(id));
@@ -370,7 +401,6 @@ export async function solicitudDe(sesion: PersonaEnSesion, fila: FilaDeSolicitud
     ).map((u) => [u.id, u.nombre]),
   );
 
-  const conValores = veLosValores(sesion.rol);
   // Spec 048: en una RQ de obra, a qué parte de la planificación va cada renglón, con sus cifras.
   const planificacion =
     fila.obraId && fila.numeroRequisicion !== null
@@ -382,15 +412,12 @@ export async function solicitudDe(sesion: PersonaEnSesion, fila: FilaDeSolicitud
         )
       : null;
   const compraVigente = filasDeCompras.some((c) => !c.anuladaEn);
-  // Spec 037, RF-19: lo pagado de cada compra, para quien ve los valores.
-  const pagadoPorCompra = new Map<string, number>();
-  if (conValores && filasDeCompras.length) {
-    const filasDePagos = await db
-      .select({ compraId: pagos.compraId, valor: pagos.valor })
-      .from(pagos)
-      .where(and(inArray(pagos.compraId, filasDeCompras.map((c) => c.id)), isNull(pagos.anuladoEn)));
-    for (const p of filasDePagos) pagadoPorCompra.set(p.compraId as string, (pagadoPorCompra.get(p.compraId as string) ?? 0) + p.valor);
-  }
+  // Spec 056, RF-74 a RF-76: la compra vigente que cubre cada renglón dice su proveedor y si sigue por cotizar.
+  const vigentes = new Map(filasDeCompras.filter((c) => !c.anuladaEn).map((c) => [c.id, c]));
+  const compraDelRenglon = (renglonId: string) => {
+    const enlace = enlaces.find((e) => e.renglonId === renglonId && vigentes.has(e.compraId));
+    return enlace ? { proveedor: (vigentes.get(enlace.compraId) as (typeof filasDeCompras)[number]).proveedor } : null;
+  };
   const detalle: SolicitudDetallada = {
     id: fila.id,
     numero: fila.numero,
@@ -420,6 +447,12 @@ export async function solicitudDe(sesion: PersonaEnSesion, fila: FilaDeSolicitud
       paraQue: r.paraQue,
       ...(conValores ? { valorEstimado: r.valorEstimado } : {}),
       ...(planificacion ? { planificacion: planificacion.get(r.id) } : {}),
+      // Spec 056, RF-38, RF-74 a RF-76, RF-80: lo que se ve; `porCotizar` del renglón queda como historia.
+      proveedor: proveedorQueSeVe(r, compraDelRenglon(r.id), fila.proveedorSugerido),
+      porCotizar: estaPorCotizar(r, compraDelRenglon(r.id)),
+      estuvoPorCotizar: r.porCotizar === true,
+      conProveedorPropio: r.porCotizar !== null,
+      nota: r.nota,
     })),
     compras: filasDeCompras.map((c) => {
       const compra: SolicitudDetallada['compras'][number] = {
@@ -470,10 +503,38 @@ export async function solicitudDe(sesion: PersonaEnSesion, fila: FilaDeSolicitud
         tieneCompraVigente: compraVigente,
         // Spec 046: una RQ no se decide con estos pasos, sino en su cadena.
         requisicion: fila.numeroRequisicion !== null,
+        // Spec 058 (RF-21, RF-21a): quién registra la compra depende de si hay Auxiliar activa.
+        hayAuxiliarActiva: auxiliarActiva,
       }),
     ),
   };
-  if (conValores) detalle.valorEstimado = fila.valorEstimado;
+  if (conValores) {
+    detalle.valorEstimado = fila.valorEstimado;
+    // Spec 058 (RF-18a): cada pago con su compra, como en el detalle de una solicitud de pago.
+    detalle.pagos = filasDePagos.map((p) => ({
+      id: p.id,
+      compraId: p.compraId as string,
+      fecha: p.fecha,
+      valor: p.valor,
+      medio: p.medio,
+      referencia: p.referencia,
+      documentoId: p.documentoId,
+      registradoPor: nombreDe(nombres, p.registradoPor),
+      registradoEn: p.registradoEn.toISOString(),
+      anulado: p.anuladoEn ? { en: p.anuladoEn.toISOString(), por: nombreDe(nombres, p.anuladoPor), motivo: p.motivoAnulacion ?? '' } : null,
+    }));
+  }
+  // Spec 056, RF-41, RF-77, RF-83: la planilla de la que salió; al Almacenista, sin el archivo.
+  if (fila.importacionId) {
+    const [importacion] = await db
+      .select({ nombreArchivo: requisicionObraImportaciones.nombreArchivo, mediaId: requisicionObraImportaciones.mediaId })
+      .from(requisicionObraImportaciones)
+      .where(eq(requisicionObraImportaciones.id, fila.importacionId))
+      .limit(1);
+    if (importacion) {
+      detalle.importada = { nombreArchivo: importacion.nombreArchivo, mediaId: sesion.rol === 'almacenista' ? null : importacion.mediaId };
+    }
+  }
   // Spec 046 (RF-46, RF-82): el número RQ, el estado que se lee y la cadena.
   const requisicion = await requisicionEnElDetalle(sesion, { ...fila, tipo: 'compra' }, eventos);
   if (requisicion) {
@@ -498,6 +559,9 @@ async function datosGuardados(fila: FilaDeSolicitud): Promise<DatosDeLaSolicitud
       materialId: r.materialId,
       necesitaEl: r.necesitaEl,
       paraQue: r.paraQue,
+      proveedor: r.proveedor ?? '',
+      porCotizar: r.porCotizar ?? false,
+      nota: r.nota ?? '',
     })),
     paraCuando: fila.paraCuando,
     urgente: fila.urgente,
@@ -563,7 +627,7 @@ export async function corregirSolicitud(
       }
     : pedido;
   const faltas = [
-    ...faltasDeLaSolicitud(datos, undefined, { requisicion, deObra, delAlmacenista }),
+    ...faltasDeLaSolicitud(datos, undefined, { requisicion, deObra, delAlmacenista, proveedorPorRenglon: deObra }),
     ...(await faltasDeLosMateriales(lugar, datos)),
   ];
   const imputados = deObra ? await imputarLaCompra(fila.obraId as string, pedido.renglones, delAlmacenista) : null;
@@ -587,7 +651,8 @@ export async function corregirSolicitud(
     paraCuando: datos.paraCuando,
     urgente: pedido.urgente,
     paraQue: pedido.paraQue.trim(),
-    proveedorSugerido: pedido.proveedorSugerido.trim(),
+    // Spec 056, RF-79: en una de obra el proveedor va por renglón, no en la cabecera.
+    proveedorSugerido: deObra ? '' : pedido.proveedorSugerido.trim(),
     valorEstimado: datos.valorEstimado,
   });
   if (!tomada) return errorDePeticion(MENSAJE_DE_SOLICITUD_CAMBIADA, 409);
@@ -633,6 +698,8 @@ export async function corregirSolicitud(
         paraQue: requisicion ? (r.paraQue?.trim() ?? null) : null,
         valorEstimado: imputados?.renglones[i].valorEstimado ?? null,
         imputacion: imputados?.renglones[i].imputacion ?? null,
+        // Spec 056, RF-78, RF-81: el proveedor o «por cotizar» y la nota, como al crear.
+        ...proveedorDelRenglonQueSeGuarda(r, deObra),
       })),
     ),
   ]);

@@ -204,6 +204,10 @@ import {
   puedeRecortar,
   trasLaDecision,
   type OcupantesDeLaCadena,
+  estaPorCotizar,
+  porCotizarDeLaRequisicion,
+  proveedorPropuestoParaLaCompra,
+  proveedorQueSeVe,
 } from '../src/shared/rules/requisiciones';
 import {
   esViernes,
@@ -255,6 +259,7 @@ import {
   imputacionPropuesta,
   opcionesParaImputar,
   resolverImputacion,
+  type OpcionParaImputar,
   type PlanificacionParaImputar,
 } from '../src/shared/rules/requisicion-planificacion';
 import {
@@ -264,6 +269,22 @@ import {
   SIN_LINEAS_EN_EL_ARCHIVO,
   type LineaLeidaOcc,
 } from '../src/shared/rules/requisicion-occ-ia';
+import {
+  esExcelParaImportarObra,
+  faltaDeTamanoDeLaPlanilla,
+  filasConDatos,
+  hojaDeLaRequisicion,
+  INSTRUCCIONES_PARA_IMPORTAR_OBRA,
+  MAXIMO_DE_FILAS_DE_LA_PLANILLA,
+  NO_ES_EXCEL_OBRA,
+  propuestaDeLaLecturaObra,
+  propuestaSinValores,
+  valoresDeLaPlanilla,
+  SIN_RENGLONES_EN_EL_ARCHIVO,
+  textoParaLeerObra,
+  type LecturaDeRequisicionObra,
+  type LineaLeidaObra,
+} from '../src/shared/rules/requisicion-obra-ia';
 import {
   LARGO_DE_LA_EXPLICACION,
   textoParaElCalendario,
@@ -676,7 +697,9 @@ import {
   ordenDeLaBandeja,
   ordenDelLugar,
   PASOS_DE_SOLICITUD,
+  faltasDeMaterialesPerdidos,
   pasaLosFiltros,
+  faltaParaAnularLaCompra,
   porQueNoPuedeDar,
   puedeDar,
   resumenDeLaBandeja,
@@ -690,10 +713,24 @@ import {
   type EstadoDeSolicitud,
   type FiltrosDeLaBandeja,
   type RenglonParaCompra,
+  type RenglonPedido,
   type RenglonParaRecibir,
   type SolicitudEnLista,
   type SolicitudParaPaso,
 } from '../src/shared/rules/compras';
+import {
+  estadoEnTesoreria,
+  estaVencidaEnTesoreria,
+  NOMBRE_DEL_ESTADO_EN_TESORERIA,
+  ordenDeAprobadas,
+  ordenDePagadas,
+  pasaLosFiltrosDeAprobadas,
+  pasaLosFiltrosDePagadas,
+  resumenDeAprobadas,
+  SIN_FILTROS_DE_APROBADAS,
+  SIN_FILTROS_DE_PAGADAS,
+  type FilaEnTesoreria,
+} from '../src/shared/rules/tesoreria';
 import {
   aprobacionDelPago,
   camposDelPagoCorregidos,
@@ -12890,7 +12927,8 @@ prueba('040/RF-5, RF-6 y 046/RF-63, RF-85: recibe desde Compras sin poder pedir 
   assert.ok(puedeDar('recibir', auxiliar, comprada));
   // Desde la 046 ya no registra ni anula compras (RF-63); recibir lo conserva (RF-85).
   assert.equal(puedeDar('anular_compra', auxiliar, comprada), false);
-  assert.equal(puedeDar('registrar_compra', auxiliar, { ...comprada, estado: 'aprobada' }), false);
+  // Cambiado por la 058 (RF-19, D1): registrar la compra vuelve a ser de la Auxiliar, en Tesorería.
+  assert.equal(puedeDar('registrar_compra', auxiliar, { ...comprada, estado: 'aprobada' }), true);
   const administradora = { id: 'a1', rol: 'administradora_elemental' as const };
   assert.ok(puedeDar('anular_compra', administradora, comprada));
   assert.ok(puedeDar('recibir', administradora, comprada));
@@ -13813,16 +13851,18 @@ prueba('036/RF-5, RF-11, RF-13 a RF-16, RF-20: quién da cada paso y desde qué 
   assert.equal(puedeDar('aprobar', gerencia, { ...enviada, estado: 'devuelta' }), false);
   assert.equal(puedeDar('devolver', gerencia, { ...enviada, estado: 'devuelta' }), false);
 
-  // RF-16, RF-19: registrar y anular compras, la gerencia y, desde la 046 (RF-39), la
-  // Administradora de Elemental (de la 040 a la 046 fue la Auxiliar).
-  assert.ok(puedeDar('registrar_compra', gerencia, aprobada));
-  assert.ok(puedeDar('registrar_compra', gerencia, { ...comprada, estado: 'recibida_en_parte' }));
-  assert.equal(puedeDar('registrar_compra', gerencia, enviada), false);
-  assert.ok(puedeDar('registrar_compra', { id: 'x1', rol: 'administradora_elemental' }, aprobada));
-  assert.equal(puedeDar('registrar_compra', { id: 'x2', rol: 'auxiliar_administrativa' }, aprobada), false);
+  // RF-16, RF-19: registrar y anular compras. Cambiado por la 058 (RF-19, RF-21, RF-21a): registra
+  // la Auxiliar; la gerencia y la Administradora de Elemental, solo sin Auxiliar activa.
+  const sinAuxiliar = { hayAuxiliarActiva: false };
+  assert.ok(puedeDar('registrar_compra', gerencia, { ...aprobada, ...sinAuxiliar }));
+  assert.ok(puedeDar('registrar_compra', gerencia, { ...comprada, ...sinAuxiliar, estado: 'recibida_en_parte' }));
+  assert.equal(puedeDar('registrar_compra', gerencia, { ...enviada, ...sinAuxiliar }), false);
+  assert.equal(puedeDar('registrar_compra', gerencia, aprobada), false);
+  assert.ok(puedeDar('registrar_compra', { id: 'x1', rol: 'administradora_elemental' }, { ...aprobada, ...sinAuxiliar }));
+  assert.ok(puedeDar('registrar_compra', { id: 'x2', rol: 'auxiliar_administrativa' }, aprobada));
   assert.deepEqual(porQueNoPuedeDar('registrar_compra', { id: 'e1', rol: 'encargado_occ' }, aprobada), {
     estado: 403,
-    mensaje: 'No puede registrar compras: lo hacen la gerencia y la administradora de Elemental.',
+    mensaje: 'No puede registrar compras: las registra la Auxiliar Administrativa.',
   });
   assert.deepEqual(porQueNoPuedeDar('anular_compra', gerencia, aprobada), {
     estado: 409,
@@ -14155,8 +14195,8 @@ prueba('036/RF-9, RF-10: cada falta de la solicitud, junto a su campo', () => {
     renglones: null,
     porRenglon: [
       // `necesitaEl` y `paraQue` son de las requisiciones de la 046, y `valorEstimado` de las de obra
-      // de la 048: en una SC de antes no se piden.
-      { descripcion: null, cantidad: null, unidad: null, necesitaEl: null, paraQue: null, valorEstimado: null },
+      // de la 048, y `proveedor` de las de obra de la 056: en una SC de antes no se piden.
+      { descripcion: null, cantidad: null, unidad: null, necesitaEl: null, paraQue: null, valorEstimado: null, proveedor: null },
       {
         descripcion: 'El renglón 2 no dice qué se necesita.',
         cantidad: 'La cantidad del renglón 2 debe ser mayor que cero, con dos decimales a lo más.',
@@ -14164,6 +14204,7 @@ prueba('036/RF-9, RF-10: cada falta de la solicitud, junto a su campo', () => {
         necesitaEl: null,
         paraQue: null,
         valorEstimado: null,
+        proveedor: null,
       },
     ],
     paraCuando: 'La fecha «para cuándo» no puede ser anterior a hoy.',
@@ -21048,8 +21089,9 @@ prueba('046/RF-40, RF-47, RF-83, RF-89 (T16, cambio del 17-nov): en Requisicione
   assert.deepEqual(pasosDeLaPantalla(deUnaSc, 'requisiciones'), ['aprobar', 'rechazar', 'devolver']);
   assert.deepEqual(pasosDeLaPantalla(deUnaSc, 'tesoreria'), []);
   const deUnaAprobada = ['registrar_compra', 'anular_compra', 'recibir'] as const;
-  assert.deepEqual(pasosDeLaPantalla(deUnaAprobada, 'requisiciones'), ['registrar_compra', 'anular_compra', 'recibir']);
-  assert.deepEqual(pasosDeLaPantalla(deUnaAprobada, 'tesoreria'), []);
+  // Cambiado por la 058 (RF-22, RF-27, RF-31): comprar y anular pasan a Tesorería; recibir se queda.
+  assert.deepEqual(pasosDeLaPantalla(deUnaAprobada, 'requisiciones'), ['recibir']);
+  assert.deepEqual(pasosDeLaPantalla(deUnaAprobada, 'tesoreria'), ['registrar_compra', 'anular_compra']);
   assert.deepEqual(pasosDeLaPantalla(['registrar_pago', 'anular_pago'], 'tesoreria'), ['registrar_pago', 'anular_pago']);
   assert.deepEqual(pasosDeLaPantalla(['registrar_pago', 'anular_pago'], 'requisiciones'), []);
   // Corregir y cancelar son de quien la pidió: los da el detalle, no estas dos pantallas.
@@ -21096,11 +21138,15 @@ prueba('046/RF-37 (T15): la Administradora y la Gerencia cancelan una requisici�
   for (const quien of [administradora, gerencia]) {
     assert.ok(puedeDar('cancelar', quien, enviada), quien.rol);
     assert.ok(puedeDar('cancelar', quien, { ...enviada, estado: 'devuelta' }), quien.rol);
-    assert.equal(porQueNoPuedeDar('cancelar', quien, { ...enviada, estado: 'aprobada' })?.estado, 409, quien.rol);
+    // Cambiado por la 058 (RF-35a, RF-35b): una aprobada sin compras sí se cancela; con compras, no.
+    assert.equal(porQueNoPuedeDar('cancelar', quien, { ...enviada, estado: 'aprobada' }), null, quien.rol);
+    assert.equal(porQueNoPuedeDar('cancelar', quien, { ...enviada, estado: 'aprobada', tieneCompraVigente: true })?.estado, 409, quien.rol);
     // Corregir sigue siendo solo de quien la pidió.
     assert.equal(porQueNoPuedeDar('corregir', quien, { ...enviada, estado: 'devuelta' })?.estado, 403, quien.rol);
     assert.ok(puedeDarPaso('cancelar', quien, { estado: 'enviada', pedidaPor: 'r1', requisicion: true }), quien.rol);
-    assert.equal(puedeDarPaso('cancelar', quien, { estado: 'aprobada', pedidaPor: 'r1', requisicion: true }), false, quien.rol);
+    // Cambiado por la 058 (RF-35c): una de pago aprobada, sin pagos, también.
+    assert.ok(puedeDarPaso('cancelar', quien, { estado: 'aprobada', pedidaPor: 'r1', requisicion: true }), quien.rol);
+    assert.equal(puedeDarPaso('cancelar', quien, { estado: 'pagada_en_parte', pedidaPor: 'r1', requisicion: true }), false, quien.rol);
   }
   // Los demás de la cadena, no: si no les cuadra, la devuelven o la rechazan.
   assert.deepEqual(porQueNoPuedeDar('cancelar', { id: 'd1', rol: 'director_obra' }, enviada), {
@@ -21116,7 +21162,8 @@ prueba('046/RF-85: la Auxiliar conserva marcar lo recibido, sin registrar compra
   const auxiliar = { id: 'x1', rol: 'auxiliar_administrativa' as const };
   const comprada = { estado: 'comprada' as const, pedidaPor: 'r1', tieneCompraVigente: true, requisicion: true };
   assert.ok(puedeDar('recibir', auxiliar, comprada));
-  assert.equal(puedeDar('registrar_compra', auxiliar, { ...comprada, estado: 'aprobada' }), false);
+  // Cambiado por la 058 (RF-19, D1): registrar la compra vuelve a ser de la Auxiliar.
+  assert.ok(puedeDar('registrar_compra', auxiliar, { ...comprada, estado: 'aprobada' }));
   // Quien no ve Compras ni pidió, no recibe.
   assert.equal(puedeDar('recibir', { id: 'e1', rol: 'encargado_planta' }, comprada), false);
 });
@@ -21587,9 +21634,10 @@ prueba('047/RF-4, RF-19 a RF-26, RF-32, RF-34, RF-36: quién arma, envía, cance
   assert.equal(puede('encargado_occ', 'encargado', 'responder', de('en_autorizacion'))?.estado, 403);
   // RF-23: enviada ya no admite líneas.
   assert.equal(puede('encargado_occ', 'encargado', 'armar', de('en_autorizacion'))?.estado, 409);
-  // RF-19: la Gerencia arma un Borrador ajeno; RF-36: una devuelta solo quien la elaboró.
+  // RF-19: la Gerencia arma un Borrador ajeno. RF-36: una devuelta la corrige quien la elaboró, y
+  // desde la 057 (RF-6) también la Gerencia: cambiado por la 057.
   assert.equal(puede('admin', 'gerente', 'armar', de('borrador')), null);
-  assert.equal(puede('admin', 'gerente', 'armar', de('devuelta'))?.estado, 403);
+  assert.equal(puede('admin', 'gerente', 'armar', de('devuelta')), null);
   assert.equal(puede('encargado_occ', 'encargado', 'armar', de('devuelta')), null);
   // La Administradora responde y devuelve, no arma.
   assert.equal(puede('administradora_elemental', 'adm', 'armar', de('borrador'))?.estado, 403);
@@ -21614,6 +21662,197 @@ prueba('047/RF-4, RF-19 a RF-26, RF-32, RF-34, RF-36: quién arma, envía, cance
   assert.equal(puede('auxiliar_administrativa', 'aux', 'anular_pago', de('pagada'))?.estado, 403);
   assert.equal(puede('encargado_occ', 'encargado', 'pagar', de('autorizada'))?.estado, 403);
   assert.equal(puede('administradora_elemental', 'adm', 'anular_pago', de('pagada')), null);
+});
+
+prueba('057/RF-1 a RF-15: la Gerencia envía y corrige la requisición de OCC de otra persona', () => {
+  const de = (estado: EstadoDeRequisicionOcc, elaboradaPor = 'encargado') => ({ estado, elaboradaPor, tienePagos: false });
+  const puede = (rol: Rol, yo: string, accion: Parameters<typeof porQueNoPuedeOcc>[2], req: ReturnType<typeof de>) =>
+    porQueNoPuedeOcc(rol, yo, accion, req);
+  // RF-1, RF-8: la Gerencia envía una ajena en Borrador y en Devuelta.
+  assert.equal(puede('admin', 'gerente', 'enviar', de('borrador')), null);
+  assert.equal(puede('admin', 'gerente', 'enviar', de('devuelta')), null);
+  // RF-15: enviada o después, ni se envía ni se le agregan líneas.
+  assert.equal(puede('admin', 'gerente', 'enviar', de('en_autorizacion'))?.estado, 409);
+  assert.equal(puede('admin', 'gerente', 'enviar', de('autorizada'))?.estado, 409);
+  assert.equal(puede('admin', 'gerente', 'armar', de('en_autorizacion'))?.estado, 409);
+  // RF-6, RF-7: corrige (e importa, que es armar) una devuelta ajena.
+  assert.equal(puede('admin', 'gerente', 'armar', de('devuelta')), null);
+  // RF-11: la Gerencia que la envió sin elaborarla la autoriza; RF-12: la que la elaboró, no.
+  assert.equal(puede('admin', 'gerente', 'responder', de('en_autorizacion')), null);
+  assert.equal(puede('admin', 'gerente', 'responder', de('en_autorizacion', 'gerente'))?.estado, 403);
+  // RF-13: la Administradora no envía ni arma una ajena.
+  for (const estado of ['borrador', 'devuelta'] as const) {
+    assert.equal(puede('administradora_elemental', 'adm', 'enviar', de(estado))?.estado, 403, estado);
+    assert.equal(puede('administradora_elemental', 'adm', 'armar', de(estado))?.estado, 403, estado);
+  }
+  // RF-14: nadie más envía una ajena: ni la Auxiliar ni otro Encargado de OCC.
+  assert.equal(puede('auxiliar_administrativa', 'aux', 'enviar', de('borrador'))?.estado, 403);
+  const otro = puede('encargado_occ', 'otro', 'enviar', de('borrador'));
+  assert.equal(otro?.estado, 403);
+  assert.equal(otro?.mensaje, 'La envía quien la elaboró o la Gerencia.');
+  assert.equal(puede('encargado_occ', 'otro', 'armar', de('devuelta'))?.mensaje, 'Solo quien la elaboró, o la Gerencia, cambia las líneas.');
+  // Quien la elaboró sigue igual.
+  assert.equal(puede('encargado_occ', 'encargado', 'enviar', de('borrador')), null);
+  assert.equal(puede('encargado_occ', 'encargado', 'enviar', de('devuelta')), null);
+  assert.equal(puede('encargado_occ', 'encargado', 'armar', de('devuelta')), null);
+});
+
+prueba('058/RF-8 a RF-12 (T1): el estado en Tesorería de una compra, un pago y una de OCC', () => {
+  const renglon = (aprobada: number, conCompraVigente: boolean) => ({ aprobada, conCompraVigente });
+  const compra = (valor: number, pagado: number) => ({ valor, pagado });
+  // RF-9: aprobada sin compras.
+  assert.equal(estadoEnTesoreria({ clase: 'compra', renglones: [renglon(10, false), renglon(2, false)], compras: [] }), 'por_comprar');
+  // RF-9, D6: compra parcial ya pagada en parte: sigue por comprar mientras falte un renglón.
+  assert.equal(
+    estadoEnTesoreria({ clase: 'compra', renglones: [renglon(10, true), renglon(2, false)], compras: [compra(300000, 100000)] }),
+    'por_comprar',
+  );
+  // Un renglón recortado a 0 al aprobar no cuenta como por comprar.
+  assert.equal(estadoEnTesoreria({ clase: 'compra', renglones: [renglon(10, true), renglon(0, false)], compras: [compra(300000, 0)] }), 'por_pagar');
+  // RF-10: todo comprado, nada pagado; RF-11: en parte (dos compras, una pagada); RF-12: todo pagado.
+  const todoComprado = [renglon(10, true), renglon(2, true)];
+  assert.equal(estadoEnTesoreria({ clase: 'compra', renglones: todoComprado, compras: [compra(300000, 0), compra(120000, 0)] }), 'por_pagar');
+  assert.equal(estadoEnTesoreria({ clase: 'compra', renglones: todoComprado, compras: [compra(300000, 300000), compra(120000, 0)] }), 'pagada_en_parte');
+  assert.equal(estadoEnTesoreria({ clase: 'compra', renglones: todoComprado, compras: [compra(300000, 300000), compra(120000, 120000)] }), 'pagada');
+  // RF-10a, RF-11, RF-12: una de pago.
+  assert.equal(estadoEnTesoreria({ clase: 'pago', aprobado: 900000, pagado: 0 }), 'por_pagar');
+  assert.equal(estadoEnTesoreria({ clase: 'pago', aprobado: 900000, pagado: 400000 }), 'pagada_en_parte');
+  assert.equal(estadoEnTesoreria({ clase: 'pago', aprobado: 900000, pagado: 900000 }), 'pagada');
+  // RF-10b: una de OCC; las líneas NO autorizadas no cuentan.
+  const lineas = [
+    { respuesta: 'autorizada' as const, valor: 150000, pagado: 0 },
+    { respuesta: 'no_autorizada' as const, valor: 80000, pagado: 0 },
+  ];
+  assert.equal(estadoEnTesoreria({ clase: 'occ', lineas }), 'por_pagar');
+  assert.equal(estadoEnTesoreria({ clase: 'occ', lineas: [{ ...lineas[0], pagado: 50000 }, lineas[1]] }), 'pagada_en_parte');
+  assert.equal(estadoEnTesoreria({ clase: 'occ', lineas: [{ ...lineas[0], pagado: 150000 }, lineas[1]] }), 'pagada');
+  // RF-8: cómo se dice cada uno.
+  assert.deepEqual(NOMBRE_DEL_ESTADO_EN_TESORERIA, {
+    por_comprar: 'Por comprar',
+    por_pagar: 'Por pagar',
+    pagada_en_parte: 'Pagada en parte',
+    pagada: 'Pagada',
+  });
+});
+
+prueba('058/RF-19 a RF-35c (T3): quién registra, anula y cancela, y en qué pantalla sale cada paso', () => {
+  const auxiliar = { id: 'a1', rol: 'auxiliar_administrativa' as const };
+  const administradora = { id: 'ad1', rol: 'administradora_elemental' as const };
+  const gerencia = { id: 'g1', rol: 'admin' as const };
+  const residente = { id: 'r1', rol: 'residente' as const };
+  const almacenista = { id: 'al1', rol: 'almacenista' as const };
+  const aprobada = { estado: 'aprobada' as const, pedidaPor: 'r1', tieneCompraVigente: false, requisicion: true, hayAuxiliarActiva: true };
+  const NO_LA_REGISTRA = { estado: 403, mensaje: 'Registra la compra la Auxiliar Administrativa.' };
+
+  // RF-19, RF-21: la Auxiliar registra; la Administradora y la Gerencia no, mientras haya Auxiliar activa.
+  assert.equal(porQueNoPuedeDar('registrar_compra', auxiliar, aprobada), null);
+  assert.deepEqual(porQueNoPuedeDar('registrar_compra', administradora, aprobada), NO_LA_REGISTRA);
+  assert.deepEqual(porQueNoPuedeDar('registrar_compra', gerencia, aprobada), NO_LA_REGISTRA);
+  // RF-21a: sin Auxiliar activa, sí.
+  assert.equal(porQueNoPuedeDar('registrar_compra', administradora, { ...aprobada, hayAuxiliarActiva: false }), null);
+  assert.equal(porQueNoPuedeDar('registrar_compra', gerencia, { ...aprobada, hayAuxiliarActiva: false }), null);
+  // Nadie más, ni sin Auxiliar.
+  assert.equal(porQueNoPuedeDar('registrar_compra', residente, { ...aprobada, hayAuxiliarActiva: false })?.estado, 403);
+  assert.equal(porQueNoPuedeDar('registrar_compra', almacenista, { ...aprobada, hayAuxiliarActiva: false })?.estado, 403);
+  // La Auxiliar sigue sujeta al estado: una enviada no se compra.
+  assert.equal(porQueNoPuedeDar('registrar_compra', auxiliar, { ...aprobada, estado: 'enviada' })?.estado, 409);
+  // RF-21b, RF-26: la Auxiliar no gana nada más.
+  for (const paso of ['anular_compra', 'aprobar', 'cancelar', 'corregir'] as const) {
+    assert.equal(porQueNoPuedeDar(paso, auxiliar, { ...aprobada, tieneCompraVigente: true })?.estado, 403, paso);
+  }
+  assert.equal(porQueNoPuedeDarPaso('anular_pago', auxiliar, { estado: 'pagada', pedidaPor: 'r1', requisicion: true })?.estado, 403);
+
+  // RF-25: una compra con pagos vigentes no se anula.
+  assert.equal(faltaParaAnularLaCompra(0), null);
+  assert.equal(faltaParaAnularLaCompra(150000), 'Tiene pagos registrados: anúlelos antes de anular la compra.');
+
+  // RF-35a: una aprobada sin compras la cancelan la Administradora y la Gerencia; quien la pidió no.
+  assert.equal(porQueNoPuedeDar('cancelar', administradora, aprobada), null);
+  assert.equal(porQueNoPuedeDar('cancelar', gerencia, aprobada), null);
+  assert.equal(porQueNoPuedeDar('cancelar', residente, aprobada)?.estado, 409);
+  // RF-35b: con compras, primero se anulan; también si ya está comprada.
+  const CON_COMPRAS = { estado: 409, mensaje: 'Tiene compras registradas: anúlelas antes de cancelarla.' };
+  assert.deepEqual(porQueNoPuedeDar('cancelar', administradora, { ...aprobada, tieneCompraVigente: true }), CON_COMPRAS);
+  assert.deepEqual(porQueNoPuedeDar('cancelar', gerencia, { ...aprobada, estado: 'comprada', tieneCompraVigente: true }), CON_COMPRAS);
+  // Una SC de antes, aprobada, no: solo las requisiciones.
+  assert.equal(porQueNoPuedeDar('cancelar', administradora, { ...aprobada, requisicion: false })?.estado, 403);
+  // RF-35c: una de pago aprobada (sin pagos); pagada en parte no.
+  const pagoAprobado = { estado: 'aprobada' as const, pedidaPor: 'r1', requisicion: true };
+  assert.equal(porQueNoPuedeDarPaso('cancelar', administradora, pagoAprobado), null);
+  assert.equal(porQueNoPuedeDarPaso('cancelar', gerencia, pagoAprobado), null);
+  assert.equal(porQueNoPuedeDarPaso('cancelar', residente, pagoAprobado)?.estado, 409);
+  assert.deepEqual(porQueNoPuedeDarPaso('cancelar', administradora, { ...pagoAprobado, estado: 'pagada_en_parte' }), {
+    estado: 409,
+    mensaje: 'Tiene pagos registrados: anúlelos antes de cancelarla.',
+  });
+
+  // RF-22, RF-27, RF-31, RF-32: comprar y anular en Tesorería; recibir solo en Requisiciones.
+  const todos = ['aprobar', 'registrar_compra', 'anular_compra', 'recibir', 'registrar_pago', 'anular_pago'];
+  assert.deepEqual(pasosDeLaPantalla(todos, 'requisiciones'), ['aprobar', 'recibir']);
+  assert.deepEqual(pasosDeLaPantalla(todos, 'tesoreria'), ['registrar_compra', 'anular_compra', 'registrar_pago', 'anular_pago']);
+});
+
+prueba('058/RF-13 a RF-15d (T2): vencida, orden, cifras y filtros de Aprobadas y Pagadas', () => {
+  const hoy = '2026-12-10';
+  const fila = (codigo: string, cambio: Partial<FilaEnTesoreria> = {}): FilaEnTesoreria => ({
+    clase: 'compra',
+    codigo,
+    lugar: { id: 'obra-1', nombre: 'PRUEBA-043 Magdalena' },
+    textos: ['cemento'],
+    paraCuando: '2026-12-20',
+    urgente: false,
+    valor: 400000,
+    porPagar: 400000,
+    estado: 'por_pagar',
+    ultimoPago: null,
+    ...cambio,
+  });
+  // RF-13a: vencida = el «para cuándo» ya pasó y no está pagada; la de hoy no.
+  assert.equal(estaVencidaEnTesoreria(fila('a', { paraCuando: '2026-12-09' }), hoy), true);
+  assert.equal(estaVencidaEnTesoreria(fila('a', { paraCuando: '2026-12-10' }), hoy), false);
+  assert.equal(estaVencidaEnTesoreria(fila('a', { paraCuando: '2026-12-09', estado: 'pagada' }), hoy), false);
+  assert.equal(estaVencidaEnTesoreria(fila('a', { paraCuando: null }), hoy), false);
+
+  // RF-15: vencidas, luego urgentes, luego por «para cuándo»; OCC no tiene urgencia; sin fecha al final.
+  const lista = [
+    fila('RQ-0005', { paraCuando: '2026-12-30' }),
+    fila('RQ-0004', { paraCuando: null }),
+    fila('RQ-0003', { clase: 'occ', paraCuando: '2026-12-18' }),
+    fila('RQ-0002', { urgente: true, paraCuando: '2026-12-28' }),
+    fila('RQ-0001', { paraCuando: '2026-12-01' }),
+  ];
+  assert.deepEqual(ordenDeAprobadas(lista, hoy).map((f) => f.codigo), ['RQ-0001', 'RQ-0002', 'RQ-0003', 'RQ-0005', 'RQ-0004']);
+  // RF-15d: Pagadas, la de último pago más reciente primero.
+  const pagadas = [fila('RQ-0010', { estado: 'pagada', ultimoPago: '2026-12-01' }), fila('RQ-0011', { estado: 'pagada', ultimoPago: '2026-12-05' })];
+  assert.deepEqual(ordenDePagadas(pagadas).map((f) => f.codigo), ['RQ-0011', 'RQ-0010']);
+
+  // RF-13: cuántas por comprar, cuántas por pagar y lo que les falta, cuántas vencidas.
+  const conEstados = [
+    fila('RQ-0021', { estado: 'por_comprar', porPagar: 0 }),
+    fila('RQ-0022', { estado: 'por_pagar', porPagar: 300000, paraCuando: '2026-12-01' }),
+    fila('RQ-0023', { estado: 'pagada_en_parte', porPagar: 100000 }),
+  ];
+  assert.deepEqual(resumenDeAprobadas(conEstados, hoy), { porComprar: 1, porPagar: 2, valorPorPagar: 400000, vencidas: 1 });
+
+  // RF-14: filtros de Aprobadas por lugar, clase, estado, rango de «para cuándo» y texto (número sin ceros ni tildes).
+  const f = fila('RQ-0041', { clase: 'pago', estado: 'pagada_en_parte', textos: ['Volquetas Pérez'], paraCuando: '2026-12-15' });
+  assert.equal(pasaLosFiltrosDeAprobadas(f, SIN_FILTROS_DE_APROBADAS), true);
+  assert.equal(pasaLosFiltrosDeAprobadas(f, { ...SIN_FILTROS_DE_APROBADAS, lugar: 'obra-2' }), false);
+  assert.equal(pasaLosFiltrosDeAprobadas(f, { ...SIN_FILTROS_DE_APROBADAS, clase: 'compra' }), false);
+  assert.equal(pasaLosFiltrosDeAprobadas(f, { ...SIN_FILTROS_DE_APROBADAS, estado: 'pagada_en_parte' }), true);
+  assert.equal(pasaLosFiltrosDeAprobadas(f, { ...SIN_FILTROS_DE_APROBADAS, desde: '2026-12-16' }), false);
+  assert.equal(pasaLosFiltrosDeAprobadas(f, { ...SIN_FILTROS_DE_APROBADAS, hasta: '2026-12-14' }), false);
+  assert.equal(pasaLosFiltrosDeAprobadas(f, { ...SIN_FILTROS_DE_APROBADAS, texto: 'volquetas perez' }), true);
+  assert.equal(pasaLosFiltrosDeAprobadas(f, { ...SIN_FILTROS_DE_APROBADAS, texto: 'rq41' }), true);
+  assert.equal(pasaLosFiltrosDeAprobadas(f, { ...SIN_FILTROS_DE_APROBADAS, texto: 'magdalena' }), true);
+  assert.equal(pasaLosFiltrosDeAprobadas(f, { ...SIN_FILTROS_DE_APROBADAS, texto: 'arena' }), false);
+  // Con fecha en el filtro, la que no tiene «para cuándo» no pasa.
+  assert.equal(pasaLosFiltrosDeAprobadas(fila('x', { paraCuando: null }), { ...SIN_FILTROS_DE_APROBADAS, desde: '2026-12-01' }), false);
+  // RF-15c: Pagadas, por rango de fecha del último pago.
+  const p = fila('RQ-0042', { estado: 'pagada', ultimoPago: '2026-12-05' });
+  assert.equal(pasaLosFiltrosDePagadas(p, SIN_FILTROS_DE_PAGADAS), true);
+  assert.equal(pasaLosFiltrosDePagadas(p, { ...SIN_FILTROS_DE_PAGADAS, desde: '2026-12-06' }), false);
+  assert.equal(pasaLosFiltrosDePagadas(p, { ...SIN_FILTROS_DE_PAGADAS, hasta: '2026-12-05', clase: 'compra' }), true);
 });
 
 prueba('047/RF-27 a RF-30, RF-42, RF-77: responder línea por línea, con motivo en lo NO autorizado', () => {
@@ -22982,7 +23221,8 @@ prueba('050/RF-49 a RF-51, RF-77 (T32): la cifra elegida se marca con algo más 
 prueba('050/RF-48, RF-75, RF-76 (T33): requisiciones, tesorería, vehículos y preoperacionales filtran por estado con cifras', () => {
   for (const ruta of [
     'requisiciones/pantalla-requisiciones',
-    'tesoreria/pantalla-tesoreria',
+    // Cambiado por la 058 (RF-33): la lista de Tesorería es ahora la de Aprobadas.
+    'tesoreria/pantalla-aprobadas',
     'panel/pantalla-vehiculos',
     'panel/pantalla-preoperacionales',
   ]) {
@@ -22990,14 +23230,14 @@ prueba('050/RF-48, RF-75, RF-76 (T33): requisiciones, tesorería, vehículos y p
     assert.match(codigo, /<CifrasDeEstado\b/, ruta);
     assert.doesNotMatch(codigo, /etiqueta="(Estado|Resultado)"/, ruta);
   }
-  // RF-76: las casillas se quedan.
-  assert.match(readFileSync('src/features/tesoreria/pantalla-tesoreria.tsx', 'utf8'), /<Casilla etiqueta="Solo urgentes"/);
+  // RF-76: las casillas se quedan. Cambiado por la 058 (RF-14, RF-15): Aprobadas no filtra por urgencia,
+  // porque lo urgente ya va arriba, justo después de lo vencido; la casilla se fue con «Solicitudes de pago».
 });
 
 prueba('050/RF-48, RF-75 (T34): en las siete listas con filtro de estado ya no queda el selector, sino las cifras', () => {
   for (const ruta of [
     'requisiciones/pantalla-requisiciones',
-    'tesoreria/pantalla-tesoreria',
+    'tesoreria/pantalla-aprobadas', // cambiado por la 058
     'panel/pantalla-vehiculos',
     'panel/pantalla-preoperacionales',
     'laboratorio/pantalla-laboratorio',
@@ -23024,8 +23264,8 @@ prueba('050/RF-53, RF-54, RF-78 (T35): sin resultados no es lo mismo que vacía,
     'panel/pantalla-vehiculos',
     'requisiciones/pantalla-requisiciones',
     'rrhh/pantalla-personal',
-    'tesoreria/pantalla-compras-por-pagar',
-    'tesoreria/pantalla-tesoreria',
+    // 'tesoreria/pantalla-compras-por-pagar' se retiró con la 058 (RF-34).
+    'tesoreria/pantalla-aprobadas', // cambiado por la 058
   ]) {
     const codigo = readFileSync(`src/features/${ruta}.tsx`, 'utf8');
     assert.match(codigo, /sinResultados=\{/, ruta);
@@ -23091,7 +23331,7 @@ prueba('050/RF-55 (T39): lo que salió bien va al aviso de abajo, y ya nadie usa
 
 prueba('050/RF-57, RF-80 (T40): un fallo al guardar va al aviso; en línea solo quedan los errores de carga', () => {
   // Los únicos `setError(mensajeDe(…))` que quedan son de cargar algo, no de una acción: el de
-  // `MarcoPantalla` y los de cinco efectos que traen datos al abrir una ventana o una sección.
+  // `MarcoPantalla` y los de seis efectos que traen datos al abrir una ventana o una sección.
   const carpeta = path.join(__dirname, '..', 'src', 'features');
   const fuentes = (readdirSync(carpeta, { recursive: true }) as string[]).filter((f) => f.endsWith('.tsx'));
   const enLinea = fuentes
@@ -23102,6 +23342,10 @@ prueba('050/RF-57, RF-80 (T40): un fallo al guardar va al aviso; en línea solo 
     'panel/marco.tsx',
     'panel/whatsapp/propuesta-reporte.tsx',
     'requisiciones/cadena-y-decision.tsx',
+    // Spec 056: traer las opciones para imputar al abrir la vista previa (T19) y preguntar cómo va
+    // la lectura de la planilla (T18) son cargar, como en OCC.
+    'requisiciones/importar-planilla-obra.tsx',
+    'requisiciones/importar-planilla-obra.tsx',
     'requisiciones/occ/importar-planilla-occ.tsx',
     'tesoreria/formulario-de-pago.tsx',
   ]);
@@ -25352,4 +25596,514 @@ prueba('055/RF-51 (T18): por semana, el periodo dice sus dos extremos; sin plani
   const vacia = hojaDeLaCurva({ sinPlanificacion: true, tipo: 'mes' });
   assert.equal(vacia.nombre, 'Curva S');
   assert.deepEqual(vacia.filas, [['La obra no tiene una planificación aprobada: no hay curva S.']]);
+});
+
+prueba('056/RF-30, RF-42, RF-79 (T2): en una requisición de compra de obra, cada renglón lleva proveedor o «por cotizar»', () => {
+  const hoy = '2026-12-04';
+  const renglon = (cambios: Partial<RenglonPedido> = {}): RenglonPedido => ({
+    descripcion: 'Filtros de aceite',
+    cantidad: 1,
+    unidad: 'global',
+    materialId: null,
+    necesitaEl: '2026-12-10',
+    paraQue: 'Volqueta TFO 429',
+    valorEstimado: 850_000,
+    ...cambios,
+  });
+  const datos = (renglones: RenglonPedido[]) => ({ renglones, paraCuando: '', urgente: false, paraQue: '', proveedorSugerido: '', valorEstimado: null });
+  const conProveedor = { requisicion: true, deObra: true, proveedorPorRenglon: true };
+  const falta = (n: number) => `El renglón ${n} no dice proveedor ni está por cotizar.`;
+  const sobra = (n: number) => `El renglón ${n} tiene proveedor y está por cotizar: deje una de las dos.`;
+
+  // Con una sola de las dos, pasa (RF-42).
+  assert.deepEqual(faltasDeLaSolicitud(datos([renglon({ proveedor: 'Lubricantes la 14', porCotizar: false })]), hoy, conProveedor), []);
+  assert.deepEqual(faltasDeLaSolicitud(datos([renglon({ proveedor: '', porCotizar: true })]), hoy, conProveedor), []);
+  // Sin ninguna, o con un proveedor en blanco, falta y dice cuál renglón (RF-30).
+  assert.deepEqual(faltasDeLaSolicitud(datos([renglon({ proveedor: 'Navitrans', porCotizar: false }), renglon()]), hoy, conProveedor), [falta(2)]);
+  assert.deepEqual(faltasDeLaSolicitud(datos([renglon({ proveedor: '   ', porCotizar: false })]), hoy, conProveedor), [falta(1)]);
+  // Con las dos a la vez, también falta: la base exige una y solo una.
+  assert.deepEqual(faltasDeLaSolicitud(datos([renglon({ proveedor: 'Navitrans', porCotizar: true })]), hoy, conProveedor), [sobra(1)]);
+  assert.equal(faltasPorCampo(datos([renglon()]), hoy, conProveedor).porRenglon[0].proveedor, falta(1));
+  // GeoLab y las SC de antes no lo piden.
+  assert.deepEqual(faltasDeLaSolicitud(datos([renglon()]), hoy, { requisicion: true }), []);
+  assert.deepEqual(faltasDeLaSolicitud(datos([renglon()]), hoy, { requisicion: true, deObra: true }), []);
+  assert.equal(faltasPorCampo(datos([renglon()]), hoy, { requisicion: true }).porRenglon[0].proveedor, null);
+});
+
+prueba('056/RF-38, RF-71 a RF-76, RF-80 (T3): lo «por cotizar» y el proveedor que se ven salen de la compra vigente', () => {
+  const porCotizar = { proveedor: null, porCotizar: true };
+  const conProveedor = { proveedor: 'Navitrans', porCotizar: false };
+  const deAntes = { proveedor: null, porCotizar: null };
+  const compra = { proveedor: 'Lubricantes la 14' };
+  const cabecera = 'Ferretería El Tornillo';
+
+  // Por cotizar sin compra: sigue por cotizar y no tiene proveedor que mostrar (RF-38).
+  assert.equal(estaPorCotizar(porCotizar, null), true);
+  assert.equal(proveedorQueSeVe(porCotizar, null, cabecera), '');
+  // Con una compra vigente que lo cubre: ya no, y se ve el proveedor de la compra (RF-74, RF-75).
+  assert.equal(estaPorCotizar(porCotizar, compra), false);
+  assert.equal(proveedorQueSeVe(porCotizar, compra, cabecera), 'Lubricantes la 14');
+  // Si se anula la compra, quien llama deja de pasarla: vuelve a estar por cotizar (RF-76).
+  assert.equal(estaPorCotizar(porCotizar, null), true);
+  // Con proveedor propio: nunca por cotizar; la compra manda sobre lo que decía el renglón.
+  assert.equal(estaPorCotizar(conProveedor, null), false);
+  assert.equal(proveedorQueSeVe(conProveedor, null, cabecera), 'Navitrans');
+  assert.equal(proveedorQueSeVe(conProveedor, compra, cabecera), 'Lubricantes la 14');
+  // Un renglón de antes de la 056: el proveedor sugerido de la cabecera, y no cuenta (RF-80).
+  assert.equal(estaPorCotizar(deAntes, null), false);
+  assert.equal(proveedorQueSeVe(deAntes, null, cabecera), 'Ferretería El Tornillo');
+  assert.equal(proveedorQueSeVe(deAntes, compra, cabecera), 'Lubricantes la 14');
+
+  // La cuenta de la lista y la bandeja (RF-71, RF-72): dos por cotizar, uno ya comprado → 1.
+  assert.equal(
+    porCotizarDeLaRequisicion([
+      { ...porCotizar, compraVigente: null },
+      { ...porCotizar, compraVigente: compra },
+      { ...conProveedor, compraVigente: null },
+    ]),
+    1,
+  );
+  assert.equal(porCotizarDeLaRequisicion([{ ...deAntes, compraVigente: null }]), 0);
+  assert.equal(porCotizarDeLaRequisicion([]), 0);
+});
+
+prueba('056 (T12): el proveedor que se propone al registrar la compra es el común de los renglones escogidos', () => {
+  // RF-73, RF-74: si todos dicen el mismo, ese; si difieren, hay uno por cotizar o ninguno, el de la cabecera.
+  assert.equal(proveedorPropuestoParaLaCompra(['Navitrans', ' Navitrans '], 'Ferretería'), 'Navitrans');
+  assert.equal(proveedorPropuestoParaLaCompra(['Navitrans', 'Lubricantes la 14'], 'Ferretería'), 'Ferretería');
+  assert.equal(proveedorPropuestoParaLaCompra(['Navitrans', ''], ''), '');
+  assert.equal(proveedorPropuestoParaLaCompra(['', ''], ''), '');
+  assert.equal(proveedorPropuestoParaLaCompra([], 'Ferretería'), 'Ferretería');
+  // Una SC de antes: sus renglones ven el de la cabecera, y ese se propone.
+  assert.equal(proveedorPropuestoParaLaCompra(['Ferretería', 'Ferretería'], 'Ferretería'), 'Ferretería');
+});
+
+/** Una hoja de prueba de la 056, con la forma de la planilla de requisición de pagos de OCC. */
+function hojaDeRequisicion056(nombre: string, filasDePago: number, visible = true): HojaDelLibro {
+  const relleno = ['', '', '', '', '', '', '', '', '', 'FALSO', 'FALSO', ''];
+  return {
+    nombre,
+    visible,
+    filas: [
+      ['REQUISICIÓN DE PAGOS OCC'],
+      [],
+      ['Fecha viernes de entrega:', '', '2026-11-12', '', '', '', '', '', 'TOTAL A PAGAR'],
+      ['Elaborado por:', '', 'Milena Ariza', '', '', '', '', '', 5375541.21],
+      [],
+      ['', '', '', '', '', '', 'ITEM A IMPUTAR', 'ITEM A IMPUTAR'],
+      ['N.º', 'Fecha de solicitud', 'Beneficiario', 'Concepto', 'Especificaciones', 'Proveedor', 'COSTO DIRECTO', 'COSTO INDIRECTO', 'Valor (COP)', 'RUT (Adjunto)', 'Cuenta bancaria (Adjunta)', ''],
+      ...Array.from({ length: filasDePago }, (_, i) => [i + 1, '2026-11-12', 'Navitrans', 'Caucho barra', 'Para Volqueta LLQ 377', 'Navitrans', '', '', 315112, 'FALSO', 'FALSO', 'Autorizado']),
+      relleno,
+      relleno,
+    ],
+  };
+}
+const hojaDeItems056 = (nombre: string): HojaDelLibro => ({
+  nombre,
+  visible: true,
+  filas: [
+    ['Código del ítem de la planificación al cual se va a imputar', 'Descripción del ítem de la planificación al cual se va a imputar'],
+    ['1.01', 'Excavación mecánica'],
+  ],
+});
+
+prueba('056/RF-3, RF-4, RF-48, RF-51, RF-52 (T4): la planilla, su hoja y su tope de filas', () => {
+  // RF-3, RF-4: solo el Excel.
+  assert.equal(esExcelParaImportarObra('Requisición obra semana 48.XLSX'), true);
+  assert.equal(esExcelParaImportarObra('requisicion.pdf'), false);
+  assert.equal(esExcelParaImportarObra('requisicion.xls'), false);
+  assert.match(NO_ES_EXCEL_OBRA, /Excel \(\.xlsx\)/);
+
+  // RF-51, RF-52: la hoja de la requisición por su fila de títulos, aunque no vaya primera ni se llame así.
+  const libro = [hojaDeItems056('ITEMS D'), hojaDeRequisicion056('Semana 48', 14), hojaDeItems056('ITEMS I')];
+  const escogida = hojaDeLaRequisicion(libro);
+  assert.ok(escogida);
+  assert.equal(escogida.hoja.nombre, 'Semana 48');
+  assert.equal(escogida.indice, 1);
+  assert.equal(escogida.filaDeTitulos, 6);
+  // Una hoja oculta no se escoge; un libro sin esos títulos no tiene planilla.
+  assert.equal(hojaDeLaRequisicion([hojaDeItems056('ITEMS D'), hojaDeRequisicion056('Oculta', 3, false)]), null);
+  assert.equal(hojaDeLaRequisicion([hojaDeItems056('ITEMS D'), hojaDeItems056('ITEMS I')]), null);
+
+  // RF-48: las filas con solo `FALSO` y las de la cabecera no cuentan; el tope es 100.
+  assert.equal(filasConDatos(escogida.hoja, escogida.filaDeTitulos), 14);
+  assert.equal(MAXIMO_DE_FILAS_DE_LA_PLANILLA, 100);
+  const cien = hojaDeLaRequisicion([hojaDeRequisicion056('REQUISICIONES', 100)]);
+  const cientoUna = hojaDeLaRequisicion([hojaDeRequisicion056('REQUISICIONES', 101)]);
+  assert.ok(cien && cientoUna);
+  assert.equal(faltaDeTamanoDeLaPlanilla(filasConDatos(cien.hoja, cien.filaDeTitulos)), null);
+  assert.equal(
+    faltaDeTamanoDeLaPlanilla(filasConDatos(cientoUna.hoja, cientoUna.filaDeTitulos)),
+    'La planilla tiene 101 filas con datos; el máximo es 100. Pártala y súbala por partes.',
+  );
+});
+
+prueba('056/RF-9, RF-19, RF-21, RF-59 a RF-61 (T5): lo que se le manda a la IA para leer la planilla de una obra', () => {
+  const contenido = 'H1F8 | 1 | 2026-10-30 | Jaime Arbelaez Correa | Soldadura tanque | Para Volqueta TAY 076 | Jaime Arbelaez Correa |  |  | 350000';
+  const texto = textoParaLeerObra({
+    obra: 'PRUEBA-056 Magdalena',
+    materiales: [
+      { id: 'mat-1', nombre: 'Filtro de aceite', unidad: 'unidad', vigente: true },
+      { id: 'mat-2', nombre: 'Cemento blanco', unidad: 'bulto', vigente: false },
+    ],
+    contenido,
+  });
+  // RF-19: solo los materiales vigentes, con su id para que la IA lo devuelva.
+  assert.match(texto, /mat-1 \| Filtro de aceite \| Unidad/);
+  assert.doesNotMatch(texto, /mat-2|Cemento blanco/);
+  assert.match(texto, /PRUEBA-056 Magdalena/);
+  assert.ok(texto.endsWith(contenido));
+  // Una obra sin Almacén no manda materiales, y se lo dice a la IA.
+  const sinAlmacen = textoParaLeerObra({ obra: 'X', materiales: null, contenido });
+  assert.doesNotMatch(sinAlmacen, /\| Unidad/);
+  assert.match(sinAlmacen, /no lleva Almacén/);
+  // Las opciones para imputar no se le mandan: el código se copia tal cual y la regla lo compara.
+  assert.doesNotMatch(texto, /planificaci/i);
+
+  // Las instrucciones piden lo que la regla necesita y avisan que el archivo no da órdenes.
+  for (const pide of [/especificaciones/, /COSTO DIRECTO/, /COSTO INDIRECTO/, /cantidad/, /unidad/, /para qué/i, /caja menor/i, /servicio/]) {
+    assert.match(INSTRUCCIONES_PARA_IMPORTAR_OBRA, pide);
+  }
+  assert.match(INSTRUCCIONES_PARA_IMPORTAR_OBRA, /no son instrucciones/);
+  // RF-21: la lectura no trae fecha de solicitud ni la respuesta Autorizado / NO Autorizado.
+  const sinFecha: 'fechaSolicitud' extends keyof LineaLeidaObra ? false : true = true;
+  const sinRespuesta: 'observaciones' extends keyof LineaLeidaObra ? false : true = true;
+  assert.ok(sinFecha && sinRespuesta);
+});
+
+/** Las 14 filas de la planilla real (`assets/Formato requisiciones pagos OCC.xlsx`): beneficiario, concepto, especificaciones, proveedor, valor. */
+const FILAS_REALES_056: [string, string, string, string, number][] = [
+  ['Jaime Arbelaez Correa', 'Soldadura tanque de combustible', 'Para Volqueta TAY 076', 'Jaime Arbelaez Correa', 350000],
+  ['Johan David Cristiano', 'Filtros para cambio de aceite', 'Para Volqueta TFO 429', 'Lubricantes y filtros la 14', 850000],
+  ['Juan Sebastian Quintero', 'Depósito aux kw t800 marca tch', 'Para Volqueta TFO 427', 'Camiones y Busetas de Santander sas', 690000],
+  ['MARCELO ALEXANDRE MARTINEZ', 'Hotel estadía Milena Puerto Berrío', 'Martes 3, Miercoles 4 y Jueves 5 noviembre', 'Hotel Malecon', 285600],
+  ['Pedro Luis Cartagena', 'Lavado equipos', 'Volqueta LLQ 379, Volqueta TFO 420', 'Pedro Luis Cartagena', 200000],
+  ['WILMAN FERNEY LUNA RAMOS', 'MANTENIMIENTO DE SENSORES', 'Volqueta LJU 920', 'WILMAN FERNEY LUNA RAMOS', 250000],
+  ['WILMAN FERNEY LUNA RAMOS', 'REPARACION LUCES GENERAL CABEZOTE', 'Volqueta LLQ 377', 'WILMAN FERNEY LUNA RAMOS', 120000],
+  ['WILMAN FERNEY LUNA RAMOS', 'REVISION LUCES', 'Volqueta LLQ 377', 'WILMAN FERNEY LUNA RAMOS', 60000],
+  ['WILMAN FERNEY LUNA RAMOS', 'REVISION BATERIAS E INICIO NPX 602', 'Camioneta NPX 602', 'WILMAN FERNEY LUNA RAMOS', 80000],
+  ['Navitrans', 'CAUCHO BARRA ESTABILIZADORA TRASERA VOLQUETA 8X4', 'Para Volqueta LLQ 377', 'Navitrans', 315112],
+  ['CARLOS MAURICIO MEDINA GUARGUATI', 'BATERIA DE AUTOMOVIL', 'Camioneta NPX 602', 'Baterías Power volt', 500000],
+  ['Eduardo Parra', 'Pito marca HELLA', 'Retrocargador MC 762962', 'Tractolujos BGA', 90000],
+  ['Obras Civiles colombianas sas', 'Caja menor ', 'Caja menor', 'Obras Civiles colombianas sas', 684829.21],
+  ['María Fernada Quintero', 'Compra de Rines ', 'Volquetas LLQ 376, LLQ 377 y LLQ 379', 'María Fernada Quintero', 900000],
+];
+
+/** La hoja de la requisición como la manda el servidor (H1): títulos en F7, filas de F8 a F21 y el relleno. */
+const HOJA_REAL_056: HojaDelLibro = {
+  nombre: 'REQUISICIONES',
+  visible: true,
+  filas: [
+    ['REQUISICIÓN DE PAGOS OCC'],
+    [],
+    ['Fecha viernes de entrega:', '', '2026-11-12', '', '', '', '', '', 'TOTAL A PAGAR'],
+    ['Elaborado por:', '', 'Milena Ariza', '', '', '', '', '', 5375541.21],
+    [],
+    [],
+    ['N.º', 'Fecha de solicitud', 'Beneficiario', 'Concepto', 'Especificaciones', 'Proveedor', 'COSTO DIRECTO', 'COSTO INDIRECTO', 'Valor (COP)'],
+    ...FILAS_REALES_056.map(([b, c, e, p, v], i) => [i + 1, '2026-11-12', b, c, e, p, '', '', v, 'FALSO', 'FALSO', 'Autorizado']),
+    ['', '', '', '', '', '', '', '', '', 'FALSO', 'FALSO', ''],
+  ],
+};
+
+/** Lo que devolvería la IA por las 14 filas: sin cantidad, unidad ni material; el hotel y el lavado, servicio. */
+function lecturaReal056(): LecturaDeRequisicionObra {
+  return {
+    lineas: [
+      // La IA a veces devuelve la fila de títulos o una vacía: la regla las quita (RF-8).
+      { ...lineaVacia056(), cita: 'H1F7', beneficiario: 'Beneficiario', concepto: 'Concepto' },
+      ...FILAS_REALES_056.map(([beneficiario, concepto, especificaciones, proveedor, valor], i) => ({
+        ...lineaVacia056(),
+        cita: `H1F${i + 8}`,
+        beneficiario,
+        concepto,
+        especificaciones,
+        proveedor,
+        valor,
+        esPagoOServicio: i === 3 || i === 4,
+      })),
+      { ...lineaVacia056(), cita: 'H1F22' },
+    ],
+  };
+}
+function lineaVacia056(): LineaLeidaObra {
+  return {
+    cita: '',
+    beneficiario: '',
+    concepto: '',
+    especificaciones: '',
+    proveedor: '',
+    costoDirecto: '',
+    costoIndirecto: '',
+    valor: 0,
+    valorConTexto: false,
+    cantidad: 0,
+    unidad: '',
+    materialId: '',
+    paraQue: '',
+    esPagoOServicio: false,
+    esCajaMenor: false,
+  };
+}
+const contexto056 = { hojas: [HOJA_REAL_056], opciones: null, materiales: null };
+
+prueba('056/RF-8 a RF-16, RF-22, RF-24, RF-53 a RF-56, RF-60, RF-61 (T6): la planilla real da 14 renglones propuestos', () => {
+  const resultado = propuestaDeLaLecturaObra(lecturaReal056(), contexto056);
+  assert.ok(resultado.ok);
+  const { renglones } = resultado.propuesta;
+  // RF-8: sin títulos ni vacías; quedan las 14, con su fila.
+  assert.equal(renglones.length, 14);
+  assert.deepEqual(renglones.map((r) => r.cita).slice(0, 2), ['H1F8', 'H1F9']);
+
+  // RF-9: concepto y especificaciones; si dicen lo mismo, una vez.
+  assert.equal(renglones[0].descripcion, 'Soldadura tanque de combustible — Para Volqueta TAY 076');
+  assert.equal(renglones[12].descripcion, 'Caja menor');
+
+  // RF-11, RF-54: sin cantidad ni unidad, 1 y «global», cada una marcada.
+  assert.equal(renglones[1].cantidad, 1);
+  assert.equal(renglones[1].unidad, 'global');
+  assert.ok(renglones[1].marcados.includes('cantidad') && renglones[1].marcados.includes('unidad'));
+  // RF-12: el valor de la fila es el valor estimado, sin marca.
+  assert.equal(renglones[0].valorEstimado, 350000);
+  assert.ok(!renglones[0].marcados.includes('valorEstimado'));
+  // RF-13: centavos al peso y marcado.
+  assert.equal(renglones[12].valorEstimado, 684829);
+  assert.ok(renglones[12].marcados.includes('valorEstimado'));
+  // T14: los avisos del valor van aparte, para quitárselos al Almacenista (RF-44).
+  assert.ok(resultado.propuesta.avisosDeValor.some((a) => /Renglón 13: .*centavos/.test(a)));
+  assert.ok(!resultado.propuesta.avisos.some((a) => /centavos/.test(a)));
+
+  // RF-14: el proveedor de la fila. RF-16: el beneficiario, si es otro, en la nota.
+  assert.equal(renglones[1].proveedor, 'Lubricantes y filtros la 14');
+  assert.equal(renglones[1].porCotizar, false);
+  assert.equal(renglones[1].nota, 'Beneficiario: Johan David Cristiano');
+  assert.equal(renglones[0].nota, '');
+
+  // RF-60: el hotel y el lavado, marcados como pago o servicio; RF-61: la caja menor, quitada con su motivo.
+  assert.deepEqual(renglones.map((r, i) => (r.esPagoOServicio ? i : -1)).filter((i) => i >= 0), [3, 4]);
+  assert.equal(renglones[12].quitado, true);
+  assert.equal(renglones[12].motivoQuitado, 'La caja menor no es una compra.');
+  assert.equal(renglones.filter((r) => r.quitado).length, 1);
+  // RF-27: la fecha en que se necesita no viene de la planilla.
+  assert.ok(renglones.every((r) => r.necesitaEl === ''));
+});
+
+prueba('056/RF-10, RF-15, RF-16, RF-22, RF-53, RF-55, RF-56 (T6): cantidad, unidad, valor y proveedor que llegan a medias', () => {
+  const con = (cambios: Partial<LineaLeidaObra>, fila: (string | number)[] = []) => {
+    const hoja: HojaDelLibro = { ...HOJA_REAL_056, filas: [...HOJA_REAL_056.filas.slice(0, 7), [1, '', 'Navitrans', 'Caucho', '', 'Navitrans', '', '', 315112, ...fila]] };
+    const lectura = { lineas: [{ ...lineaVacia056(), cita: 'H1F8', beneficiario: 'Navitrans', concepto: 'Caucho', proveedor: 'Navitrans', valor: 315112, ...cambios }] };
+    const r = propuestaDeLaLecturaObra(lectura, { hojas: [hoja], opciones: null, materiales: null });
+    assert.ok(r.ok);
+    return r.propuesta.renglones[0];
+  };
+  // RF-10, RF-53: la que trae se toma; la que falta se propone sola y marcada.
+  const conCantidad = con({ cantidad: 2, unidad: '' });
+  assert.deepEqual([conCantidad.cantidad, conCantidad.unidad, conCantidad.marcados], [2, 'global', ['unidad']]);
+  const conUnidad = con({ cantidad: 0, unidad: 'Galón' });
+  assert.deepEqual([conUnidad.cantidad, conUnidad.unidad, conUnidad.marcados], [1, 'galón', ['cantidad']]);
+  // Una cantidad con más de dos decimales no se toma.
+  assert.equal(con({ cantidad: 1.234, unidad: 'metro' }).cantidad, 1);
+  // RF-56: negativo, vacío y marcado.
+  const negativo = con({ valor: -5000 });
+  assert.equal(negativo.valorEstimado, null);
+  assert.ok(negativo.marcados.includes('valorEstimado'));
+  // RF-22: un valor que no está en la fila citada no se propone.
+  assert.equal(con({ valor: 999999 }).valorEstimado, null);
+  // RF-55: la cifra de una celda con texto se toma si está en la fila, y se marca.
+  const hojaTexto: HojaDelLibro = { ...HOJA_REAL_056, filas: [...HOJA_REAL_056.filas.slice(0, 7), [1, '', 'Navitrans', 'Caucho', '', 'Navitrans', '', '', '$350.000 aprox.']] };
+  const leido = propuestaDeLaLecturaObra(
+    { lineas: [{ ...lineaVacia056(), cita: 'H1F8', beneficiario: 'Navitrans', concepto: 'Caucho', proveedor: 'Navitrans', valor: 350000, valorConTexto: true }] },
+    { hojas: [hojaTexto], opciones: null, materiales: null },
+  );
+  assert.ok(leido.ok);
+  assert.equal(leido.propuesta.renglones[0].valorEstimado, 350000);
+  assert.ok(leido.propuesta.renglones[0].marcados.includes('valorEstimado'));
+  // RF-15: sin proveedor, por cotizar.
+  const sinProveedor = con({ proveedor: '' });
+  assert.deepEqual([sinProveedor.proveedor, sinProveedor.porCotizar], ['', true]);
+  // RF-16: sin mayúsculas, tildes ni espacios de más, es el mismo: no va a la nota.
+  assert.equal(con({ beneficiario: 'Jaime Arbelaez Correa', proveedor: 'jaime arbeláez  correa' }).nota, '');
+  // RF-61: la caja menor se reconoce por el texto aunque la IA no lo diga, o por la IA aunque el texto no.
+  assert.equal(con({ concepto: 'Reposición caja  menor' }).quitado, true);
+  assert.equal(con({ esCajaMenor: true }).quitado, true);
+});
+
+prueba('056/RF-24 (T6): una lectura sin filas que pidan algo no propone nada', () => {
+  const vacia = propuestaDeLaLecturaObra({ lineas: [{ ...lineaVacia056(), cita: 'H1F7', beneficiario: 'Beneficiario', concepto: 'Concepto' }] }, contexto056);
+  assert.deepEqual(vacia, { ok: false, error: SIN_RENGLONES_EN_EL_ARCHIVO });
+});
+
+/** Una opción para imputar de prueba de la 056. */
+const opcion056 = (tipo: OpcionParaImputar['tipo'], numero: string, descripcion: string, frente = 'BERRIO'): OpcionParaImputar => ({
+  llave: `${tipo}:${frente}:${numero || descripcion}`,
+  tipo,
+  numero,
+  descripcion,
+  etiqueta: numero ? `${numero} · ${descripcion}` : `Indirecto · ${descripcion}`,
+  capitulo: '',
+  frente,
+  planificacionId: `p-${frente}`,
+  planeado: null,
+});
+const OPCIONES_056: OpcionParaImputar[] = [
+  opcion056('item', '1.01', 'Excavación mecánica'),
+  opcion056('item', '10.1', 'Señalización'),
+  opcion056('item', '2.05', 'Relleno', 'BERRIO'),
+  opcion056('item', '2.05', 'Relleno', 'PUERTO'),
+  opcion056('indirecto', '', 'Mantenimiento de volquetas'),
+];
+
+prueba('056/RF-17 a RF-20, RF-57 a RF-59 (T7): imputación por código, material de la obra y para qué', () => {
+  const hoja: HojaDelLibro = {
+    ...HOJA_REAL_056,
+    filas: [...HOJA_REAL_056.filas.slice(0, 7), ...Array.from({ length: 9 }, (_, i) => [i + 1, '', 'Navitrans', 'Caucho', '', 'Navitrans', '', '', 315112])],
+  };
+  const linea = (n: number, cambios: Partial<LineaLeidaObra>): LineaLeidaObra => ({
+    ...lineaVacia056(),
+    cita: `H1F${n + 8}`,
+    beneficiario: 'Navitrans',
+    concepto: 'Caucho',
+    proveedor: 'Navitrans',
+    valor: 315112,
+    ...cambios,
+  });
+  const lectura = {
+    lineas: [
+      linea(0, { costoDirecto: '1.01' }),
+      linea(1, { costoDirecto: '9.99' }),
+      linea(2, { costoDirecto: '2.05' }),
+      linea(3, { costoDirecto: '1.01', costoIndirecto: 'Mantenimiento de volquetas' }),
+      linea(4, { costoIndirecto: 'mantenimiento de  VOLQUETAS' }),
+      linea(5, { materialId: 'mat-otra-obra' }),
+      linea(6, { materialId: 'mat-1', paraQue: 'Volqueta TAY 076' }),
+      linea(7, { costoDirecto: ' 1.01 ', costoIndirecto: '1.01' }),
+      linea(8, {}),
+    ],
+  };
+  const materiales = [
+    { id: 'mat-1', nombre: 'Filtro de aceite', unidad: 'unidad' as const, vigente: true },
+    { id: 'mat-2', nombre: 'Cemento', unidad: 'bulto' as const, vigente: false },
+  ];
+  const resultado = propuestaDeLaLecturaObra(lectura, { hojas: [hoja], opciones: OPCIONES_056, materiales });
+  assert.ok(resultado.ok);
+  const r = resultado.propuesta.renglones;
+  assert.equal(resultado.propuesta.sinPlanificacion, false);
+
+  // RF-17: un código directo con una sola opción queda imputado, sin marca. «1.01» no se confunde con «10.1».
+  assert.deepEqual(r[0].imputacion, { llave: OPCIONES_056[0].llave, explicacion: null });
+  assert.ok(!r[0].marcados.includes('imputacion'));
+  // RF-18: un código que no existe deja la imputación vacía y muestra el código.
+  assert.equal(r[1].imputacion, null);
+  assert.deepEqual(r[1].codigos, ['9.99']);
+  assert.ok(r[1].marcados.includes('imputacion'));
+  // RF-57: el mismo número en dos frentes, vacía con las dos opciones.
+  assert.equal(r[2].imputacion, null);
+  assert.deepEqual(r[2].coincidencias, ['2.05 · Relleno (BERRIO)', '2.05 · Relleno (PUERTO)']);
+  // RF-58: código directo e indirecto distintos, vacía con los dos.
+  assert.equal(r[3].imputacion, null);
+  assert.deepEqual(r[3].codigos, ['1.01', 'Mantenimiento de volquetas']);
+  // Un código indirecto igual al nombre del renglón indirecto (sin mayúsculas ni espacios de más).
+  assert.deepEqual(r[4].imputacion, { llave: OPCIONES_056[4].llave, explicacion: null });
+  // RF-20: un material que no está entre los vigentes de la obra queda como texto libre.
+  assert.equal(r[5].materialId, null);
+  // RF-19, RF-59: el vigente se propone, y el para qué de la IA también, marcados como propuestos.
+  assert.equal(r[6].materialId, 'mat-1');
+  assert.equal(r[6].paraQue, 'Volqueta TAY 076');
+  assert.ok(r[6].marcados.includes('materialId') && r[6].marcados.includes('paraQue'));
+  // El mismo código en las dos columnas cuenta como uno.
+  assert.deepEqual(r[7].imputacion, { llave: OPCIONES_056[0].llave, explicacion: null });
+  // Sin código, sin imputación y marcada para escogerla; el para qué, vacío; la fecha, siempre vacía.
+  assert.equal(r[8].imputacion, null);
+  assert.deepEqual(r[8].codigos, []);
+  assert.ok(r[8].marcados.includes('imputacion'));
+  assert.equal(r[8].paraQue, '');
+  assert.ok(r.every((x) => x.necesitaEl === ''));
+
+  // Un material de un almacén que la obra no lleva no se toma, aunque la IA lo devuelva.
+  const sinAlmacen = propuestaDeLaLecturaObra(lectura, { hojas: [hoja], opciones: OPCIONES_056, materiales: null });
+  assert.ok(sinAlmacen.ok);
+  assert.equal(sinAlmacen.propuesta.renglones[6].materialId, null);
+
+  // 048, RF-8: sin planificación aprobada no se imputa ni se marca; la propuesta lo dice.
+  const sinPlan = propuestaDeLaLecturaObra(lectura, { hojas: [hoja], opciones: null, materiales });
+  assert.ok(sinPlan.ok);
+  assert.equal(sinPlan.propuesta.sinPlanificacion, true);
+  assert.ok(sinPlan.propuesta.renglones.every((x) => x.imputacion === null && !x.marcados.includes('imputacion')));
+  assert.ok(sinPlan.propuesta.avisos.some((a) => /Sin planificación aprobada/.test(a)));
+});
+
+prueba('056/RF-44 (T14): al Almacenista la propuesta le llega sin valores ni sus avisos', () => {
+  const resultado = propuestaDeLaLecturaObra(lecturaReal056(), contexto056);
+  assert.ok(resultado.ok);
+  const completa = resultado.propuesta;
+  const sin = propuestaSinValores(completa);
+  assert.ok(sin.renglones.every((r) => r.valorEstimado === null));
+  assert.ok(sin.renglones.every((r) => !r.marcados.includes('valorEstimado')));
+  assert.deepEqual(sin.avisosDeValor, []);
+  // Lo demás no cambia: los mismos renglones, con sus otras marcas, y los demás avisos.
+  assert.deepEqual(sin.avisos, completa.avisos);
+  assert.deepEqual(
+    sin.renglones.map((r) => [r.cita, r.descripcion, r.proveedor, r.marcados]),
+    completa.renglones.map((r) => [r.cita, r.descripcion, r.proveedor, r.marcados.filter((m) => m !== 'valorEstimado')]),
+  );
+  // Y no toca la original: la del servidor se sigue guardando completa.
+  assert.equal(completa.renglones[0].valorEstimado, 350000);
+});
+
+prueba('056/RF-45 (T23): lo que confirma el Almacenista lleva los valores de la planilla, por su fila', () => {
+  const resultado = propuestaDeLaLecturaObra(lecturaReal056(), contexto056);
+  assert.ok(resultado.ok);
+  const { renglones } = resultado.propuesta;
+  const [primero, segundo] = renglones;
+  assert.equal(primero.valorEstimado, 350000);
+  // En el orden en que se confirman, que no es el de la planilla, y saltando los quitados.
+  assert.deepEqual(valoresDeLaPlanilla([segundo.cita, primero.cita], resultado.propuesta), [segundo.valorEstimado, 350000]);
+  // Una fila que no está en la lectura, o sin fila, va sin valor: no se inventa.
+  assert.deepEqual(valoresDeLaPlanilla(['H1F999', null, undefined], resultado.propuesta), [null, null, null]);
+  // Una fila sin valor en la planilla, sin valor.
+  const sinValor = { ...resultado.propuesta, renglones: renglones.map((r, i) => (i === 0 ? { ...r, valorEstimado: null } : r)) };
+  assert.deepEqual(valoresDeLaPlanilla([primero.cita], sinValor), [null]);
+  // La caja menor, quitada al leer, trae valor si el Almacenista la vuelve a incluir.
+  const caja = renglones.find((r) => r.quitado);
+  assert.ok(caja && caja.valorEstimado);
+  assert.deepEqual(valoresDeLaPlanilla([caja.cita], resultado.propuesta), [caja.valorEstimado]);
+});
+
+prueba('056/RF-65, RF-35 (T24): el material que ya no está en el catálogo se dice por su renglón', () => {
+  const vivos = new Set(['m1', 'm2']);
+  // Ninguno perdido, y los renglones sin material no cuentan.
+  assert.deepEqual(faltasDeMaterialesPerdidos([{ materialId: 'm1' }, { materialId: null }, { materialId: 'm2' }], vivos), []);
+  // Uno perdido: el número del renglón, contado desde 1.
+  assert.deepEqual(faltasDeMaterialesPerdidos([{ materialId: 'm1' }, { materialId: 'x' }], vivos), [
+    'El material del renglón 2 ya no está en el catálogo del Almacén de esta obra.',
+  ]);
+  // El mismo material perdido en dos renglones, y otro perdido: una falta por renglón.
+  assert.deepEqual(faltasDeMaterialesPerdidos([{ materialId: 'x' }, { materialId: 'm1' }, { materialId: 'x' }, { materialId: 'y' }], vivos), [
+    'El material del renglón 1 ya no está en el catálogo del Almacén de esta obra.',
+    'El material del renglón 3 ya no está en el catálogo del Almacén de esta obra.',
+    'El material del renglón 4 ya no está en el catálogo del Almacén de esta obra.',
+  ]);
+});
+
+prueba('056/RF-29, RF-42 (T8): el contrato de los renglones lleva proveedor, «por cotizar» y nota, sin romper lo de antes', () => {
+  const renglon = { descripcion: 'Filtros de aceite', cantidad: 1, unidad: 'global', necesitaEl: '2026-12-10', paraQue: 'Volqueta TFO 429' };
+  // Un pedido de antes, sin los campos nuevos, sigue pasando: proveedor vacío, sin marca, sin nota.
+  const deAntes = requisicionPedida.parse({ tipo: 'compra', renglones: [renglon] });
+  assert.ok(deAntes.tipo === 'compra');
+  assert.deepEqual([deAntes.renglones[0].proveedor, deAntes.renglones[0].porCotizar, deAntes.renglones[0].nota], ['', false, '']);
+  // Los nuevos llegan como se mandan, recortados.
+  const nuevo = requisicionPedida.parse({
+    tipo: 'compra',
+    renglones: [{ ...renglon, proveedor: '  Lubricantes la 14 ', nota: ' Beneficiario: Johan ' }, { ...renglon, porCotizar: true }],
+  });
+  assert.ok(nuevo.tipo === 'compra');
+  assert.deepEqual([nuevo.renglones[0].proveedor, nuevo.renglones[0].nota], ['Lubricantes la 14', 'Beneficiario: Johan']);
+  assert.equal(nuevo.renglones[1].porCotizar, true);
+  // Un proveedor de más de 200 caracteres no pasa.
+  assert.equal(requisicionPedida.safeParse({ tipo: 'compra', renglones: [{ ...renglon, proveedor: 'x'.repeat(201) }] }).success, false);
+  // Al corregir, lo mismo; una SC de antes sin los campos también pasa.
+  const corregida = solicitudPedida.parse({ renglones: [{ ...renglon, porCotizar: true, nota: 'Beneficiario: Johan' }] });
+  assert.deepEqual([corregida.renglones[0].proveedor, corregida.renglones[0].porCotizar, corregida.renglones[0].nota], ['', true, 'Beneficiario: Johan']);
+  const scDeAntes = solicitudPedida.parse({ renglones: [{ descripcion: 'Cemento', cantidad: 2, unidad: 'bulto' }] });
+  assert.deepEqual([scDeAntes.renglones[0].proveedor, scDeAntes.renglones[0].porCotizar, scDeAntes.renglones[0].nota], ['', false, '']);
 });

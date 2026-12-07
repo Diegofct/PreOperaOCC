@@ -23,6 +23,7 @@ import { alcanzaLaImagen, alcanzaLaObra, esDeSusObras, veTodasLasObras } from '@
 import { modulosDeLaObra } from '@/features/servidor/modulos-de-obra';
 import { requerirSesion, type PersonaEnSesion } from '@/features/servidor/guardia';
 import { errorDePeticion, noEncontrado, responder } from '@/features/servidor/respuestas';
+import { planillaImportadaAlAlcance } from '@/features/requisiciones/servidor/importar-obra';
 import { obraDeUnMensaje } from '@/features/whatsapp/servidor/obra';
 import { alcanza, type ModuloConPermiso } from '@/shared/rules/permisos';
 import { veRequisicionesOcc } from '@/shared/rules/requisicion-occ';
@@ -122,6 +123,12 @@ export async function GET(peticion: Request, { id }: { id: string }) {
       // Spec 047, RF-15, RF-68, RF-73: el RUT, la cuenta y la planilla importada, a quien ve las
       // requisiciones de OCC; una planilla sin confirmar, solo a quien la subió.
       if (!(await alcanzaLaRequisicionOcc(sesion, fila.duenoId))) return noEncontrado('ese archivo');
+    } else if (fila.duenoTipo === 'requisicion_obra') {
+      // Spec 056, RF-7, RF-77, RF-83: la planilla importada a una requisición de obra. Confirmada, a
+      // quien ve la requisición; sin confirmar, a quien la subió; nunca al Almacenista.
+      const planilla = await planillaImportadaAlAlcance(sesion, fila.duenoId);
+      if (!planilla) return noEncontrado('ese archivo');
+      nombreArchivo = planilla.nombreArchivo;
     } else if (
       !alcanzaLaImagen(sesion, await duenoDeLaImagen(fila.duenoTipo, fila.duenoId), MODULO_DEL_DUENO[fila.duenoTipo])
     ) {

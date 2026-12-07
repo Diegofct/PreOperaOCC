@@ -182,20 +182,27 @@ const noLeToca = (mensaje: string): NoPuedeOcc => ({ estado: 403, mensaje });
  * Por qué esta persona no puede hacer esto, o `null` si puede (RF-19 a RF-38, RF-44, RF-48, RF-74).
  * 403 si no le toca a ella; 409 si le toca pero la requisición no está para eso. Que sea de OCC y que
  * la persona entre a OCC lo revisa el servidor aparte, como en todo el panel.
+ *
+ * Spec 057: la Gerencia envía la requisición de otra persona y corrige y reenvía su devuelta, como si
+ * fuera suya (RF-1, RF-6, RF-8). Antes, en OCC, solo la enviaba quien la elaboró, y una requisición
+ * que la Gerencia terminaba de arreglar se quedaba en Borrador si el Encargado no alcanzaba a
+ * enviarla. Sigue siendo de quien la elaboró: a esa persona se le devuelve, y ella no la autoriza.
+ * La Administradora no arma ni envía (D3).
  */
 export function porQueNoPuedeOcc(rol: Rol, yo: string, accion: AccionOcc, req: RequisicionOccParaActuar): NoPuedeOcc | null {
   const laElaboro = req.elaboradaPor === yo;
+  const esGerencia = rol === 'admin';
   switch (accion) {
     case 'armar':
-      // RF-19: en Borrador, quien la elaboró o la Gerencia; RF-36: Devuelta, quien la elaboró.
-      if (!puedeCrearRequisicionOcc(rol) || (!laElaboro && rol !== 'admin')) {
+      // RF-19 de la 047: en Borrador, quien la elaboró o la Gerencia. RF-36 de la 047 y RF-6 de la
+      // 057: en Devuelta, también los dos (antes solo quien la elaboró).
+      if (!puedeCrearRequisicionOcc(rol) || (!laElaboro && !esGerencia)) {
         return noLeToca('Solo quien la elaboró, o la Gerencia, cambia las líneas.');
       }
-      if (req.estado === 'borrador') return null;
-      if (req.estado === 'devuelta') return laElaboro ? null : noLeToca('Una devuelta la corrige quien la elaboró.');
-      return enEstado(req, accion);
+      return req.estado === 'borrador' || req.estado === 'devuelta' ? null : enEstado(req, accion);
     case 'enviar':
-      if (!laElaboro) return noLeToca('La envía quien la elaboró.');
+      // RF-21 de la 047 y RF-1, RF-8, RF-14 de la 057.
+      if (!laElaboro && !esGerencia) return noLeToca('La envía quien la elaboró o la Gerencia.');
       return req.estado === 'borrador' || req.estado === 'devuelta' ? null : enEstado(req, accion);
     case 'cancelar':
       if (!requisicionOccAbierta(req.estado)) return enEstado(req, accion);

@@ -19,6 +19,11 @@
  * ve ni lo pone (RF-11, RF-13)— y a qué parte de la planificación va (RF-2, RF-4). La cabecera ya
  * no pide valor: es la suma de los renglones (RF-18). Al corregir, cada renglón trae lo que tenía
  * (RF-10); si su opción ya no está en la planificación, el servidor lo dice (RF-55).
+ *
+ * Spec 056: en una requisición de obra cada renglón dice su proveedor o que está «Por cotizar»
+ * (RF-42, RF-78), y la cabecera deja de pedir proveedor sugerido (RF-79). La nota del renglón —donde
+ * la importación pone el beneficiario— se ve y se edita solo si el renglón ya traía una: el
+ * formulario a mano no la pide. GeoLab y las SC siguen con el proveedor sugerido de la cabecera.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
@@ -74,6 +79,12 @@ interface RenglonEscrito {
   /** Spec 048: en una requisición de obra, su valor estimado y a qué parte de la planificación va. */
   valorEstimado: string;
   imputacion: ImputacionEscrita;
+  /** Spec 056: en una requisición de obra, el proveedor o «Por cotizar», y la nota si la trae. */
+  proveedor: string;
+  porCotizar: boolean;
+  nota: string;
+  /** Si el renglón llegó con nota: solo entonces se muestra su campo. */
+  conNota: boolean;
 }
 
 const RENGLON_VACIO: RenglonEscrito = {
@@ -85,6 +96,10 @@ const RENGLON_VACIO: RenglonEscrito = {
   paraQue: '',
   valorEstimado: '',
   imputacion: IMPUTACION_VACIA,
+  proveedor: '',
+  porCotizar: false,
+  nota: '',
+  conNota: false,
 };
 
 /** RF-10: lo que tenía el renglón que se corrige, como se escribe en el formulario. */
@@ -137,6 +152,11 @@ export function FormularioDeSolicitud({
           paraQue: r.paraQue ?? '',
           valorEstimado: r.valorEstimado ? String(r.valorEstimado) : '',
           imputacion: imputacionEscritaDe(inicial.imputaciones?.[i] ?? null),
+          // Spec 056, RF-81: lo que tenía el renglón que se corrige.
+          proveedor: r.porCotizar ? '' : (r.proveedor ?? ''),
+          porCotizar: r.porCotizar ?? false,
+          nota: r.nota ?? '',
+          conNota: Boolean(r.nota?.trim()),
         }))
       : [RENGLON_VACIO],
   );
@@ -179,15 +199,17 @@ export function FormularioDeSolicitud({
       materialId: r.materialId,
       ...(requisicion ? { necesitaEl: r.necesitaEl || null, paraQue: r.paraQue } : {}),
       ...(deObra && conValores ? { valorEstimado: aPesos(r.valorEstimado) } : {}),
+      ...(deObra ? { proveedor: r.porCotizar ? '' : r.proveedor, porCotizar: r.porCotizar, nota: r.nota } : {}),
     })),
     paraCuando,
     urgente,
     paraQue,
-    proveedorSugerido: proveedor,
+    // Spec 056, RF-79: en una de obra el proveedor va por renglón.
+    proveedorSugerido: deObra ? '' : proveedor,
     valorEstimado: !conValores ? null : deObra ? null : aPesos(valor),
   };
   if (deObra && conValores) datos.valorEstimado = valorEstimadoDeLosRenglones(datos.renglones);
-  const faltas = faltasPorCampo(datos, undefined, { requisicion, deObra, delAlmacenista });
+  const faltas = faltasPorCampo(datos, undefined, { requisicion, deObra, delAlmacenista, proveedorPorRenglon: deObra });
   // RF-2, RF-4: con planificación, cada renglón va a algo, y «Fuera de lo planeado» explica por qué.
   const faltaDeImputacion = (r: RenglonEscrito): string | null => {
     if (!deObra || !imputables?.hayPlanificacion) return null;
@@ -198,7 +220,7 @@ export function FormularioDeSolicitud({
     faltas.renglones !== null ||
     faltas.paraCuando !== null ||
     faltas.valorEstimado !== null ||
-    faltas.porRenglon.some((r) => r.descripcion || r.cantidad || r.unidad || r.necesitaEl || r.paraQue || r.valorEstimado) ||
+    faltas.porRenglon.some((r) => r.descripcion || r.cantidad || r.unidad || r.necesitaEl || r.paraQue || r.valorEstimado || r.proveedor) ||
     renglones.some((r) => faltaDeImputacion(r) !== null) ||
     (deObra && imputables === null) ||
     adjuntos.some((a) => !a.clase);
@@ -256,7 +278,7 @@ export function FormularioDeSolicitud({
           tipo: 'compra',
           urgente,
           nota: paraQue,
-          proveedorSugerido: proveedor,
+          proveedorSugerido: datos.proveedorSugerido,
           valorEstimado: datos.valorEstimado,
           renglones: renglones.map((r) => ({
             descripcion: r.descripcion,
@@ -266,6 +288,7 @@ export function FormularioDeSolicitud({
             necesitaEl: r.necesitaEl,
             paraQue: r.paraQue,
             ...(deObra ? { valorEstimado: conValores ? aPesos(r.valorEstimado) : null, imputacion: imputacionAPedir(r.imputacion) } : {}),
+            ...(deObra ? { proveedor: r.porCotizar ? '' : r.proveedor, porCotizar: r.porCotizar, nota: r.nota } : {}),
           })),
         });
       } else {
@@ -389,6 +412,26 @@ export function FormularioDeSolicitud({
               </Formulario>
             ) : null}
             {deObra ? (
+              // Spec 056, RF-42, RF-78: el proveedor del renglón, o «Por cotizar» si todavía no se sabe.
+              <Formulario desnudo>
+                <Campo
+                  etiqueta="Proveedor"
+                  obligatorio={!r.porCotizar}
+                  valor={r.porCotizar ? '' : r.proveedor}
+                  onChange={(v) => cambiarRenglon(i, { proveedor: v, porCotizar: false })}
+                  error={ver(f?.proveedor ? 'Diga el proveedor o marque «Por cotizar».' : null)}
+                  ayuda={r.porCotizar ? 'Se cotiza al registrar la compra.' : undefined}
+                  ancho={ANCHOS_DE_CAMPO.medio}
+                />
+                <View style={estilos.casilla}>
+                  <Casilla etiqueta="Por cotizar" marcada={r.porCotizar} onChange={(porCotizar) => cambiarRenglon(i, { porCotizar })} />
+                </View>
+                {r.conNota ? (
+                  <Campo etiqueta="Nota del renglón" valor={r.nota} onChange={(v) => cambiarRenglon(i, { nota: v })} ancho={ANCHOS_DE_CAMPO.medio} />
+                ) : null}
+              </Formulario>
+            ) : null}
+            {deObra ? (
               <View style={estilos.imputacion}>
                 <CampoDeImputacion
                   opciones={imputables}
@@ -433,7 +476,7 @@ export function FormularioDeSolicitud({
         ayuda={requisicion ? 'Opcional: lo que valga para toda la requisición.' : 'Por ejemplo: fundir la placa del segundo piso.'}
       />
       <View style={estilos.fila}>
-        <Campo etiqueta="Proveedor sugerido" valor={proveedor} onChange={setProveedor} ayuda="Opcional." ancho={280} />
+        {deObra ? null : <Campo etiqueta="Proveedor sugerido" valor={proveedor} onChange={setProveedor} ayuda="Opcional." ancho={280} />}
         {deObra && conValores ? (
           // RF-18: en una de obra, el valor es la suma de los renglones.
           <Text style={estilos.apoyo}>{`Valor estimado: ${datos.valorEstimado ? enPesos(datos.valorEstimado) : '—'} (la suma de los renglones)`}</Text>

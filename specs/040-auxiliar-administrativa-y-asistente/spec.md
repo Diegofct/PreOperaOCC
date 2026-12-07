@@ -30,7 +30,7 @@ Elemental es la parte administrativa del grupo: recibe las solicitudes de compra
 - RF-2: EL SISTEMA conserva a las personas que ya tienen ese acceso con el nombre nuevo, sin pedirles nada y sin cambiar su contraseña ni su sesión.
 - RF-3: EL SISTEMA deja entrar a la Auxiliar Administrativa solo a Elemental, como hoy.
 - RF-4: EL SISTEMA deja a la Auxiliar Administrativa aprobar (de cualquier valor, D2), rechazar y devolver las solicitudes de compra que llegan de OCC, Geolab y las obras, con las mismas reglas y motivos que la gerencia (036).
-- RF-5: EL SISTEMA deja a la Auxiliar Administrativa registrar compras, marcar lo recibido donde hoy lo hace Compras y anular una compra con su motivo.
+- RF-5: EL SISTEMA deja a la Auxiliar Administrativa registrar compras, marcar lo recibido donde hoy lo hace Compras y anular una compra con su motivo. *Cambiado por la 058 (2026-12-07): la Auxiliar vuelve a registrar compras, en Tesorería; no las anula.*
 - RF-6: EL SISTEMA deja a la Auxiliar Administrativa aprobar (de cualquier valor, D2), rechazar y devolver las solicitudes de pago, registrar los pagos y anular un pago con su motivo, con las mismas reglas que la gerencia (037).
 - RF-7: EL SISTEMA deja a la Auxiliar Administrativa registrar, consultar y anular los cortes financieros de Elemental y consultar los de las otras empresas y obras sin registrarlos ni anularlos (D3).
 - RF-8: EL SISTEMA deja a la Auxiliar Administrativa registrar, consultar y anular en Recursos Humanos, Documentos y Licitaciones de Elemental, como hoy en Recursos Humanos.

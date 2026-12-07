@@ -8,9 +8,19 @@
  * Los valores (estimado y de cada compra) solo existen si el servidor los mandó (RF-31). Los
  * adjuntos son la carpeta de Documentos de la solicitud, con las clases de precio fuera
  * para quien no ve los valores.
+ *
+ * Spec 056: en una requisición de obra con proveedor por renglón, la columna del proveedor dice el de
+ * cada renglón o «Por cotizar», y la cabecera ya no tiene proveedor sugerido. Lo que se ve lo deduce
+ * el servidor de la compra vigente, así que anular una compra devuelve el «Por cotizar» sin escribir
+ * nada. Las de antes de la 056 se ven igual que siempre.
+ *
+ * Una RQ importada dice de qué planilla salió, con un enlace que la abre por `/api/panel/media/[id]`,
+ * la misma puerta con sesión y alcance de los demás archivos (RF-41, RF-77). Al Almacenista el
+ * servidor no le manda el `mediaId` —la planilla trae valores—, así que ve el nombre sin enlace
+ * (RF-83): no hay nada que esconder aquí, porque no hay con qué armar el enlace.
  */
 import { useCallback, useState, type ReactNode } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 
 import { FuentePanel, Panel, Spacing, TextoPanel } from '@/constants/theme';
 import { useAvisos } from '@/features/panel/avisos';
@@ -36,8 +46,8 @@ import { MarcoPantalla, useListado } from '@/features/panel/marco';
 import { usePersona } from '@/features/panel/sesion';
 import { BotonesDeDecision, CadenaDeLaRequisicionVista } from '@/features/requisiciones/cadena-y-decision';
 import { TablaDePlanificacion } from '@/features/requisiciones/tabla-de-planificacion';
-import { veLosValores } from '@/shared/rules/compras';
-import { NOMBRE_DEL_PAGO_DE_LA_COMPRA, pagoDeLaCompra } from '@/shared/rules/pagos';
+import { NO_SE_CANCELA_CON_COMPRAS, porQueNoPuedeDar, veLosValores } from '@/shared/rules/compras';
+import { NOMBRE_DEL_PAGO_DE_LA_COMPRA, nombreDeMedio, pagoDeLaCompra } from '@/shared/rules/pagos';
 import { textosDeLaPlanificacion } from '@/shared/rules/requisicion-planificacion';
 import { separarElPaso, textoDelEventoDeLaCadena } from '@/shared/rules/requisiciones';
 import { fechaDelCorte } from '@/shared/rules/cortes';
@@ -253,6 +263,11 @@ function VentanaDeRecibir({
   );
 }
 
+/** Spec 056, RF-41: la planilla importada se abre en otra pestaña; un Excel el navegador lo descarga. */
+function abrirPlanilla(mediaId: string | null | undefined) {
+  if (mediaId && Platform.OS === 'web') window.open(`/api/panel/media/${mediaId}`, '_blank', 'noopener');
+}
+
 function Dato({ titulo, children }: { titulo: string; children: ReactNode }) {
   return (
     <View style={estilos.dato}>
@@ -267,12 +282,21 @@ export function VistaDeLaSolicitud({
   alVolver,
   volverA = 'las solicitudes',
   accionesExtra,
+  accionesDeLaCompra,
+  enTesoreria = false,
 }: {
   id: string;
   alVolver: () => void;
   volverA?: string;
   /** Los pasos de la gerencia, que pone Compras de Elemental (T17). */
   accionesExtra?: (s: SolicitudDetallada, listo: (mensaje: string) => void) => ReactNode;
+  /**
+   * Spec 058 (RF-28, RF-28a): lo que se hace sobre cada compra, en su fila; Tesorería pone ahí
+   * «Registrar pago». Llega desde fuera para que este módulo no dependa de Tesorería.
+   */
+  accionesDeLaCompra?: (c: Compra, s: SolicitudDetallada, listo: (mensaje: string) => void) => ReactNode;
+  /** Spec 058 (RF-32): abierta desde Tesorería, donde no se marca lo recibido. */
+  enTesoreria?: boolean;
 }) {
   const persona = usePersona();
   const cargada = useListado<SolicitudDetallada>(
@@ -320,6 +344,26 @@ export function VistaDeLaSolicitud({
         { clave: 'paraQue', titulo: 'Para qué', ancho: 180, pintar: (r) => <Celda>{r.paraQue ?? '—'}</Celda> },
       ]
     : [];
+  // Spec 056, RF-38, RF-74, RF-75, RF-80: con proveedor por renglón, la columna dice el de cada uno
+  // —el de su compra, si ya la tiene— o «Por cotizar», y si ya comprado lo estuvo. Las de antes se ven
+  // como siempre: «Comprado a» y el proveedor sugerido en la cabecera.
+  const proveedorPorRenglon = s.renglones.some((r) => r.conProveedorPropio);
+  const columnaDelProveedor: Columna<Renglon> = proveedorPorRenglon
+    ? {
+        clave: 'compra',
+        titulo: 'Proveedor',
+        ancho: 180,
+        pintar: (r) =>
+          r.porCotizar ? (
+            <Etiqueta tono="atencion">Por cotizar</Etiqueta>
+          ) : (
+            <View style={estilos.celdaDoble}>
+              <Text style={estilos.texto}>{r.proveedor || '—'}</Text>
+              {r.estuvoPorCotizar ? <Text style={estilos.apoyo}>Estuvo por cotizar</Text> : null}
+            </View>
+          ),
+      }
+    : { clave: 'compra', titulo: 'Comprado a', ancho: 180, pintar: (r) => <Celda>{compraDe(r.id)?.proveedor ?? '—'}</Celda> };
   const columnasRenglones: Columna<Renglon>[] = [
     { clave: 'orden', titulo: '#', ancho: 40, pintar: (r) => <Celda>{String(r.orden)}</Celda> },
     { clave: 'que', principal: true, titulo: 'Qué se pide', ancho: s.requisicion ? 230 : 260, pintar: (r) => <Celda>{r.descripcion}</Celda> },
@@ -350,7 +394,7 @@ export function VistaDeLaSolicitud({
         </View>
       ),
     },
-    { clave: 'compra', titulo: 'Comprado a', ancho: 180, pintar: (r) => <Celda>{compraDe(r.id)?.proveedor ?? '—'}</Celda> },
+    columnaDelProveedor,
     ...deRequisicion,
   ];
 
@@ -358,7 +402,7 @@ export function VistaDeLaSolicitud({
     {
       clave: 'proveedor',
       titulo: 'Proveedor',
-      ancho: 200,
+      ancho: 180,
       pintar: (c) => (
         <View style={estilos.celdaDoble}>
           <Text style={[estilos.texto, c.anulada && estilos.anulado]}>{c.proveedor}</Text>
@@ -374,7 +418,7 @@ export function VistaDeLaSolicitud({
         ]
       : []),
     { clave: 'fecha', titulo: 'Fecha', ancho: 110, pintar: (c) => <Celda>{fechaDelCorte(c.fecha)}</Celda> },
-    { clave: 'factura', titulo: 'Factura o remisión', ancho: 140, pintar: (c) => <Celda>{c.factura || '—'}</Celda> },
+    { clave: 'factura', titulo: 'Factura o remisión', ancho: 120, pintar: (c) => <Celda>{c.factura || '—'}</Celda> },
     {
       clave: 'renglones',
       titulo: 'Renglones',
@@ -391,6 +435,61 @@ export function VistaDeLaSolicitud({
         <View style={estilos.celdaDoble}>
           <Text style={estilos.texto}>{c.registradaPor}</Text>
           <Text style={estilos.apoyo}>{cuando(c.registradaEn)}</Text>
+        </View>
+      ),
+    },
+    // Spec 058 (RF-28): con la columna de acciones, 180 + 130 + 160 + 110 + 120 + 110 + 220 + 150 = 1 180,
+    // más 7 separaciones (112) y 32: 1 324. No cabe en 1 280 y pasa a tarjetas, con el botón al pie (050).
+    ...(accionesDeLaCompra
+      ? [{ clave: 'acciones', acciones: true, titulo: '', ancho: 150, anchoMinimo: 150, pintar: (c: Compra) => <>{accionesDeLaCompra(c, s, listo)}</> }]
+      : []),
+  ];
+
+  // Spec 058 (RF-18a): cada pago con su compra, fecha, valor, medio y comprobante.
+  type PagoDeLaSolicitud = NonNullable<SolicitudDetallada['pagos']>[number];
+  const columnasPagos: Columna<PagoDeLaSolicitud>[] = [
+    { clave: 'fecha', titulo: 'Pagado el', ancho: 110, pintar: (p) => <Celda>{fechaDelCorte(p.fecha)}</Celda> },
+    {
+      clave: 'compra',
+      principal: true,
+      titulo: 'Compra',
+      ancho: 200,
+      pintar: (p) => {
+        const c = s.compras.find((x) => x.id === p.compraId);
+        return (
+          <View style={estilos.celdaDoble}>
+            <Text style={[estilos.texto, p.anulado && estilos.anulado]}>{c?.proveedor ?? '—'}</Text>
+            {p.anulado ? <Text style={estilos.apoyo}>{`Anulado por ${p.anulado.por}: ${p.anulado.motivo}`}</Text> : null}
+          </View>
+        );
+      },
+    },
+    { clave: 'valor', titulo: 'Valor', ancho: 130, pintar: (p) => <Celda>{enPesos(p.valor)}</Celda> },
+    {
+      clave: 'medio',
+      titulo: 'Medio',
+      ancho: 180,
+      pintar: (p) => (
+        <View style={estilos.celdaDoble}>
+          <Text style={estilos.texto}>{nombreDeMedio(p.medio)}</Text>
+          {p.referencia ? <Text style={estilos.apoyo}>{p.referencia}</Text> : null}
+        </View>
+      ),
+    },
+    {
+      clave: 'comprobante',
+      titulo: 'Comprobante',
+      ancho: 200,
+      pintar: (p) => <Celda>{p.documentoId ? (nombreDelAdjunto.get(p.documentoId) ?? 'En los adjuntos') : '—'}</Celda>,
+    },
+    {
+      clave: 'por',
+      titulo: 'Registrado por',
+      ancho: 220,
+      pintar: (p) => (
+        <View style={estilos.celdaDoble}>
+          <Text style={estilos.texto}>{p.registradoPor}</Text>
+          <Text style={estilos.apoyo}>{cuando(p.registradoEn)}</Text>
         </View>
       ),
     },
@@ -457,7 +556,8 @@ export function VistaDeLaSolicitud({
       acciones={
         <>
           {s.pasos.includes('corregir') ? <Boton titulo="Corregir" onPress={() => setVentana('corregir')} /> : null}
-          {s.pasos.includes('recibir') ? <Boton titulo="Recibir lo que llegó" onPress={() => setVentana('recibir')} /> : null}
+          {/* Spec 058 (RF-31, RF-32): lo recibido se marca en Requisiciones, no en Tesorería. */}
+          {s.pasos.includes('recibir') && !enTesoreria ? <Boton titulo="Recibir lo que llegó" onPress={() => setVentana('recibir')} /> : null}
           {/* Spec 046 (RF-25 a RF-34): decidir en su paso, solo a quien le toca. */}
           {s.requisicion ? (
             <BotonesDeDecision
@@ -480,6 +580,16 @@ export function VistaDeLaSolicitud({
       <Acciones>{volver}</Acciones>
       {devolucion ? <Aviso tono="error">{`Devuelta para corregir: ${devolucion.motivo ?? ''}`}</Aviso> : null}
 
+      {/* Spec 058 (RF-35b): a quien podría cancelarla, por qué no puede, con la misma regla del servidor. */}
+      {porQueNoPuedeDar('cancelar', persona, {
+        estado: s.estado,
+        pedidaPor: s.pedidaPor.id,
+        tieneCompraVigente: s.compras.some((c) => !c.anulada),
+        requisicion: Boolean(s.requisicion),
+      })?.mensaje === NO_SE_CANCELA_CON_COMPRAS ? (
+        <Aviso tono="info">{`${NO_SE_CANCELA_CON_COMPRAS} Las compras se anulan desde Tesorería.`}</Aviso>
+      ) : null}
+
       <Seccion titulo={s.requisicion ? 'La requisición' : 'La solicitud'}>
         <View style={estilos.datos}>
           <Dato titulo="Estado">
@@ -500,8 +610,23 @@ export function VistaDeLaSolicitud({
           </Dato>
           <Dato titulo="Para cuándo">{fechaDelCorte(s.paraCuando)}</Dato>
           <Dato titulo={s.requisicion ? 'Nota' : 'Para qué'}>{s.paraQue || '—'}</Dato>
-          <Dato titulo="Proveedor sugerido">{s.proveedorSugerido || '—'}</Dato>
+          {proveedorPorRenglon ? null : <Dato titulo="Proveedor sugerido">{s.proveedorSugerido || '—'}</Dato>}
           {conValores ? <Dato titulo="Valor estimado">{s.valorEstimado ? enPesos(s.valorEstimado) : '—'}</Dato> : null}
+          {s.importada ? (
+            <Dato titulo="Importada de">
+              {s.importada.mediaId ? (
+                <Text
+                  style={[estilos.texto, estilos.enlace]}
+                  accessibilityRole="link"
+                  onPress={() => abrirPlanilla(s.importada?.mediaId)}
+                >
+                  {s.importada.nombreArchivo}
+                </Text>
+              ) : (
+                s.importada.nombreArchivo
+              )}
+            </Dato>
+          ) : null}
         </View>
         <Tabla columnas={columnasRenglones} filas={s.renglones} vacio="Sin renglones." />
         {s.renglones.some((r) => r.planificacion) ? (
@@ -522,6 +647,12 @@ export function VistaDeLaSolicitud({
       {s.compras.length ? (
         <Seccion titulo="Compras">
           <Tabla columnas={columnasCompras} filas={s.compras} vacio="" />
+        </Seccion>
+      ) : null}
+
+      {s.pagos?.length ? (
+        <Seccion titulo="Pagos">
+          <Tabla columnas={columnasPagos} filas={s.pagos} vacio="" />
         </Seccion>
       ) : null}
 
@@ -563,6 +694,10 @@ export function VistaDeLaSolicitud({
                 necesitaEl: r.necesitaEl,
                 paraQue: r.paraQue,
                 valorEstimado: r.valorEstimado ?? null,
+                // Spec 056, RF-81: el proveedor o «por cotizar» y la nota que tenía el renglón.
+                proveedor: r.proveedor,
+                porCotizar: r.porCotizar,
+                nota: r.nota ?? '',
               })),
               paraCuando: s.paraCuando,
               urgente: s.urgente,
@@ -606,6 +741,7 @@ const estilos = StyleSheet.create({
   texto: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.cuerpo, color: Panel.texto },
   apoyo: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.apoyo, color: Panel.textoApoyo },
   anulado: { textDecorationLine: 'line-through', color: Panel.textoApoyo },
+  enlace: { textDecorationLine: 'underline' },
 });
 
 /** Pagada, en parte o sin pagar, con lo pagado; nada si la compra se anuló o no trae lo pagado. */
@@ -616,6 +752,8 @@ function PagoDeLaCompraEnCelda({ compra: c }: { compra: Compra }) {
     <View style={estilos.celdaDoble}>
       <Etiqueta tono={pago === 'pagada' ? 'bueno' : pago === 'en_parte' ? 'atencion' : 'neutro'}>{NOMBRE_DEL_PAGO_DE_LA_COMPRA[pago]}</Etiqueta>
       {pago === 'en_parte' ? <Text style={estilos.apoyo}>{`Pagado ${enPesos(c.pagado)}`}</Text> : null}
+      {/* Spec 058 (RF-18): lo que le falta por pagar. */}
+      {pago !== 'pagada' ? <Text style={estilos.apoyo}>{`Faltan ${enPesos(c.valor - c.pagado)}`}</Text> : null}
     </View>
   );
 }

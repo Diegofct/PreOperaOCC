@@ -194,6 +194,8 @@ export const duenoMedia = pgEnum('dueno_media', [
   'drive',
   // Spec 053: la copia de un adjunto de un correo de la obra, con `dueno_id` = el adjunto.
   'correo',
+  // Spec 056: la planilla importada a una requisición de obra, con `dueno_id` = la importación.
+  'requisicion_obra',
 ]);
 export const propositoMedia = pgEnum('proposito_media', [
   'hallazgo',
@@ -2854,9 +2856,16 @@ export const solicitudesCompra = pgTable(
     numeroRequisicion: integer('numero_requisicion'),
     /** Spec 046: el paso en que espera; nulo fuera de la cadena (RF-18). */
     paso: pasoRequisicion('paso'),
+    /**
+     * Spec 056: la importación de planilla de la que salió esta requisición; nula si se tecleó (RF-41).
+     * Su índice único es lo que impide que una misma lectura cree dos requisiciones (RF-67): una
+     * segunda confirmación choca aquí y su `batch` entero se revierte.
+     */
+    importacionId: text('importacion_id').references((): AnyPgColumn => requisicionObraImportaciones.id),
   },
   (t) => [
     uniqueIndex('ux_solicitud_compra_numero').on(t.numero),
+    uniqueIndex('ux_solicitud_compra_importacion').on(t.importacionId).where(sql`${t.importacionId} is not null`),
     uniqueIndex('ux_solicitud_compra_requisicion').on(t.numeroRequisicion).where(sql`${t.numeroRequisicion} is not null`),
     // Un paso solo tiene sentido en una requisición que espera en la cadena.
     check('ck_solicitud_compra_paso', sql`${t.paso} is null or (${t.numeroRequisicion} is not null and ${t.estado} = 'enviada')`),
@@ -2917,8 +2926,27 @@ export const solicitudCompraRenglones = pgTable(
      * contrato y la regla; aquí solo se exige que traiga su tipo.
      */
     imputacion: jsonb('imputacion').$type<ImputacionDelRenglon>(),
+    /**
+     * Spec 056, RF-42: en una requisición de compra de obra, el proveedor del renglón o la marca
+     * «por cotizar», uno y solo uno. Nulos los dos en los renglones de antes de la 056, en los de
+     * GeoLab y en las SC: así sabe la pantalla que el proveedor es el sugerido de la cabecera (RF-80).
+     *
+     * No se reescriben al comprar: el proveedor que se ve y si sigue por cotizar se deducen de la
+     * compra vigente que cubre el renglón (RF-74 a RF-76). Anular la compra lo devuelve todo sin
+     * escribir nada, y lo que el renglón decía queda en la historia (constitución, principio 4).
+     */
+    proveedor: text('proveedor'),
+    porCotizar: boolean('por_cotizar'),
+    /** Spec 056, RF-16: la nota del renglón; la importación pone aquí el beneficiario si es otro. */
+    nota: text('nota'),
   },
   (t) => [
+    check(
+      'ck_solicitud_compra_renglon_proveedor',
+      sql`(${t.porCotizar} is null and ${t.proveedor} is null)
+       or (${t.porCotizar} = true and ${t.proveedor} is null)
+       or (${t.porCotizar} = false and length(trim(${t.proveedor})) > 0)`,
+    ),
     check('ck_solicitud_compra_renglon_valor_estimado', sql`${t.valorEstimado} is null or ${t.valorEstimado} > 0`),
     check('ck_solicitud_compra_renglon_imputacion', sql`${t.imputacion} is null or ${t.imputacion} ? 'tipo'`),
     // Parcial: los reemplazados conservan su número de orden sin chocar con los vigentes.
@@ -3318,6 +3346,59 @@ export const requisicionOccImportaciones = pgTable(
     index('ix_requisicion_occ_importacion_requisicion').on(t.requisicionId),
     check('ck_requisicion_occ_importacion_confirmada', sql`(${t.estado} = 'confirmada') = (${t.confirmadaEn} is not null)`),
     check('ck_requisicion_occ_importacion_descartada', sql`(${t.estado} = 'descartada') = (${t.descartadaEn} is not null)`),
+  ],
+);
+
+/**
+ * Spec 056: la planilla de requisición que se importa en una obra, de la subida a la confirmación.
+ * Misma forma y mismo enum de estados que la de OCC (047), pero aparte: aquella apunta a
+ * `requisiciones_occ` y su propuesta es otra (plan, «Decisiones técnicas»).
+ *
+ * `solicitud_id` es nula hasta confirmar; entonces apunta a la requisición de compra creada, que a su
+ * vez guarda `importacion_id` con índice único (RF-67). El archivo (`media_id`, dueño
+ * `requisicion_obra`) se conserva siempre: al confirmar, al descartar y al vencer (RF-7, RF-36,
+ * RF-70). Que sea el mismo archivo se sabe por el `sha256` de `media` (RF-46).
+ */
+export const requisicionObraImportaciones = pgTable(
+  'requisicion_obra_importaciones',
+  {
+    id: text('id').primaryKey(),
+    obraId: text('obra_id')
+      .notNull()
+      .references(() => obras.id),
+    solicitudId: text('solicitud_id').references((): AnyPgColumn => solicitudesCompra.id),
+    mediaId: text('media_id')
+      .notNull()
+      .references(() => media.id),
+    nombreArchivo: text('nombre_archivo').notNull(),
+    estado: estadoImportacionAlmacen('estado').notNull().default('en_curso'),
+    error: text('error'),
+    /**
+     * La propuesta que arma la regla (`rules/requisicion-obra-ia.ts`). Su contrato lo da esa regla al
+     * escribirla y al leerla; aquí no se tipa para no amarrar la base a un archivo que aún crece.
+     */
+    propuesta: jsonb('propuesta').$type<unknown>(),
+    version: integer('version').notNull().default(1),
+    venceLecturaEn: timestamp('vence_lectura_en', { withTimezone: true, mode: 'date' }).notNull(),
+    vencePropuestaEn: timestamp('vence_propuesta_en', { withTimezone: true, mode: 'date' }),
+    creadoPor: text('creado_por')
+      .notNull()
+      .references(() => usuarios.id),
+    creadoEn: creadoEn(),
+    actualizadoEn: actualizadoEn(),
+    confirmadaEn: timestamp('confirmada_en', { withTimezone: true, mode: 'date' }),
+    confirmadaPor: text('confirmada_por').references(() => usuarios.id),
+    descartadaEn: timestamp('descartada_en', { withTimezone: true, mode: 'date' }),
+  },
+  (t) => [
+    index('ix_requisicion_obra_importacion_pendientes').on(t.creadoPor, t.estado),
+    index('ix_requisicion_obra_importacion_obra').on(t.obraId, t.estado),
+    check(
+      'ck_requisicion_obra_importacion_confirmada',
+      sql`(${t.estado} = 'confirmada') = (${t.confirmadaEn} is not null)
+       and (${t.estado} = 'confirmada') = (${t.solicitudId} is not null)`,
+    ),
+    check('ck_requisicion_obra_importacion_descartada', sql`(${t.estado} = 'descartada') = (${t.descartadaEn} is not null)`),
   ],
 );
 
