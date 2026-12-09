@@ -389,7 +389,8 @@ export function paginasDelTexto(texto: string): PaginaLeida[] {
  * - **La IA numera las páginas de su pieza desde 1**, que es lo que ve; aquí se devuelven al
  *   número del documento, para que la cita diga la página que tiene el PDF. Lo que la IA diga
  *   fuera de la pieza se descarta: no puede inventar páginas.
- * - **El freno**: sin `DRIVE_LECTURA_ACTIVA=1` el pulso no llama a la IA (riesgo 2 del plan).
+ * - **El freno**: sin el interruptor de su origen en 1 el pulso no llama a la IA (riesgo 2 del plan;
+ *   ver `frenoDelOrigen`, y `drive/servidor/leer.ts` para las variables del servidor).
  *   Es la forma de cortar el gasto sin desplegar, y la de no gastar hasta que Diego vea el
  *   estimado de la primera carpeta.
  */
@@ -425,7 +426,7 @@ export function paginasDeLaPieza(pieza: PiezaDelPdf, leidas: readonly PaginaLeid
     .map(([pagina, textos]) => ({ pagina: pieza.desde + pagina - 1, texto: textos.join('\n') }));
 }
 
-/** El freno del gasto de IA: solo con `DRIVE_LECTURA_ACTIVA=1`. */
+/** El freno del gasto de IA: solo con el valor 1 se lee con IA. */
 export function lecturaConIaActiva(valor: string | undefined): boolean {
   return valor?.trim() === '1';
 }
@@ -625,7 +626,7 @@ export function documentosParaLaLista<V extends VersionParaLaLista>(
 export function motivoParaNoReleer(version: { estado: EstadoDeLecturaDelDrive; mediaId: string | null }): string | null {
   if (version.estado === 'leido') return 'Ese documento ya se leyó.';
   if (version.estado !== 'no_se_pudo') return 'Ese documento se está leyendo.';
-  if (!version.mediaId) return 'Ese documento no tiene copia porque pasa de 50 MB: se abre en el Drive.';
+  if (!version.mediaId) return 'Ese documento no tiene copia porque pasa de 50 MB: se abre en SharePoint.';
   return null;
 }
 
@@ -656,15 +657,24 @@ export function entregaAtrasada(ultimaEntregaEn: string | null, ahora: number): 
 }
 
 /**
- * RF-8 a RF-10: lo que se ofrece al conectar una carpeta a una obra: solo las que todavía no
- * tienen obra (cambiar la de otra obra no se hace desde aquí), en el orden en que llegan, con
+ * RF-8 a RF-10: lo que se ofrece al conectar una carpeta a una obra: solo las de SharePoint
+ * (spec 059, RF-27) que todavía no tienen obra (cambiar la de otra obra no se hace desde aquí), en el orden en que llegan, con
  * cuántos archivos trajo su última entrega para reconocerla.
  */
 export function opcionesDeCarpetasSinObra(
-  carpetas: readonly { id: string; nombre: string; obraId: string | null; archivosEnLaUltimaEntrega: number | null; ultimaEntregaEn: string | null }[],
+  carpetas: readonly {
+    id: string;
+    nombre: string;
+    /** Sin origen es una de antes de la 059, que es del Drive (el valor por defecto de la base). */
+    origen?: OrigenDeCarpeta;
+    obraId: string | null;
+    archivosEnLaUltimaEntrega: number | null;
+    ultimaEntregaEn: string | null;
+  }[],
 ): { valor: string; etiqueta: string; detalle: string }[] {
   return carpetas
-    .filter((c) => c.obraId === null)
+    // Spec 059 (RF-27): las carpetas del Drive ya no se asocian a ninguna obra.
+    .filter((c) => c.obraId === null && c.origen === 'sharepoint')
     .map((c) => ({
       valor: c.id,
       etiqueta: c.nombre,
@@ -695,7 +705,7 @@ export interface EstadoDelDocumento {
 
 /** Lo que dice la lista de cada documento (RF-30). */
 export function estadoDelDocumento(documento: DocumentoParaEstado): EstadoDelDocumento {
-  if (documento.retirado) return { clave: 'retirado', texto: 'Retirado del Drive' };
+  if (documento.retirado) return { clave: 'retirado', texto: 'Retirado de SharePoint' };
   switch (documento.estado) {
     case 'leido':
       return { clave: 'leido', texto: 'Leído' };
@@ -707,4 +717,176 @@ export function estadoDelDocumento(documento: DocumentoParaEstado): EstadoDelDoc
       return { clave: 'no_se_pudo', texto: motivo ? `No se pudo leer: ${motivo}` : 'No se pudo leer' };
     }
   }
+}
+
+/* ── SharePoint en lugar del Drive (spec 059) ────────────────────────────── */
+
+/**
+ * De dónde viene una carpeta (spec 059). La 059 no abrió un módulo aparte: las carpetas, los
+ * archivos y las versiones de SharePoint son las del Drive, con su origen. Lo que se leyó del Drive
+ * se conserva sin actualizarse (RF-28) hasta que el mismo documento llega de SharePoint.
+ */
+export const ORIGENES_DE_CARPETA = ['drive', 'sharepoint'] as const;
+export type OrigenDeCarpeta = (typeof ORIGENES_DE_CARPETA)[number];
+
+/**
+ * El valor del interruptor de cada origen, **ya leído** del servidor. La regla recibe los valores y
+ * no los nombres de las variables (spec 059, T11): este módulo llega al navegador con la pantalla, y
+ * así el nombre de la variable de SharePoint solo vive en `drive/servidor/leer.ts`.
+ */
+export interface FrenosDeLectura {
+  drive?: string;
+  sharepoint?: string;
+}
+
+/**
+ * Por qué no se usa la IA para leer una versión de ese origen, o `null` si se puede (RF-23 a
+ * RF-25a, D10). Cada origen tiene su interruptor, y se cambia en el servidor, no en el panel.
+ * El de SharePoint arranca puesto: sin la variable, vacía o con otra cosa que `1`. Lo que se lee
+ * sin IA (Word, Excel, texto) se lee igual: el freno solo detiene a los PDF, las imágenes y el
+ * resumen. La llave de la IA la mira quien llama.
+ */
+export function frenoDelOrigen(origen: OrigenDeCarpeta, entorno: FrenosDeLectura): string | null {
+  if (origen === 'sharepoint') {
+    return lecturaConIaActiva(entorno.sharepoint)
+      ? null
+      : 'La lectura con IA de SharePoint está apagada en el servidor: los PDF y las imágenes esperan en «Leyendo», y no se resume.';
+  }
+  return lecturaConIaActiva(entorno.drive)
+    ? null
+    : 'La lectura con IA del Drive está apagada en el servidor: los PDF y las imágenes esperan en «pendiente», y no se resume.';
+}
+
+/**
+ * Qué se muestra (spec 059, RF-38, RF-47, D12): solo lo de SharePoint. Es la única regla que deciden
+ * la lista de la obra, la búsqueda, el asistente y los adjuntos del correo, para que ninguna consulta
+ * arme su propia condición y alguna se olvide. Lo del Drive no se muestra nunca: ni lo que se borra,
+ * ni lo poco que se queda porque se adjuntó a un correo (RF-48).
+ */
+export function seMuestraElOrigen(origen: OrigenDeCarpeta): boolean {
+  return origen === 'sharepoint';
+}
+
+/** Lo que oye el flujo viejo del Drive si sigue encendido en n8n (RF-26). */
+export const YA_NO_SE_RECIBE_EL_DRIVE = 'El Drive ya no se recibe: la obra se lee desde SharePoint (spec 059).';
+
+/**
+ * Si se recibe una entrega (RF-1, RF-26, D4): solo la que dice venir de SharePoint, y nunca para
+ * una carpeta que ya está registrada como del Drive. El flujo viejo no manda origen, y por eso no
+ * entra. Devuelve el porqué del rechazo, o `null` si se recibe. El servidor responde 410: un
+ * rechazo en silencio dejaría el flujo viejo en verde en n8n, y no se notaría que sigue corriendo.
+ */
+export function porQueNoSeRecibe(origen: string | undefined, origenRegistrado: OrigenDeCarpeta | null): string | null {
+  if (origen !== 'sharepoint' || origenRegistrado === 'drive') return YA_NO_SE_RECIBE_EL_DRIVE;
+  return null;
+}
+
+/** RF-27: lo que se responde al intentar asociar una carpeta del Drive a una obra. */
+export const CARPETA_DEL_DRIVE_NO_SE_ASOCIA = 'Las carpetas del Drive ya no se asocian a ninguna obra: la obra se lee desde SharePoint.';
+
+/**
+ * Spec 059, RF-48b: lo que se lee en una cita cuya copia del Drive ya se borró. Una
+ * conversación del asistente o un borrador de correo de antes de D12 pudo citar un documento
+ * del Drive; borrado, la cita sigue en lo guardado, pero sin enlace y diciendo por qué.
+ */
+export const CITA_DEL_DRIVE_BORRADA = 'Documento del Drive, ya borrado';
+
+/** El id de la copia que abre una ruta `/api/panel/media/<id>`, o `null` si la ruta no es de una copia. */
+export function mediaDeLaRuta(ruta: string | null): string | null {
+  if (!ruta) return null;
+  return /^\/api\/panel\/media\/([^/?#]+)/.exec(ruta)?.[1] ?? null;
+}
+
+/**
+ * Las fuentes como se muestran (RF-48b): a la que cita una copia del Drive que ya no existe se le
+ * quita la ruta —y el `mediaId`, si lo tiene— y se le agrega «Documento del Drive, ya borrado».
+ * `copiaDelDrive` dice qué copia cita cada fuente, o `null` si no es del Drive; `existentes`, las
+ * copias que siguen en el almacén. Se calcula al mostrar y **no** reescribe lo guardado: devuelve
+ * objetos nuevos. Una cita de SharePoint tiene su copia viva y sale igual.
+ */
+export function fuentesAlMostrar<F extends { etiqueta: string; ruta: string | null; mediaId?: string | null }>(
+  fuentes: readonly F[],
+  copiaDelDrive: (fuente: F) => string | null,
+  existentes: ReadonlySet<string>,
+): F[] {
+  return fuentes.map((f) => {
+    const copia = copiaDelDrive(f);
+    if (copia === null || existentes.has(copia)) return f;
+    return {
+      ...f,
+      etiqueta: `${f.etiqueta} · ${CITA_DEL_DRIVE_BORRADA}`,
+      ruta: null,
+      ...('mediaId' in f ? { mediaId: null } : {}),
+    };
+  });
+}
+
+/** Lo que hay copiado de las carpetas, tal como lo lee el script de borrado (spec 059, RF-46). */
+export interface InventarioParaBorrar {
+  carpetas: readonly { id: string; origen: OrigenDeCarpeta }[];
+  archivos: readonly { id: string; carpetaId: string }[];
+  versiones: readonly { id: string; archivoId: string }[];
+  /** Las filas de `media` de las versiones: `duenoId` es la versión. */
+  copias: readonly { id: string; duenoId: string; bytes: number | null }[];
+}
+
+/** Ids de cada nivel. */
+export interface FilasDelDrive {
+  carpetas: string[];
+  archivos: string[];
+  versiones: string[];
+  copias: string[];
+}
+
+export interface BorradoDelDrive {
+  seBorra: FilasDelDrive;
+  seQueda: FilasDelDrive;
+  /** Lo que pesan en el almacén las copias que se borran. */
+  bytesQueSeBorran: number;
+  /** Carpetas, archivos, versiones y copias que se borran; el script le suma los fragmentos. */
+  filasQueSeBorran: number;
+}
+
+/**
+ * Spec 059 (RF-46, RF-48, D12; constitución, excepción al principio 4): qué de lo copiado del
+ * Google Drive se borra y qué se queda. Se borra **todo lo del Drive**, salvo lo que ya salió con
+ * una respuesta de correo: una versión cuya copia está en `adjuntosDeEnvios` —los de cualquier
+ * envío, por enviar, enviado o fallido— se queda con su copia, su archivo y la carpeta de ese
+ * archivo, para que lo enviado conserve su adjunto (RF-48). Las demás versiones de ese mismo
+ * archivo se borran.
+ *
+ * Solo mira carpetas con origen `drive`: lo de SharePoint no entra nunca, aunque venga mezclado
+ * en el inventario o un envío lo tenga adjunto. Es la regla que el script consulta antes de
+ * contar y antes de borrar, para que las dos cosas digan lo mismo.
+ */
+export function queSeBorraDelDrive(inventario: InventarioParaBorrar, adjuntosDeEnvios: ReadonlySet<string>): BorradoDelDrive {
+  const carpetasDelDrive = new Set(inventario.carpetas.filter((c) => c.origen === 'drive').map((c) => c.id));
+  const archivos = inventario.archivos.filter((a) => carpetasDelDrive.has(a.carpetaId));
+  const carpetaDe = new Map(archivos.map((a) => [a.id, a.carpetaId]));
+  const versiones = inventario.versiones.filter((v) => carpetaDe.has(v.archivoId));
+  const archivoDe = new Map(versiones.map((v) => [v.id, v.archivoId]));
+  const copias = inventario.copias.filter((m) => archivoDe.has(m.duenoId));
+
+  // RF-48: una versión se queda si alguna de sus copias salió en un envío.
+  const versionesQueSeQuedan = new Set(copias.filter((m) => adjuntosDeEnvios.has(m.id)).map((m) => m.duenoId));
+  const archivosQueSeQuedan = new Set([...versionesQueSeQuedan].map((v) => archivoDe.get(v) as string));
+  const carpetasQueSeQuedan = new Set([...archivosQueSeQuedan].map((a) => carpetaDe.get(a) as string));
+
+  const partir = <T>(lista: readonly T[], id: (x: T) => string, seQueda: (x: T) => boolean) => ({
+    borra: lista.filter((x) => !seQueda(x)).map(id),
+    queda: lista.filter(seQueda).map(id),
+  });
+  const c = partir([...carpetasDelDrive], (x) => x, (x) => carpetasQueSeQuedan.has(x));
+  const a = partir(archivos, (x) => x.id, (x) => archivosQueSeQuedan.has(x.id));
+  const v = partir(versiones, (x) => x.id, (x) => versionesQueSeQuedan.has(x.id));
+  const m = partir(copias, (x) => x.id, (x) => versionesQueSeQuedan.has(x.duenoId));
+
+  const seBorra = { carpetas: c.borra, archivos: a.borra, versiones: v.borra, copias: m.borra };
+  const porBorrar = new Set(m.borra);
+  return {
+    seBorra,
+    seQueda: { carpetas: c.queda, archivos: a.queda, versiones: v.queda, copias: m.queda },
+    bytesQueSeBorran: copias.filter((x) => porBorrar.has(x.id)).reduce((suma, x) => suma + (x.bytes ?? 0), 0),
+    filasQueSeBorran: seBorra.carpetas.length + seBorra.archivos.length + seBorra.versiones.length + seBorra.copias.length,
+  };
 }

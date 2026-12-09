@@ -196,7 +196,8 @@ const MENU_DE_OBRA: readonly EntradaDelMenu[] = [
   // detrás de Contrato y Presupuesto.
   e('documentos', 'Documentos', 'documentos', 'Personal y archivo'),
   // Spec 052, RF-29: los documentos del Drive de la obra, junto a los que se suben a Kontrola.
-  e('drive', 'Drive', 'drive', 'Personal y archivo'),
+  // Desde la 059 vienen de SharePoint, y el menú lo dice; la ruta y el módulo siguen siendo `drive`.
+  e('drive', 'SharePoint', 'drive', 'Personal y archivo'),
   // Spec 053, RF-33: la bandeja del correo de la obra, junto al Drive, que es de donde sale lo que responde.
   e('correo', 'Correo', 'correo', 'Personal y archivo'),
   e('reportes', 'Reportes e informes', 'reportes', 'Personal y archivo'),

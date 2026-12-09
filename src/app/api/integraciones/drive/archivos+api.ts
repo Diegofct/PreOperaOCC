@@ -2,7 +2,7 @@ import { guardarVersion } from '@/features/drive/servidor/subida';
 import { subidaAlDrive } from '@/features/panel/contratos';
 import { requerirIntegracion } from '@/features/servidor/guardia-integracion';
 import { errorDePeticion, errorDeValidacion, noEncontrado, ok, responder } from '@/features/servidor/respuestas';
-import { pasaDelTopeDeLectura } from '@/shared/rules/drive';
+import { pasaDelTopeDeLectura, YA_NO_SE_RECIBE_EL_DRIVE } from '@/shared/rules/drive';
 
 /**
  * La copia de una versión. `PUT /api/integraciones/drive/archivos?carpeta=&archivo=&modificado=`
@@ -38,6 +38,7 @@ export async function PUT(peticion: Request) {
 
     const resultado = await guardarVersion(consulta.data, contenido, peticion.headers.get('content-type'));
     if (resultado.estado === 'sin_archivo') return noEncontrado('ese archivo del Drive');
+    if (resultado.estado === 'del_drive') return errorDePeticion(YA_NO_SE_RECIBE_EL_DRIVE, 410);
     return ok(resultado, resultado.estado === 'guardado' ? 201 : 200);
   });
 }

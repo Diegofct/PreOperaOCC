@@ -30,6 +30,12 @@
  * Una carpeta sin obra se trata igual: sus archivos se piden y se leen, y solo la gerencia
  * los ve hasta que la asocie (RF-10, RF-39). Eso lo decide quien lista, no quien recibe.
  *
+ * ── Spec 059: solo SharePoint ──
+ *
+ * Antes del paso 1, `porQueNoSeRecibe` rechaza con 410 lo que no dice venir de SharePoint y lo
+ * de una carpeta ya registrada como del Drive (RF-26). Lo del Drive que ya estaba se conserva
+ * sin actualizarse (RF-28): aquí ya no entra nada nuevo para esas carpetas.
+ *
  * Solo servidor.
  */
 import { eq, sql, type SQL } from 'drizzle-orm';
@@ -38,7 +44,8 @@ import { uuidv7 } from 'uuidv7';
 import { baseServidor } from '@/db/servidor/cliente';
 import { driveArchivos, driveCarpetas, driveVersiones } from '@/db/servidor/esquema';
 import type { inventarioDelDrive, RespuestaDelInventario } from '@/features/panel/contratos';
-import { cambiosDelInventario, MOTIVO_DEMASIADO_GRANDE, type ArchivoRegistrado } from '@/shared/rules/drive';
+import { errorDePeticion } from '@/features/servidor/respuestas';
+import { cambiosDelInventario, MOTIVO_DEMASIADO_GRANDE, porQueNoSeRecibe, type ArchivoRegistrado } from '@/shared/rules/drive';
 
 import type { z } from 'zod';
 
@@ -85,14 +92,20 @@ async function registradosDe(carpetaId: string): Promise<ArchivoRegistrado[]> {
 
 export async function recibirInventario(
   inventario: z.output<typeof inventarioDelDrive>,
-): Promise<RespuestaDelInventario> {
+): Promise<RespuestaDelInventario | Response> {
   const db = baseServidor();
   const { carpeta } = inventario;
 
-  // 1. La carpeta. Sin escribir si el nombre no cambió: `actualizado_en` dice cuándo cambió.
+  // 0. Spec 059 (RF-26): solo SharePoint, y nunca para una carpeta del Drive. Antes de escribir nada.
+  const [registrada] = await db.select({ origen: driveCarpetas.origen }).from(driveCarpetas).where(eq(driveCarpetas.id, carpeta.id)).limit(1);
+  const rechazo = porQueNoSeRecibe(inventario.origen, registrada?.origen ?? null);
+  if (rechazo) return errorDePeticion(rechazo, 410);
+
+  // 1. La carpeta, que nace de SharePoint y sin obra. Sin escribir si el nombre no cambió:
+  // `actualizado_en` dice cuándo cambió.
   await db
     .insert(driveCarpetas)
-    .values({ id: carpeta.id, nombre: carpeta.nombre })
+    .values({ id: carpeta.id, nombre: carpeta.nombre, origen: 'sharepoint' })
     .onConflictDoUpdate({
       target: driveCarpetas.id,
       set: { nombre: carpeta.nombre },

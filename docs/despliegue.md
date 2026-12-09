@@ -195,6 +195,7 @@ R2_LLAVE_SECRETA=...
 TOKEN_INTEGRACION_WHATSAPP=...el hash de un token nuevo, no el de desarrollo (puede ir vacío)...
 TOKEN_INTEGRACION_DRIVE=...el hash del token del Drive, también nuevo (puede ir vacío)...
 DRIVE_LECTURA_ACTIVA=0
+SHAREPOINT_LECTURA_ACTIVA=0
 PUERTO_PANEL=3000
 FIN
 
@@ -579,6 +580,78 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST https://occ.licitapp-elementali
 
 Un 404 es una imagen vieja, sin las rutas del Drive. Un 500, casi siempre la migración `0051` sin
 aplicar en `preoperaocc`.
+
+---
+
+## SharePoint y el borrado del Drive *(spec 059, cambio D12 del 2026-12-09)*
+
+La spec 059 cambia el Drive por SharePoint y **borra lo que se copió del Drive**. Es el único despliegue de este
+proyecto que borra datos, por la excepción del principio 4 de `docs/constitucion.md`, y por eso va en este orden y
+con estas paradas. Cómo se crea la aplicación de Microsoft 365 y cómo se importa el flujo está en
+**`docs/integracion-drive.md`**; aquí va lo del servidor.
+
+**1 · Migraciones, antes de encender.** El paso 2 de «Actualizar el panel», con el script de producción, nunca con
+`db:migrar:servidor`:
+
+```sh
+npx tsx --env-file=.env scripts/migrar-produccion.ts
+```
+
+Tienen que quedar aplicadas, en este orden, la **0053** (spec 056), la **0054** (los orígenes de carpeta) y la
+**0055** (quita las dos columnas del reemplazo). El script las aplica en orden y no repite las que ya estén. La 0055
+es un `DROP COLUMN`, no un `ADD COLUMN` como las demás. Aun así no rompe la imagen que corre hoy, porque esa imagen
+es anterior a la 0054 y nunca usó esas columnas. **Comprobación:** pedir `/api/panel/resumen` con una cookie
+inventada da 401, nunca 500.
+
+**2 · `compose.yaml`, con `diff` antes.** El del repositorio declara `SHAREPOINT_LECTURA_ACTIVA`. Sin esa línea,
+poner `1` en el `.env` del VPS no abre nada y el freno queda puesto sin error a la vista:
+
+```sh
+scp -i ~/.ssh/preoperaocc_vps compose.yaml root@179.199.132.56:/tmp/compose.nuevo.yaml
+ssh -i ~/.ssh/preoperaocc_vps root@179.199.132.56 "diff /opt/preoperaocc/compose.yaml /tmp/compose.nuevo.yaml"
+```
+
+Si la única diferencia es el bloque de `SHAREPOINT_LECTURA_ACTIVA` (y, si faltaban, los de las specs anteriores), se
+copia encima. Cualquier otra diferencia se mira antes, con calma (ver la advertencia de arriba). En el `.env` de
+`/opt/preoperaocc` se agrega `SHAREPOINT_LECTURA_ACTIVA=0`: el freno arranca puesto, y **se abre cuando Diego decida
+el gasto de la primera carga**.
+
+**3 · La imagen nueva.** Los pasos 3 a 7 de «Actualizar el panel»: red de seguridad, construir, transferir,
+`docker compose up -d` (**nunca `down`**) y comprobar. Desde aquí, el panel ya no muestra nada del Drive aunque
+siga en la base, porque lo esconde `seMuestraElOrigen`.
+
+**4 · Borrar lo copiado del Drive.** Primero **solo contar**, desde la máquina de desarrollo:
+
+```sh
+npx tsx --env-file=.env scripts/borrar-el-drive.ts --produccion
+```
+
+Imprime cuántas carpetas, archivos, versiones, fragmentos y copias (con sus MB) se borran y cuántas se quedan
+—solo lo que salió adjunto en un correo—, y el **número de control**. **Se para aquí:** la cuenta se le muestra a
+Diego, y **solo cuando él confirma ese número en el chat** se borra:
+
+```sh
+npx tsx --env-file=.env scripts/borrar-el-drive.ts --produccion --borrar --confirmo=<número de control>
+```
+
+Si el número no coincide con la cuenta que hace en ese momento, no borra nada. Primero borra las copias en R2 y
+después las filas en una sola sentencia. Si se corta, se vuelve a correr: cuenta lo que falte y termina. **No se
+guarda respaldo**, por decisión de Diego del 2026-12-09; los originales siguen en el Drive del consorcio. Después se
+corre otra vez sin `--borrar`: debe contar 0 en todo lo que se borra.
+
+**5 · Limpiar n8n.** En el n8n del VPS (`/opt/occ-whatsapp`) se borran el flujo **«Kontrola - Drive de la obra»**,
+ya apagado desde el 2026-12-09, y la credencial **«Google — Drive de la obra»**. Después, en el Drive del consorcio, se
+deja de compartir la carpeta con la cuenta de servicio. **La credencial «Kontrola — Drive de la obra» no se borra**:
+es el token de Kontrola, y la usa el flujo de SharePoint.
+
+**6 · SharePoint.** Se importa `docs/n8n/sharepoint-de-la-obra.json` y se sigue `docs/integracion-drive.md`
+desde el paso 1: la aplicación de Microsoft 365, el sitio, la credencial y la prueba a mano. Cuando la carpeta de
+Magdalena aparece en Kontrola, la gerencia la conecta desde la obra, en **SharePoint → Conectar carpeta de
+SharePoint**. Entre el paso 4 y este, Magdalena se ve sin documentos (caso límite aceptado en la spec): conviene
+hacerlo el mismo día.
+
+**7 · Comprobar con una sesión.** Entrar al panel, abrir la obra de Magdalena → **SharePoint** y ver sus documentos;
+preguntarle al asistente por uno de ellos; y abrir una respuesta de correo para ver «Adjuntar de SharePoint».
 
 ---
 

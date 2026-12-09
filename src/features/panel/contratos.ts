@@ -34,6 +34,7 @@ import type { ValoresDelCorte } from '@/shared/rules/cortes';
 import type { AvisoDeVencimiento } from '@/shared/rules/documentos';
 import type { AvisoDePersona, DatosDeLaFicha, ResumenDelPersonal } from '@/shared/rules/ficha';
 import type { EmpresaId } from '@/shared/rules/empresas';
+import type { OrigenDeCarpeta } from '@/shared/rules/drive';
 import {
   CAMBIOS_DE_ESTADO,
   ESTADOS_DE_EQUIPO,
@@ -2201,6 +2202,11 @@ export const inventarioDelDrive = z.object({
     id: textoObligatorio(200, 'el id de la carpeta'),
     nombre: textoObligatorio(500, 'el nombre de la carpeta'),
   }),
+  /**
+   * Spec 059 (RF-1, RF-26): de dónde viene. Opcional en la forma para que el flujo viejo del
+   * Drive, que no lo manda, reciba un 410 que lo diga, y no un 422 de forma.
+   */
+  origen: z.string().trim().max(20).optional(),
   /** Solo `true` si n8n listó todas las subcarpetas sin error: sin eso, no se retira nada. */
   completo: z.boolean({ error: 'Falta decir si el inventario está completo.' }),
   archivos: z.array(archivoDelInventario).max(ARCHIVOS_POR_INVENTARIO, 'El inventario trae demasiados archivos.'),
@@ -2248,6 +2254,8 @@ export interface DocumentoDelDriveFila {
   /** La dirección del archivo en Drive, para lo que no tiene copia (RF-41). */
   enlace: string | null;
   retirado: boolean;
+  /** Spec 059 (RF-39): de dónde viene: SharePoint, o el Drive que ya no se actualiza. */
+  origen: OrigenDeCarpeta;
   modificadoEnDrive: string;
   estado: { clave: 'leido' | 'leyendo' | 'no_se_pudo' | 'retirado'; texto: string };
   resumen: string | null;
@@ -2258,6 +2266,8 @@ export interface DocumentoDelDriveFila {
 export interface CarpetaDelDriveFila {
   id: string;
   nombre: string;
+  /** Spec 059: solo las de SharePoint se asocian (RF-27). */
+  origen: OrigenDeCarpeta;
   obraId: string | null;
   obraNombre: string | null;
   ultimaEntregaEn: string | null;
@@ -2266,6 +2276,10 @@ export interface CarpetaDelDriveFila {
 
 /** `GET /api/panel/drive/documentos`: la carpeta de la obra y sus documentos. Sin carpeta, `null`. */
 export interface ListaDelDrive {
+  /**
+   * La carpeta de SharePoint de la obra, cuya última entrega se vigila (spec 059, RF-41). Sin
+   * ella, `null`, aunque la obra tuviera la del Drive anterior (RF-49, D12).
+   */
   carpeta: CarpetaDelDriveFila | null;
   documentos: DocumentoDelDriveFila[];
 }
@@ -3508,7 +3522,8 @@ export interface MensajeDelAsistente {
   id: string;
   rol: 'persona' | 'asistente';
   texto: string;
-  fuentes: { modulo: string; etiqueta: string; fecha: string | null; ruta: string; obra?: string; desde?: string; hasta?: string }[];
+  /** Spec 059 (RF-48b): `ruta` nula en la cita de una copia del Drive que ya se borró; se pinta sin enlace. */
+  fuentes: { modulo: string; etiqueta: string; fecha: string | null; ruta: string | null; obra?: string; desde?: string; hasta?: string }[];
   adjuntos: { mediaId: string; nombre: string; clase: 'imagen' | 'pdf' | 'excel' | 'word'; bytes: number }[];
   /** Spec 040, RF-19, RF-24: los archivos que generó la respuesta. */
   archivos: ArchivoDelAsistenteEnPantalla[];

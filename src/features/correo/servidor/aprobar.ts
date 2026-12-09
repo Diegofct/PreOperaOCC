@@ -39,6 +39,7 @@ import {
   textoConFirma,
   type EstadoDeBorrador,
 } from '@/shared/rules/correo';
+import { ORIGENES_DE_CARPETA, seMuestraElOrigen } from '@/shared/rules/drive';
 
 import type { z } from 'zod';
 
@@ -88,11 +89,18 @@ async function porQueNo(borradorId: string, estado: EstadoDeBorrador): Promise<s
   return 'Este borrador todavía se está redactando.';
 }
 
+/** Los orígenes de carpeta de los que se adjunta (spec 059, RF-47): hoy, solo SharePoint. */
+const ORIGENES_MOSTRADOS = ORIGENES_DE_CARPETA.filter(seMuestraElOrigen);
+
 /**
- * RF-48: los adjuntos tienen que ser documentos de esa obra —una versión del Drive de su carpeta o
- * un documento vigente de Documentos— y entre todos caber en un correo de Gmail.
+ * RF-48: los adjuntos tienen que ser documentos de esa obra —una versión de su carpeta de
+ * SharePoint o un documento vigente de Documentos— y entre todos caber en un correo de Gmail.
+ *
+ * Spec 059 (RF-47, RF-48, D12): una copia del Drive no se adjunta. Las que se quedaron porque ya
+ * salieron con una respuesta (RF-48) siguen en `media`, y sin el filtro por origen se podrían
+ * volver a mandar conociendo su id. Se exporta para comprobarlo por script sin crear un envío.
  */
-async function adjuntosDeLaObra(obraId: string, ids: readonly string[]): Promise<string | null> {
+export async function adjuntosDeLaObra(obraId: string, ids: readonly string[]): Promise<string | null> {
   if (ids.length === 0) return null;
   const filas = await baseServidor().execute<{ id: string; bytes: number | null }>(sql`
     select md.id, md.bytes from media md
@@ -103,6 +111,7 @@ async function adjuntosDeLaObra(obraId: string, ids: readonly string[]): Promise
           join drive_archivos a on a.id = v.archivo_id
           join drive_carpetas c on c.id = a.carpeta_id
           where v.media_id = md.id and c.obra_id = ${obraId}
+            and c.origen in (${sql.join(ORIGENES_MOSTRADOS.map((o) => sql`${o}`), sql`, `)})
         )
         or exists (
           select 1 from documentos_del_grupo d
@@ -110,7 +119,7 @@ async function adjuntosDeLaObra(obraId: string, ids: readonly string[]): Promise
         )
       )
   `);
-  if (filas.rows.length !== new Set(ids).size) return 'Solo se adjuntan documentos del Drive o de Documentos de esta obra.';
+  if (filas.rows.length !== new Set(ids).size) return 'Solo se adjuntan documentos de SharePoint o de Documentos de esta obra.';
   const total = filas.rows.reduce((suma, f) => suma + Number(f.bytes ?? 0), 0);
   if (total > TAMANO_MAXIMO_DE_ADJUNTO) return 'Los adjuntos pasan de 25 MB entre todos, lo que admite Gmail. Quite alguno.';
   return null;

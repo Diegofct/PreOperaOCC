@@ -12,8 +12,9 @@
  *
  * ── Los adjuntos ──
  *
- * Solo documentos de la obra: del Drive (la versión vigente que tiene copia; lo de más de 50 MB no
- * la tiene y no se puede adjuntar) o de Documentos (los vigentes). El Drive de una obra real tiene
+ * Solo documentos de la obra: de SharePoint (la versión vigente que tiene copia; lo de más de 50 MB
+ * no la tiene y no se puede adjuntar) o de Documentos (los vigentes). Lo copiado del Drive anterior
+ * no se ofrece (spec 059, RF-47, RF-50). La carpeta de SharePoint de una obra real tiene
  * miles de archivos, así que ahí se busca por nombre antes de listar; Documentos son pocos y se
  * filtran aquí. Entre todos hasta 25 MB, lo que admite Gmail: pasado eso, Enviar se apaga y se dice
  * por qué. El servidor vuelve a comprobar las dos cosas.
@@ -36,10 +37,10 @@ interface AdjuntoEscogido {
   mediaId: string;
   nombre: string;
   bytes: number | null;
-  origen: 'Drive' | 'Documentos';
+  origen: 'SharePoint' | 'Documentos';
 }
 
-/** Lo que se ofrece del Drive: sin buscar nada, no se lista (miles de archivos). */
+/** Lo que se ofrece de SharePoint: sin buscar nada, no se lista (miles de archivos). */
 const MINIMO_PARA_BUSCAR = 2;
 /** Las opciones que se muestran a la vez. */
 const OPCIONES_A_LA_VEZ = 30;
@@ -74,7 +75,7 @@ export function VentanaDeAprobar({
   const [para, setPara] = useState<string[]>(propuestos?.para ?? []);
   const [copia, setCopia] = useState<string[]>(propuestos?.copia ?? []);
   const [adjuntos, setAdjuntos] = useState<AdjuntoEscogido[]>([]);
-  const [adjuntando, setAdjuntando] = useState<'Drive' | 'Documentos' | null>(null);
+  const [adjuntando, setAdjuntando] = useState<'SharePoint' | 'Documentos' | null>(null);
   const [enviando, setEnviando] = useState(false);
 
   const total = adjuntos.reduce((suma, a) => suma + (a.bytes ?? 0), 0);
@@ -105,7 +106,7 @@ export function VentanaDeAprobar({
           <Aviso tono="error">{`Los adjuntos suman ${tamano(total)}: Gmail admite hasta 25 MB entre todos. Quite alguno.`}</Aviso>
         ) : null}
         <Acciones>
-          <Boton titulo="Adjuntar del Drive" tono="secundario" onPress={() => setAdjuntando('Drive')} />
+          <Boton titulo="Adjuntar de SharePoint" tono="secundario" onPress={() => setAdjuntando('SharePoint')} />
           <Boton titulo="Adjuntar de Documentos" tono="secundario" onPress={() => setAdjuntando('Documentos')} />
         </Acciones>
 
@@ -193,7 +194,7 @@ function VentanaDeAdjuntar({
   alCerrar,
   alEscoger,
 }: {
-  origen: 'Drive' | 'Documentos';
+  origen: 'SharePoint' | 'Documentos';
   obraId: string;
   escogidos: string[];
   alCerrar: () => void;
@@ -214,14 +215,14 @@ function VentanaDeAdjuntar({
   useEffect(() => {
     let vigente = true;
     async function cargar() {
-      if (origen === 'Drive' && buscada.length < MINIMO_PARA_BUSCAR) {
+      if (origen === 'SharePoint' && buscada.length < MINIMO_PARA_BUSCAR) {
         setOpciones([]);
         return;
       }
       setCargando(true);
       setError(null);
       try {
-        if (origen === 'Drive') {
+        if (origen === 'SharePoint') {
           const lista = await api.drive.documentos(obraId, buscada);
           const filas = lista.documentos
             .filter((d) => !d.retirado)
@@ -231,7 +232,7 @@ function VentanaDeAdjuntar({
                 mediaId: version?.mediaId ?? `sin-copia-${d.id}`,
                 nombre: d.nombre,
                 bytes: version?.bytes ?? null,
-                origen: 'Drive' as const,
+                origen: 'SharePoint' as const,
                 detalle: d.subcarpeta || 'Carpeta principal',
                 sinCopia: !version?.mediaId,
               };
@@ -268,12 +269,12 @@ function VentanaDeAdjuntar({
   const visibles = opciones.slice(0, OPCIONES_A_LA_VEZ);
 
   return (
-    <Modal titulo={origen === 'Drive' ? 'Adjuntar del Drive de la obra' : 'Adjuntar de Documentos de la obra'} onCerrar={alCerrar}>
+    <Modal titulo={origen === 'SharePoint' ? 'Adjuntar de SharePoint de la obra' : 'Adjuntar de Documentos de la obra'} onCerrar={alCerrar}>
       <View style={estilos.bloque}>
         <Campo etiqueta="Buscar por nombre" valor={buscar} onChange={setBuscar} />
         {error ? <Aviso tono="error">{error}</Aviso> : null}
-        {origen === 'Drive' && buscada.length < MINIMO_PARA_BUSCAR ? (
-          <Text style={estilos.apoyo}>Escriba parte del nombre del documento: el Drive de la obra tiene muchos archivos.</Text>
+        {origen === 'SharePoint' && buscada.length < MINIMO_PARA_BUSCAR ? (
+          <Text style={estilos.apoyo}>Escriba parte del nombre del documento: la carpeta de SharePoint de la obra tiene muchos archivos.</Text>
         ) : cargando ? (
           <Text style={estilos.apoyo}>Buscando…</Text>
         ) : opciones.length === 0 ? (

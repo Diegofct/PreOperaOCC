@@ -8,11 +8,11 @@
  * la persona ya no alcanza algo de eso, la ve solo con su título y su fecha (RF-49) y no
  * la puede retomar.
  */
-import { and, asc, desc, eq, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
 
 import { baseServidor } from '@/db/servidor/cliente';
-import { asistenteConversaciones, asistenteMensajes } from '@/db/servidor/esquema';
+import { asistenteConversaciones, asistenteMensajes, media } from '@/db/servidor/esquema';
 import type { PersonaEnSesion } from '@/features/servidor/guardia';
 import { vigente } from '@/shared/rules/archivos-del-asistente';
 import {
@@ -28,6 +28,7 @@ import {
   type LoQueConsulto,
   type TokensUsados,
 } from '@/shared/rules/asistente';
+import { fuentesAlMostrar, mediaDeLaRuta } from '@/shared/rules/drive';
 
 import type { MensajeDelHistorial } from './conversacion';
 
@@ -45,7 +46,8 @@ export interface MensajeFila {
   id: string;
   rol: 'persona' | 'asistente';
   texto: string;
-  fuentes: FuenteDeRespuesta[];
+  /** Spec 059 (RF-48b): `ruta` nula en la cita de una copia del Drive que ya se borró. */
+  fuentes: (Omit<FuenteDeRespuesta, 'ruta'> & { ruta: string | null })[];
   adjuntos: AdjuntoGuardado[];
   /** Spec 040: los archivos que generó la respuesta. */
   archivos: ArchivoDelAsistente[];
@@ -106,13 +108,20 @@ export async function abrirConversacion(
     .from(asistenteMensajes)
     .where(eq(asistenteMensajes.conversacionId, id))
     .orderBy(asc(asistenteMensajes.creadoEn), asc(asistenteMensajes.id));
+  // Spec 059 (RF-48b): las citas de una copia del Drive que ya no existe salen sin enlace. Se
+  // calcula al mostrar, con una sola consulta a `media`, y no se reescribe lo guardado.
+  const copiaDelDrive = (f: { modulo: string; ruta: string | null }) => (f.modulo === 'drive' ? mediaDeLaRuta(f.ruta) : null);
+  const citadas = [...new Set(mensajes.flatMap((m) => m.fuentes.map(copiaDelDrive)).filter((id): id is string => id !== null))];
+  const existentes = new Set(
+    citadas.length ? (await baseServidor().select({ id: media.id }).from(media).where(inArray(media.id, citadas))).map((f) => f.id) : [],
+  );
   return {
     conversacion,
     mensajes: mensajes.map((m) => ({
       id: m.id,
       rol: m.rol,
       texto: m.texto,
-      fuentes: m.fuentes,
+      fuentes: fuentesAlMostrar<MensajeFila['fuentes'][number]>(m.fuentes, copiaDelDrive, existentes),
       adjuntos: m.adjuntos,
       archivos: m.archivos,
       aclaracion: m.aclaracion ?? null,

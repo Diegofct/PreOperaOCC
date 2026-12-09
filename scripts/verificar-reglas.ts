@@ -834,6 +834,15 @@ import {
   seLeeSinIa,
   pasaDelTopeDeLectura,
   TAMANO_MAXIMO_DE_LECTURA,
+  ORIGENES_DE_CARPETA,
+  frenoDelOrigen,
+  seMuestraElOrigen,
+  CITA_DEL_DRIVE_BORRADA,
+  mediaDeLaRuta,
+  fuentesAlMostrar,
+  queSeBorraDelDrive,
+  porQueNoSeRecibe,
+  YA_NO_SE_RECIBE_EL_DRIVE,
 } from '../src/shared/rules/drive';
 import {
   accionesDelBorrador,
@@ -23736,7 +23745,7 @@ prueba('052/RF-30, RF-15, RF-40 (T1): los estados que se muestran de cada docume
   for (const estado of ['leido', 'pendiente', 'leyendo', 'no_se_pudo'] as const) {
     assert.deepEqual(estadoDelDocumento({ estado, motivo: null, retirado: true }), {
       clave: 'retirado',
-      texto: 'Retirado del Drive',
+      texto: 'Retirado de SharePoint', // Cambiado por la 059 (T7 y T24): solo hay SharePoint.
     });
   }
 });
@@ -24008,10 +24017,10 @@ prueba('052/RF-9, RF-33, RF-36, RF-37 (T4): el Drive de la obra, rol por rol', (
   // El rechazo dice qué no se puede y quién sí (RF-37).
   assert.equal(
     motivoDeRechazo('drive', 'activar'),
-    'No puede asociar una carpeta del Drive a una obra: lo hace la gerencia.',
+    'No puede conectar una carpeta de SharePoint a una obra: lo hace la gerencia.', // Cambiado por la 059 (T24).
   );
-  assert.match(motivoDeRechazo('drive', 'ver'), /^No puede ver el Drive de la obra: lo hacen la gerencia, /);
-  assert.match(motivoDeRechazo('drive', 'escribir'), /^No puede pedir que se vuelva a leer un documento del Drive:/);
+  assert.match(motivoDeRechazo('drive', 'ver'), /^No puede ver el SharePoint de la obra: lo hacen la gerencia, /);
+  assert.match(motivoDeRechazo('drive', 'escribir'), /^No puede pedir que se vuelva a leer un documento de SharePoint:/);
 });
 
 prueba('052/RF-22, RF-28 (T4, T13): el asistente alcanza el Drive con la tabla, y desde la T13 lo anuncia', () => {
@@ -24027,7 +24036,8 @@ prueba('052/RF-22, RF-28 (T4, T13): el asistente alcanza el Drive con la tabla, 
     assert.equal(de(rol).modulos.includes('drive'), false, rol);
   }
   // T13: con la consulta `drive_de_la_obra`, el saludo lo nombra a quien lo alcanza, y solo a él.
-  assert.ok(loQueConsulta(de('residente')).includes('Lo que dicen los documentos del Drive de la obra: oficios, actas e informes.'));
+  // Cambiado por la 059 (T24): lo que se lee es SharePoint.
+  assert.ok(loQueConsulta(de('residente')).includes('Lo que dicen los documentos de SharePoint de la obra: oficios, actas e informes.'));
   assert.equal(loQueConsulta(de('almacenista')).some((f) => /drive/i.test(f)), false);
 });
 
@@ -24296,13 +24306,15 @@ prueba('052/RF-22 a RF-28, RF-39 (T13): la consulta del Drive, a quién se ofrec
   assert.match(bloque, /const obra = await obraConsultada\(alcance, obraId\);\s+if \('error' in obra\) return obra;\s+const encontrados = await buscarEnElDrive\(obra\.id,/);
   // Cada fuente abre la copia de su versión (RF-24); sin copia, la lista del Drive.
   assert.match(bloque, /ruta: f\.mediaId \? `\/api\/panel\/media\/\$\{f\.mediaId\}` : rutaDeObra\(obra\.id, 'drive'\)/);
-  // Sin resultados, se dice sin inventar (RF-27).
-  assert.match(bloque, /El Drive de la obra no tiene nada sobre eso: dígalo, sin inventar\./);
+  // Sin resultados, se dice sin inventar (RF-27). Cambiado por la 059: «los documentos de la obra».
+  assert.match(bloque, /Los documentos de la obra no tienen nada sobre eso: dígalo, sin inventar\./);
   assert.match(codigo, /\n {2}driveDeLaObra,\n/);
   // Las instrucciones: citar documento, subcarpeta y página; marcar viejas y retiradas (RF-23, RF-26).
   const conversacion = readFileSync('src/features/asistente/servidor/conversacion.ts', 'utf8');
-  assert.match(conversacion, /cítelo con el nombre del documento, su subcarpeta y la página/);
-  assert.match(conversacion, /versión anterior o de un documento retirado del Drive, dígalo/);
+  // Cambiado por la 059: además, si viene de SharePoint o del Drive.
+  assert.match(conversacion, /cítelo con el nombre del documento, su subcarpeta, la página y si viene de SharePoint o del Drive/);
+  // Cambiado por la 059: además del retirado, el reemplazado por SharePoint.
+  assert.match(conversacion, /versión anterior, de un documento retirado o de uno del Drive que SharePoint reemplazó, dígalo/);
 });
 
 prueba('052/RF-10, RF-24, RF-37 (T13): la copia del Drive sale solo a quien ve el Drive de su obra', () => {
@@ -24337,7 +24349,7 @@ prueba('052/RF-29 a RF-31, RF-35 (T14): la lista del Drive, con su estado, su b�
   // RF-35: de la modificación más reciente a la más antigua, por la versión vigente.
   assert.deepEqual(lista.map((d) => d.id), ['b', 'd', 'a', 'c']);
   // RF-30: el estado sale de la versión vigente y del retiro.
-  assert.deepEqual(lista.map((d) => d.estado.texto), ['Retirado del Drive', 'Leyendo', 'Leído', 'No se pudo leer: tipo no admitido']);
+  assert.deepEqual(lista.map((d) => d.estado.texto), ['Retirado de SharePoint', 'Leyendo', 'Leído', 'No se pudo leer: tipo no admitido']);
   // La vigente va primero, y las viejas detrás, de la más nueva a la más vieja (RF-32).
   assert.deepEqual(lista.find((d) => d.id === 'a')?.versiones.map((v) => [v.id, v.vigente]), [['a2', true], ['a1', false]]);
   assert.equal(lista.find((d) => d.id === 'd')?.modificadoEnDrive, '2026-11-21T10:00:00Z');
@@ -24358,7 +24370,8 @@ prueba('052/RF-33 (T14): solo se vuelve a leer lo que no se pudo leer y tiene co
   assert.match(motivoParaNoReleer({ estado: 'pendiente', mediaId: 'm1' }) ?? '', /se está leyendo/);
   assert.match(motivoParaNoReleer({ estado: 'leyendo', mediaId: 'm1' }) ?? '', /se está leyendo/);
   // Lo de más de 50 MB no tiene copia: volver a leerlo no lo arreglaría (D12).
-  assert.match(motivoParaNoReleer({ estado: 'no_se_pudo', mediaId: null }) ?? '', /se abre en el Drive/);
+  // Cambiado por la T15 de la 059 (RF-50): ya no dice «Drive».
+  assert.match(motivoParaNoReleer({ estado: 'no_se_pudo', mediaId: null }) ?? '', /se abre en SharePoint/);
 });
 
 prueba('052/RF-32, RF-41 (T15): cómo se abre cada copia, y lo que no tiene copia abre el Drive', () => {
@@ -24402,9 +24415,11 @@ prueba('052/RF-29 (T15): «Drive» va en el menú de la obra, en Personal y arch
 });
 
 prueba('052/RF-8 a RF-10 (T16): para conectar se ofrecen solo las carpetas sin obra, con lo que traen', () => {
+  // Cambiado por la 059 (RF-27): solo se ofrecen las de SharePoint; aquí todas lo son.
   const carpeta = (id: string, obraId: string | null, archivos: number | null, ultimaEntregaEn: string | null = '2026-11-23T12:00:00Z') => ({
     id,
     nombre: `Carpeta ${id}`,
+    origen: 'sharepoint' as const,
     obraId,
     archivosEnLaUltimaEntrega: archivos,
     ultimaEntregaEn,
@@ -24424,7 +24439,8 @@ prueba('052/RF-9 (T16): «Conectar carpeta» solo para quien asocia, y la lista 
   const pantalla = readFileSync('src/features/drive/pantalla-drive.tsx', 'utf8');
   assert.match(pantalla, /const puedeConectar = alcanza\(persona\.rol, 'drive', 'activar'\);/);
   // El botón sale solo con ese permiso; sin él, la frase de siempre.
-  assert.match(pantalla, /accion: puedeConectar \? <Boton titulo="Conectar carpeta"/);
+  // Cambiado por la T15 de la 059 (RF-49): el botón dice «Conectar carpeta de SharePoint».
+  assert.match(pantalla, /accion: puedeConectar \? <Boton titulo="Conectar carpeta de SharePoint"/);
   assert.match(pantalla, /La conecta la gerencia\./);
   // Solo la gerencia tiene `activar` en `drive`.
   assert.deepEqual(ROLES.filter((rol) => alcanza(rol, 'drive', 'activar')), ['admin']);
@@ -26106,4 +26122,328 @@ prueba('056/RF-29, RF-42 (T8): el contrato de los renglones lleva proveedor, «p
   assert.deepEqual([corregida.renglones[0].proveedor, corregida.renglones[0].porCotizar, corregida.renglones[0].nota], ['', true, 'Beneficiario: Johan']);
   const scDeAntes = solicitudPedida.parse({ renglones: [{ descripcion: 'Cemento', cantidad: 2, unidad: 'bulto' }] });
   assert.deepEqual([scDeAntes.renglones[0].proveedor, scDeAntes.renglones[0].porCotizar, scDeAntes.renglones[0].nota], ['', false, '']);
+});
+
+// Quitado por D12 (T12): las pruebas de la T1, «059/RF-32 (T1)» y «059/RF-29, RF-29a, RF-29b, RF-30 (T1)»,
+// eran del reemplazo por nombre (comparar nombres, qué del Drive se reemplaza y cuándo). Lo del Drive ya no
+// se reemplaza: se borra (spec 059, D12). Se conserva aquí solo lo que no era del reemplazo.
+prueba('059/T1, lo que se conserva tras la T12: los dos orígenes de carpeta', () => {
+  assert.deepEqual([...ORIGENES_DE_CARPETA], ['drive', 'sharepoint']);
+});
+
+prueba('059/RF-23 a RF-25a (T2, cambiado en la T11): el freno de SharePoint, aparte del del Drive', () => {
+  // Cambiado por la T11 (D12): la regla recibe los valores ya leídos, no los nombres de las variables,
+  // para que el nombre de la del servidor no llegue al código del navegador.
+  // Arranca puesto: sin valor, vacío o en 0 no se gasta IA (D8, D10).
+  for (const valor of [undefined, '', '0', 'true']) {
+    assert.match(frenoDelOrigen('sharepoint', { sharepoint: valor, drive: '1' }) ?? '', /SharePoint/, String(valor));
+  }
+  assert.equal(frenoDelOrigen('sharepoint', { sharepoint: '1', drive: '0' }), null);
+  // El del Drive sigue con el suyo, sin que el de SharePoint lo abra.
+  assert.match(frenoDelOrigen('drive', { sharepoint: '1', drive: '0' }) ?? '', /Drive/);
+  assert.equal(frenoDelOrigen('drive', { sharepoint: '0', drive: '1' }), null);
+  // El motivo no nombra la variable del servidor (T11).
+  assert.doesNotMatch(frenoDelOrigen('sharepoint', {}) ?? '', /LECTURA_ACTIVA/);
+  assert.doesNotMatch(frenoDelOrigen('drive', {}) ?? '', /LECTURA_ACTIVA/);
+  // .env.ejemplo lo trae apagado (RF-25a).
+  assert.match(readFileSync('.env.ejemplo', 'utf8'), /^SHAREPOINT_LECTURA_ACTIVA=0$/m);
+});
+
+prueba('059/RF-38, RF-47 (T11): solo se muestra lo de SharePoint', () => {
+  assert.equal(seMuestraElOrigen('sharepoint'), true);
+  assert.equal(seMuestraElOrigen('drive'), false);
+  // Cada origen conocido tiene respuesta, y solo uno se muestra.
+  assert.deepEqual(ORIGENES_DE_CARPETA.filter(seMuestraElOrigen), ['sharepoint']);
+});
+
+prueba('059/T11: el nombre de la variable del freno de SharePoint solo vive en el servidor', () => {
+  // Las reglas de src/shared llegan al navegador: ninguna nombra la variable.
+  assert.doesNotMatch(readFileSync('src/shared/rules/drive.ts', 'utf8'), /SHAREPOINT_LECTURA_ACTIVA/);
+  assert.match(readFileSync('src/features/drive/servidor/leer.ts', 'utf8'), /process.env.SHAREPOINT_LECTURA_ACTIVA/);
+});
+
+prueba('059/RF-27, RF-38 (T2, cambiado en la T13): la lista y solo carpetas de SharePoint para asociar', () => {
+  // Cambiado por la T13 (D12): la lista ya no salta «reemplazados» ni tiene la opción de pedirlos.
+  // Lo del Drive no llega a la regla: lo deja fuera la consulta, con seMuestraElOrigen.
+  const version = { id: 'v', modificadoEnDrive: '2026-12-01T10:00:00Z', estado: 'leido' as const, motivo: null, resumen: null, mediaId: 'm' };
+  const archivos = [
+    { id: 'sp', nombre: 'Acta 12.docx', subcarpeta: '', retirado: false, versiones: [version] },
+    { id: 'viejo', nombre: 'Informe', subcarpeta: '', retirado: false, versiones: [{ ...version, modificadoEnDrive: '2026-10-01T10:00:00Z' }] },
+  ];
+  assert.deepEqual(documentosParaLaLista(archivos, '', new Set()).map((d) => d.id), ['sp', 'viejo']);
+  assert.deepEqual(documentosParaLaLista(archivos, 'acta', new Set()).map((d) => d.id), ['sp']);
+  assert.equal(documentosParaLaLista.length, 3, 'la regla ya no recibe opciones');
+  const carpeta = (id: string, origen: 'drive' | 'sharepoint' | undefined) => ({ id, nombre: id, origen, obraId: null, archivosEnLaUltimaEntrega: 1, ultimaEntregaEn: '2026-12-07T10:00:00Z' });
+  // Las del Drive, y las que no dicen origen (las de antes, que son del Drive), ya no se asocian.
+  assert.deepEqual(opcionesDeCarpetasSinObra([carpeta('d', 'drive'), carpeta('s', 'sharepoint'), carpeta('vieja', undefined)]).map((o) => o.valor), ['s']);
+});
+
+prueba('059/RF-46 (T14): las columnas del reemplazo salen del esquema y de la base', () => {
+  const esquema = readFileSync('src/db/servidor/esquema.ts', 'utf8');
+  const tabla = esquema.slice(esquema.indexOf("export const driveArchivos = pgTable("), esquema.indexOf('export const driveVersiones'));
+  assert.doesNotMatch(tabla, /reemplazad/);
+  // Una migración las quita, con su llave a sí misma.
+  const migracion = readdirSync('drizzle/servidor').filter((f) => f.endsWith('.sql')).map((f) => readFileSync(`drizzle/servidor/${f}`, 'utf8')).join('\n');
+  assert.match(migracion, /ALTER TABLE "drive_archivos" DROP COLUMN "reemplazado_en"/);
+  assert.match(migracion, /ALTER TABLE "drive_archivos" DROP COLUMN "reemplazado_por"/);
+});
+
+prueba('059/RF-47, RF-48, RF-50 (T16): el correo adjunta solo de SharePoint, y lo dice', () => {
+  // El servidor: solo versiones de una carpeta que se muestra; la copia del Drive que se quedó por RF-48 no se vuelve a adjuntar.
+  const aprobar = readFileSync('src/features/correo/servidor/aprobar.ts', 'utf8');
+  const funcion = aprobar.slice(aprobar.indexOf('async function adjuntosDeLaObra'), aprobar.indexOf('export async function aprobarBorrador'));
+  assert.match(aprobar, /ORIGENES_DE_CARPETA\.filter\(seMuestraElOrigen\)/);
+  assert.match(funcion, /and c\.origen in \(/);
+  assert.match(funcion, /'Solo se adjuntan documentos de SharePoint o de Documentos de esta obra\.'/);
+  // La ventana: «Adjuntar de SharePoint», y ningún texto que se ve dice «Drive».
+  const ventana = readFileSync('src/features/correo/aprobar-respuesta.tsx', 'utf8');
+  assert.match(ventana, /<Boton titulo="Adjuntar de SharePoint"/);
+  const sinComentarios = ventana.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.doesNotMatch(sinComentarios, /(^|[^A-Za-z_])Drive([^A-Za-z_]|$)/m);
+  // Las instrucciones de la redacción tampoco hablan del Drive.
+  const redactar = readFileSync('src/features/correo/servidor/redactar.ts', 'utf8');
+  assert.doesNotMatch(redactar.replace(/\/\*[\s\S]*?\*\//g, ''), /del Drive/);
+});
+
+prueba('059/RF-48b (T17): las citas de una copia del Drive ya borrada salen sin enlace', () => {
+  assert.equal(CITA_DEL_DRIVE_BORRADA, 'Documento del Drive, ya borrado');
+  assert.equal(mediaDeLaRuta('/api/panel/media/abc-123'), 'abc-123');
+  assert.equal(mediaDeLaRuta('/api/panel/media/abc-123?descargar=1'), 'abc-123');
+  assert.equal(mediaDeLaRuta('/panel/proyectos/o/drive'), null);
+  assert.equal(mediaDeLaRuta(null), null);
+  // El asistente: una fuente de drive cuya copia ya no está pierde la ruta; la de SharePoint (copia viva) y la de otro módulo, no.
+  const asistente = [
+    { modulo: 'drive', etiqueta: 'Acta 12 (Actas), Drive, ya no se actualiza', fecha: null, ruta: '/api/panel/media/borrada' as string | null },
+    { modulo: 'drive', etiqueta: 'Acta 12 (Actas), SharePoint', fecha: null, ruta: '/api/panel/media/viva' as string | null },
+    { modulo: 'bitacoras', etiqueta: 'Bitácora del 14-oct', fecha: null, ruta: '/api/panel/media/borrada' as string | null },
+  ];
+  const deDrive = (f: (typeof asistente)[number]) => (f.modulo === 'drive' ? mediaDeLaRuta(f.ruta) : null);
+  const vistas = fuentesAlMostrar(asistente, deDrive, new Set(['viva']));
+  assert.deepEqual(vistas[0], { modulo: 'drive', etiqueta: 'Acta 12 (Actas), Drive, ya no se actualiza · Documento del Drive, ya borrado', fecha: null, ruta: null });
+  assert.deepEqual(vistas[1], asistente[1]);
+  assert.deepEqual(vistas[2], asistente[2]);
+  // No se reescribe lo guardado: la lista original queda igual.
+  assert.equal(asistente[0].ruta, '/api/panel/media/borrada');
+  // Los borradores: también se quita el mediaId, que es lo que la pantalla abre.
+  const borrador = [{ tipo: 'drive' as const, etiqueta: 'Acta 12', ruta: '/api/panel/media/borrada' as string | null, mediaId: 'borrada' as string | null }];
+  assert.deepEqual(fuentesAlMostrar(borrador, (f) => (f.tipo === 'drive' ? f.mediaId : null), new Set()), [
+    { tipo: 'drive', etiqueta: 'Acta 12 · Documento del Drive, ya borrado', ruta: null, mediaId: null },
+  ]);
+  // Las pantallas: una fuente sin ruta se pinta como texto, sin enlace.
+  const pantalla = readFileSync('src/features/asistente/pantalla-asistente.tsx', 'utf8');
+  assert.match(pantalla, /ruta === null \?/);
+  assert.match(readFileSync('src/features/correo/hilo-del-correo.tsx', 'utf8'), /return url \? \(/);
+  // El servidor lo calcula al mostrar, con una sola consulta a media.
+  assert.match(readFileSync('src/features/asistente/servidor/conversaciones.ts', 'utf8'), /fuentesAlMostrar(<[^>]+>)?\(/);
+  assert.match(readFileSync('src/features/correo/servidor/bandeja.ts', 'utf8'), /fuentesAlMostrar\(/);
+});
+
+prueba('059/RF-46 (T18): el almacén borra una copia, y un 404 cuenta como borrado', () => {
+  const almacen = readFileSync('src/features/media/servidor/almacen.ts', 'utf8');
+  const borrar = almacen.slice(almacen.indexOf('export async function borrar('));
+  assert.ok(almacen.includes('export async function borrar('), 'falta borrar');
+  assert.match(borrar, /firmarPeticion\(\{ metodo: 'DELETE', url \}, credenciales\)/);
+  assert.match(borrar, /respuesta\.status === 404/);
+  // Sigue siendo el único que sabe de R2: nadie más firma peticiones al almacén.
+  const quienFirma = (readdirSync('src', { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f) && readFileSync(`src/${f}`, 'utf8').includes('firmarPeticion('));
+  assert.deepEqual(quienFirma.map((f) => f.replace(/\\/g, '/')).sort(), ['features/media/servidor/almacen.ts', 'features/media/servidor/firma-s3.ts']);
+});
+
+prueba('059/RF-46, RF-48, RF-48a (T19): qué se borra del Drive y qué se queda', () => {
+  const inventario = {
+    carpetas: [
+      { id: 'cd', origen: 'drive' as const },
+      { id: 'cd2', origen: 'drive' as const },
+      { id: 'cs', origen: 'sharepoint' as const },
+    ],
+    archivos: [
+      { id: 'a1', carpetaId: 'cd' },
+      { id: 'a2', carpetaId: 'cd' },
+      { id: 'a3', carpetaId: 'cd2' },
+      { id: 's1', carpetaId: 'cs' },
+    ],
+    versiones: [
+      { id: 'v1a', archivoId: 'a1' },
+      { id: 'v1b', archivoId: 'a1' },
+      { id: 'v2', archivoId: 'a2' },
+      { id: 'v3', archivoId: 'a3' },
+      { id: 'vs', archivoId: 's1' },
+    ],
+    copias: [
+      { id: 'm1a', duenoId: 'v1a', bytes: 1000 },
+      { id: 'm1b', duenoId: 'v1b', bytes: 2000 },
+      { id: 'm2', duenoId: 'v2', bytes: 3000 },
+      { id: 'm3', duenoId: 'v3', bytes: 4000 },
+      { id: 'ms', duenoId: 'vs', bytes: 5000 },
+    ],
+  };
+  const ordenado = (x: { carpetas: readonly string[]; archivos: readonly string[]; versiones: readonly string[]; copias: readonly string[] }) => ({
+    carpetas: [...x.carpetas].sort(), archivos: [...x.archivos].sort(), versiones: [...x.versiones].sort(), copias: [...x.copias].sort(),
+  });
+  // Sin envíos de correo, todo lo del Drive se borra; nada de SharePoint.
+  const sinEnvios = queSeBorraDelDrive(inventario, new Set());
+  assert.deepEqual(ordenado(sinEnvios.seBorra), { carpetas: ['cd', 'cd2'], archivos: ['a1', 'a2', 'a3'], versiones: ['v1a', 'v1b', 'v2', 'v3'], copias: ['m1a', 'm1b', 'm2', 'm3'] });
+  assert.deepEqual(ordenado(sinEnvios.seQueda), { carpetas: [], archivos: [], versiones: [], copias: [] });
+  assert.equal(sinEnvios.bytesQueSeBorran, 10000);
+  // Una versión adjuntada en un envío (en cualquier estado) se queda con su archivo y su carpeta; la otra versión de ese archivo se borra.
+  const conEnvio = queSeBorraDelDrive(inventario, new Set(['m1a']));
+  assert.deepEqual(ordenado(conEnvio.seQueda), { carpetas: ['cd'], archivos: ['a1'], versiones: ['v1a'], copias: ['m1a'] });
+  assert.deepEqual(ordenado(conEnvio.seBorra), { carpetas: ['cd2'], archivos: ['a2', 'a3'], versiones: ['v1b', 'v2', 'v3'], copias: ['m1b', 'm2', 'm3'] });
+  assert.equal(conEnvio.bytesQueSeBorran, 9000);
+  // Un adjunto que no es del Drive (de Documentos, o de SharePoint) no cambia nada.
+  assert.deepEqual(queSeBorraDelDrive(inventario, new Set(['otro-documento', 'ms'])), sinEnvios);
+  // Nunca marca nada de una carpeta de SharePoint, aunque se le pase mezclado.
+  for (const lado of [sinEnvios.seBorra, sinEnvios.seQueda, conEnvio.seBorra, conEnvio.seQueda]) {
+    assert.ok(!lado.carpetas.includes('cs') && !lado.archivos.includes('s1') && !lado.versiones.includes('vs') && !lado.copias.includes('ms'));
+  }
+  // El número de control: el total de filas que se borran (fragmentos aparte, los cuenta el script).
+  assert.equal(sinEnvios.filasQueSeBorran, 2 + 3 + 4 + 4);
+});
+
+prueba('059/RF-46, RF-48a (T20): el script de borrado conserva sus salvaguardas', () => {
+  const script = readFileSync('scripts/borrar-el-drive.ts', 'utf8');
+  // Borra solo con el número de control de la cuenta que acaba de hacer.
+  assert.match(script, /if \(Number\(confirmo\) !== control\) \{/);
+  // La regla decide qué se borra; el almacén se borra antes que la base.
+  assert.match(script, /queSeBorraDelDrive\(/);
+  assert.ok(script.indexOf('await borrar(clave)') < script.indexOf('delete from drive_fragmentos'));
+  // Cada borrado exige que sea del Drive, además de los ids contados.
+  const sentencia = script.slice(script.indexOf('with del_drive as'), script.indexOf('select (select count(*) from f)'));
+  assert.match(sentencia, /where c\.origen = 'drive'/);
+  for (const tabla of ['drive_fragmentos', 'drive_versiones', 'media', 'drive_archivos']) {
+    const borrado = sentencia.slice(sentencia.indexOf(`delete from ${tabla}`), sentencia.indexOf('returning 1', sentencia.indexOf(`delete from ${tabla}`)));
+    assert.match(borrado, /in \(select (version|archivo)_id from del_drive\)/, tabla);
+  }
+  assert.match(sentencia, /delete from drive_carpetas\s+where id = any\([^)]+\) and origen = 'drive'/);
+  assert.match(sentencia, /delete from media\s+where id = any\([^)]+\) and dueno_tipo = 'drive'/);
+});
+
+prueba('059/RF-23, RF-25a, RF-46 (T21): el compose y la documentación del despliegue', () => {
+  // Sin declararla en compose.yaml, el 1 del .env del VPS no llega al contenedor y el freno queda puesto para siempre.
+  assert.match(readFileSync('compose.yaml', 'utf8'), /^      SHAREPOINT_LECTURA_ACTIVA: \$\{SHAREPOINT_LECTURA_ACTIVA:-0\}$/m);
+  const integracion = readFileSync('docs/integracion-drive.md', 'utf8');
+  assert.match(integracion, /^## El Drive ya se apagó y se borró$/m);
+  assert.doesNotMatch(integracion.slice(0, integracion.indexOf('## Anexo')), /reemplaz|da de baja lo del Drive/); // T23: también la frase del pulso.
+  const despliegue = readFileSync('docs/despliegue.md', 'utf8');
+  const pasos = despliegue.slice(despliegue.indexOf('## SharePoint y el borrado del Drive'));
+  assert.ok(despliegue.includes('## SharePoint y el borrado del Drive'), 'faltan los pasos de la 059');
+  for (const paso of ['0053', '0054', '0055', 'migrar-produccion.ts', 'diff', 'borrar-el-drive.ts --produccion', '--confirmo=', 'Google — Drive de la obra', 'Kontrola - Drive de la obra', 'sharepoint-de-la-obra.json', 'SHAREPOINT_LECTURA_ACTIVA']) {
+    assert.ok(pasos.includes(paso), paso);
+  }
+});
+
+prueba('059/RF-20, RF-50 (T24): lo que ve la persona dice SharePoint, no Drive', () => {
+  // RF-20: lo que se borra de SharePoint se nombra así, también en la cifra de la pantalla.
+  for (const estado of ['leido', 'pendiente', 'leyendo', 'no_se_pudo'] as const) {
+    assert.equal(estadoDelDocumento({ estado, motivo: null, retirado: true }).texto, 'Retirado de SharePoint');
+  }
+  const pantalla = readFileSync('src/features/drive/pantalla-drive.tsx', 'utf8');
+  assert.ok(pantalla.includes('titulo="Retirados de SharePoint"'));
+  assert.doesNotMatch(pantalla, /de la carpeta"/);
+  // RF-50: el rechazo de permisos, la presentación del asistente y el nombre del módulo en sus respuestas.
+  for (const accion of ['ver', 'listar', 'escribir', 'activar'] as const) {
+    const motivo = motivoDeRechazo('drive', accion);
+    assert.match(motivo, /SharePoint/, accion);
+    assert.doesNotMatch(motivo, /Drive/, accion);
+  }
+  const residente = alcanceDelAsistente({ rol: 'residente', obraId: 'obra-a', modulosDeObra: TODOS_LOS_MODULOS });
+  assert.ok(loQueConsulta(residente).includes('Lo que dicen los documentos de SharePoint de la obra: oficios, actas e informes.'));
+  assert.equal(loQueConsulta(residente).some((f) => /Drive/.test(f)), false);
+  assert.match(readFileSync('src/features/asistente/servidor/herramientas.ts', 'utf8'), /^  drive: 'SharePoint de la obra',$/m);
+  // De paso: la respuesta del pulso a n8n solo nombra los frenos de lo que se muestra.
+  assert.match(readFileSync('src/features/drive/servidor/leer.ts', 'utf8'), /const frenos = ORIGENES_DE_CARPETA\.filter\(seMuestraElOrigen\)/);
+});
+
+prueba('059/RF-9 (T25): los PowerPoint llegan de n8n convertidos a PDF', () => {
+  // Se corre el código del flujo tal como lo correría n8n, con una biblioteca inventada.
+  interface NodoDelFlujo { name: string; parameters: Record<string, unknown> }
+  const flujo = JSON.parse(readFileSync('docs/n8n/sharepoint-de-la-obra.json', 'utf8')) as { nodes: NodoDelFlujo[] };
+  const nodo = (nombre: string) => flujo.nodes.find((n) => n.name === nombre)!.parameters;
+  const datos: Record<string, unknown> = { 'Carpeta raíz': { id: 'R', name: 'Obra' }, 'Elegir biblioteca': { bibliotecaId: 'b!X' } };
+  const $ = (k: string) => ({ first: () => ({ json: datos[k] }) });
+  const archivo = (id: string, name: string, mimeType: string) =>
+    ({ id, name, parentReference: { id: 'R' }, file: { mimeType }, lastModifiedDateTime: '2026-12-09T10:00:00Z', size: 100 });
+  const pagina = { value: [
+    archivo('p1', 'Comité de obra.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'),
+    archivo('p2', 'Avance 2019.ppt', 'application/vnd.ms-powerpoint'),
+    archivo('p3', 'Presentación vieja.PPT', 'application/octet-stream'),
+    archivo('w1', 'Acta 12.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+  ], '@odata.deltaLink': 'y' };
+  const $input = { all: () => [{ json: pagina }] };
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval
+  const armar = new Function('$', '$input', String(nodo('Armar inventario').jsCode)) as (...a: unknown[]) => [{ json: {
+    inventario: { archivos: { driveId: string; nombre: string; mime: string }[] }; porId: Record<string, { mime: string; convertir: boolean }> } }];
+  const [{ json: r }] = armar($, $input);
+  const mimeDe = (id: string) => r.inventario.archivos.find((a) => a.driveId === id)!.mime;
+  for (const id of ['p1', 'p2', 'p3']) {
+    assert.equal(mimeDe(id), 'application/pdf', id);
+    assert.deepEqual([r.porId[id].mime, r.porId[id].convertir], ['application/pdf', true], id);
+  }
+  // El nombre se queda como en SharePoint; el Word no cambia.
+  assert.equal(r.inventario.archivos.find((a) => a.driveId === 'p1')!.nombre, 'Comité de obra.pptx');
+  assert.equal(mimeDe('w1'), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+  assert.equal(r.porId.w1.convertir, false);
+  // La descarga pide el PDF solo si va marcado.
+  const url = String(nodo('Descargar de SharePoint').url).slice(3, -2);
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval
+  const direccion = new Function('$json', 'return ' + url) as (j: object) => string;
+  assert.match(direccion({ bibliotecaId: 'b!X', driveId: 'p1', convertir: true }), /\/items\/p1\/content\?format=pdf$/);
+  assert.match(direccion({ bibliotecaId: 'b!X', driveId: 'w1', convertir: false }), /\/items\/w1\/content$/);
+  // Kontrola lo lee como PDF por su mime, aunque el nombre diga .pptx.
+  assert.equal(claseDeArchivoDelDrive('application/pdf', 'Comité de obra.pptx'), 'pdf');
+  assert.match(readFileSync('docs/integracion-drive.md', 'utf8'), /PowerPoint/);
+});
+
+prueba('059/RF-1, RF-26 (T4): solo se recibe lo que viene de SharePoint', () => {
+  // Un inventario nuevo de SharePoint entra; también el de una carpeta de SharePoint ya registrada.
+  assert.equal(porQueNoSeRecibe('sharepoint', null), null);
+  assert.equal(porQueNoSeRecibe('sharepoint', 'sharepoint'), null);
+  // El flujo viejo del Drive no manda origen; y a una carpeta del Drive no le entra nada más (D4).
+  assert.equal(porQueNoSeRecibe(undefined, null), YA_NO_SE_RECIBE_EL_DRIVE);
+  assert.equal(porQueNoSeRecibe('drive', null), YA_NO_SE_RECIBE_EL_DRIVE);
+  assert.equal(porQueNoSeRecibe('sharepoint', 'drive'), YA_NO_SE_RECIBE_EL_DRIVE);
+  assert.match(YA_NO_SE_RECIBE_EL_DRIVE, /SharePoint/);
+});
+
+prueba('059/RF-34, RF-36 a RF-38, RF-42, RF-47, RF-49 (T6, cambiado en la T13): la lista, la búsqueda y el asistente, solo con SharePoint', () => {
+  // Cambiado por la T13 (D12): ya no se junta la carpeta del Drive, ni hay reemplazados ni marcas del Drive.
+  // La búsqueda filtra los orígenes con la regla, y no trae origen ni reemplazado.
+  const buscar = readFileSync('src/features/drive/servidor/buscar.ts', 'utf8');
+  assert.match(buscar, /ORIGENES_DE_CARPETA\.filter\(seMuestraElOrigen\)/);
+  assert.match(buscar, /and c\.origen in \(/);
+  assert.doesNotMatch(buscar, /reemplazad|conReemplazados/);
+  // La lista lee solo la carpeta de la obra que se muestra; sin ella, carpeta null y sin documentos (RF-49).
+  const lista = readFileSync('src/features/drive/servidor/lista.ts', 'utf8');
+  assert.match(lista, /ORIGENES_DE_CARPETA\.filter\(seMuestraElOrigen\)/);
+  assert.doesNotMatch(lista, /reemplazad|orderBy\(sql\`\$\{driveCarpetas\.origen\}/);
+  assert.doesNotMatch(lista, /carpetaDelDrive/);
+  // El asistente solo habla de SharePoint, y no recibe nada del Drive aunque se le pida (RF-47).
+  const herramientas = readFileSync('src/features/asistente/servidor/herramientas.ts', 'utf8');
+  const bloque = herramientas.slice(herramientas.indexOf("nombre: 'drive_de_la_obra'"), herramientas.indexOf('const generarArchivoConsulta'));
+  assert.doesNotMatch(bloque, /reemplazad|ya no se actualiza|Google Drive/);
+  assert.match(bloque, /SharePoint/);
+  // Los borradores de correo usan la misma consulta: lo de SharePoint les llega igual (RF-42).
+  assert.match(readFileSync('src/features/correo/servidor/redactar.ts', 'utf8'), /su SharePoint \(drive_de_la_obra\)/);
+});
+
+prueba('059/RF-27, RF-38, RF-41, RF-49, RF-50 (T7, cambiado en la T15): la pantalla dice solo SharePoint', () => {
+  // Cambiado por la T15 (D12): sin etiqueta de origen (RF-39 obsoleto), sin avisos del Drive y sin «carpetaDelDrive».
+  const pantalla = readFileSync('src/features/drive/pantalla-drive.tsx', 'utf8');
+  assert.match(pantalla, /titulo="SharePoint"/);
+  assert.doesNotMatch(pantalla, /NOMBRE_DEL_ORIGEN|carpetaDelDrive|\.origen/);
+  // Ningún texto que se ve dice «Drive»: sin comentarios, «Drive» solo aparece dentro de nombres de código.
+  const sinComentarios = pantalla.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+  assert.doesNotMatch(sinComentarios, /(^|[^A-Za-z_])Drive([^A-Za-z_]|$)/m);
+  // Sin carpeta de SharePoint: la lista vacía con su aviso, y la gerencia la conecta (RF-49).
+  assert.match(pantalla, /Los documentos de esta obra llegan desde SharePoint, y todavía no tiene carpeta conectada/);
+  assert.match(pantalla, /<Boton titulo="Conectar carpeta de SharePoint" onPress=\{\(\) => setConectando\(true\)\} \/>/);
+  // Solo se vigila la última entrega de SharePoint (RF-41).
+  assert.match(pantalla, /entregaAtrasada\(lista\.carpeta\.ultimaEntregaEn, abiertaEn\)/);
+  // Se conectan carpetas de SharePoint (RF-27).
+  assert.match(pantalla, /<Modal titulo="Conectar una carpeta de SharePoint"/);
+  // El contrato ya no trae la carpeta del Drive.
+  const contratos = readFileSync('src/features/panel/contratos.ts', 'utf8');
+  assert.doesNotMatch(contratos.slice(contratos.indexOf('export interface ListaDelDrive'), contratos.indexOf('export interface RespuestaDelInventario')), /carpetaDelDrive/);
+  // El menú de la obra lo llama SharePoint; la ruta sigue siendo `drive`.
+  assert.match(readFileSync('src/shared/rules/empresas.ts', 'utf8'), /e\('drive', 'SharePoint', 'drive', 'Personal y archivo'\)/);
 });

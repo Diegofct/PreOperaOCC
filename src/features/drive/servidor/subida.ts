@@ -4,7 +4,8 @@
  * ── Primero lo que se sabe, después R2, al final las filas ──
  *
  * Antes de tocar el almacén se comprueba que el archivo vino en un inventario y que la
- * versión no está ya guardada: así un reintento de n8n no sube nada (RF-4). Luego va
+ * versión no está ya guardada: así un reintento de n8n no sube nada (RF-4). Desde la 059, un
+ * archivo de una carpeta del Drive no se guarda: responde `del_drive` y la ruta, 410 (RF-26). Luego va
  * **primero R2 y después la fila**, como en el resto del proyecto: un corte entre las dos
  * deja un objeto huérfano en el bucket, que no se ve en ninguna parte; al revés quedaría
  * una versión que apunta a una copia que no existe.
@@ -24,7 +25,7 @@ import { and, eq } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
 
 import { baseServidor } from '@/db/servidor/cliente';
-import { driveArchivos, driveVersiones, media } from '@/db/servidor/esquema';
+import { driveArchivos, driveCarpetas, driveVersiones, media } from '@/db/servidor/esquema';
 import { claveDeObjeto, guardar } from '@/features/media/servidor/almacen';
 import type { subidaAlDrive } from '@/features/panel/contratos';
 import { aHex } from '@/shared/cripto/formato-pbkdf2';
@@ -34,7 +35,9 @@ import type { z } from 'zod';
 export type ResultadoDeSubida =
   | { estado: 'guardado'; versionId: string }
   | { estado: 'ya_estaba'; versionId: string }
-  | { estado: 'sin_archivo' };
+  | { estado: 'sin_archivo' }
+  /** Spec 059 (RF-26): el archivo es de una carpeta del Drive, que ya no recibe nada. */
+  | { estado: 'del_drive' };
 
 /** El tipo de la copia: el de la petición, o el del inventario si n8n no lo mandó. */
 function tipoDeLaCopia(cabecera: string | null, delInventario: string): string {
@@ -51,12 +54,14 @@ export async function guardarVersion(
   const modificado = new Date(subida.modificado);
 
   const [archivo] = await db
-    .select({ id: driveArchivos.id, mime: driveArchivos.mime })
+    .select({ id: driveArchivos.id, mime: driveArchivos.mime, origen: driveCarpetas.origen })
     .from(driveArchivos)
+    .innerJoin(driveCarpetas, eq(driveCarpetas.id, driveArchivos.carpetaId))
     .where(and(eq(driveArchivos.carpetaId, subida.carpeta), eq(driveArchivos.driveId, subida.archivo)))
     .limit(1);
   // Un archivo que nunca vino en un inventario no tiene de qué carpeta ni de qué obra ser.
   if (!archivo) return { estado: 'sin_archivo' };
+  if (archivo.origen === 'drive') return { estado: 'del_drive' };
 
   const versionDe = async () =>
     (

@@ -76,7 +76,7 @@ import type { FranjaGranulometrica } from '../../shared/catalogos/franjas-granul
 import { HORARIO_PROPUESTO, type HorarioDeObra } from '../../shared/rules/horas';
 import type { SeccionesSinRegistro } from '../../shared/rules/parte';
 import { CLASES_CON_INTERVALO, CLASES_DE_MANTENIMIENTO } from '../../shared/rules/mantenimiento';
-import { ESTADOS_DE_LECTURA_DEL_DRIVE } from '../../shared/rules/drive';
+import { ESTADOS_DE_LECTURA_DEL_DRIVE, ORIGENES_DE_CARPETA } from '../../shared/rules/drive';
 import { CLASIFICACIONES_DEL_CORREO, ESTADOS_DE_BORRADOR, ESTADOS_DE_ENVIO } from '../../shared/rules/correo';
 import type { ImpuestoDelContrato, IntegranteDelConsorcio } from '../../shared/rules/contrato';
 import { ESTADOS_DE_REGISTRO_DE_POLIZA } from '../../shared/rules/polizas';
@@ -3467,6 +3467,9 @@ export const pagos = pgTable(
 
 export const estadoLecturaDrive = pgEnum('estado_lectura_drive', ESTADOS_DE_LECTURA_DEL_DRIVE);
 
+/** Spec 059: de dónde viene la carpeta. Las de antes son del Drive; las nuevas, de SharePoint. */
+export const origenDeCarpeta = pgEnum('origen_de_carpeta', ORIGENES_DE_CARPETA);
+
 /**
  * El índice de búsqueda de Postgres. Drizzle no trae el tipo: se declara aquí y se llena al
  * insertar con `to_tsvector('spanish', …)` sobre el texto ya normalizado (sin tildes ni
@@ -3481,14 +3484,19 @@ const tsvector = customType<{ data: string }>({
 /**
  * Una carpeta raíz del Drive y la obra a la que pertenece (RF-8 a RF-11), como
  * `whatsapp_grupos`: el id es el de Drive, y la carpeta se crea sola en la primera entrega,
- * sin obra, para que la gerencia la asocie. **Una carpeta, una obra**: el índice único
- * parcial lo hace cumplir aunque dos asociaciones lleguen a la vez.
+ * sin obra, para que la gerencia la asocie. **Una carpeta por obra y por origen**: el índice
+ * único parcial lo hace cumplir aunque dos asociaciones lleguen a la vez.
+ *
+ * Spec 059: las carpetas de SharePoint viven aquí mismo, con `origen`. Lo leído del Drive se
+ * conserva (RF-28), así que una obra puede tener a la vez su carpeta del Drive, que ya no recibe
+ * nada, y la de SharePoint: por eso el índice es por (`obra_id`, `origen`) y no solo por obra.
  */
 export const driveCarpetas = pgTable(
   'drive_carpetas',
   {
     id: text('id').primaryKey(),
     nombre: text('nombre').notNull(),
+    origen: origenDeCarpeta('origen').notNull().default('drive'),
     obraId: text('obra_id').references(() => obras.id),
     asociadoPor: text('asociado_por').references(() => usuarios.id),
     asociadoEn: timestamp('asociado_en', { withTimezone: true, mode: 'date' }),
@@ -3498,13 +3506,17 @@ export const driveCarpetas = pgTable(
     creadoEn: creadoEn(),
     actualizadoEn: actualizadoEn(),
   },
-  (t) => [uniqueIndex('ux_drive_carpeta_obra').on(t.obraId).where(sql`obra_id is not null`)],
+  (t) => [uniqueIndex('ux_drive_carpeta_obra').on(t.obraId, t.origen).where(sql`obra_id is not null`)],
 );
 
 /**
  * Un archivo de la carpeta, el mismo aunque cambie de nombre o de subcarpeta (RF-21): lo
  * identifica su id de Drive dentro de la carpeta. Retirarlo es escribir `retirado_en`, y
  * volver a aparecer es dejarlo en nulo (RF-19, RF-20). La fila nunca se borra.
+ *
+ * Spec 059 (D12): las dos columnas con que lo del Drive se daba de baja al llegar su par de
+ * SharePoint salieron con la migración 0055. Lo del Drive ya no se reemplaza: se borra entero
+ * (RF-46, excepción del principio 4), y una marca de baja ya no tendría qué marcar.
  */
 export const driveArchivos = pgTable(
   'drive_archivos',

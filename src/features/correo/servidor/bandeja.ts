@@ -35,6 +35,7 @@ import {
   correoEnvios,
   correoHilos,
   correoMensajes,
+  media,
   obras,
   usuarios,
 } from '@/db/servidor/esquema';
@@ -52,6 +53,8 @@ import {
 } from '@/shared/rules/correo';
 import { alcanza } from '@/shared/rules/permisos';
 import { normalizar } from '@/shared/rules/texto';
+
+import { fuentesAlMostrar, mediaDeLaRuta } from '@/shared/rules/drive';
 
 import { nombresDeLosAdjuntos } from './salida';
 
@@ -194,6 +197,13 @@ export async function hiloDelCorreo(
   const nombres = await nombresDeLosAdjuntos([...new Set(envios.flatMap((x) => x.e.adjuntos))]);
   const deKontrola = new Set(envios.map((x) => x.e.gmailId).filter((g): g is string => g !== null));
 
+  // Spec 059 (RF-48b): las fuentes que citan una copia del Drive que ya no existe salen sin
+  // enlace. Una sola consulta a `media`, al mostrar; lo guardado no se reescribe.
+  const copiaDelDrive = (f: { tipo: string; ruta: string | null; mediaId?: string | null }) =>
+    f.tipo === 'drive' ? (f.mediaId ?? mediaDeLaRuta(f.ruta)) : null;
+  const citadas = [...new Set(borradores.flatMap((x) => x.b.fuentes.map(copiaDelDrive)).filter((id): id is string => id !== null))];
+  const existentes = new Set(citadas.length ? (await db.select({ id: media.id }).from(media).where(inArray(media.id, citadas))).map((f) => f.id) : []);
+
   const vigente = borradores.find((x) => x.b.estado !== 'reemplazado')?.b.id ?? null;
   const filasDeBorradores = borradores.map(({ b, corregidoPor, descartadoPor }): BorradorDelHiloFila => {
     const envio = envios.find((x) => x.e.borradorId === b.id);
@@ -204,7 +214,7 @@ export async function hiloDelCorreo(
       vigente: b.id === vigente,
       textoPropuesto: b.textoPropuesto,
       texto: b.texto,
-      fuentes: b.fuentes,
+      fuentes: fuentesAlMostrar(b.fuentes, copiaDelDrive, existentes),
       faltantes: b.faltantes,
       advertencias: b.advertencias,
       motivo: b.motivo,

@@ -21,6 +21,8 @@ export async function POST(peticion: Request) {
     if (rechazo) return rechazo;
 
     const inventario = await cuerpoJson(peticion, inventarioDelDrive);
-    return ok(await recibirInventario(inventario));
+    const respuesta = await recibirInventario(inventario);
+    if (respuesta instanceof Response) return respuesta;
+    return ok(respuesta);
   });
 }
