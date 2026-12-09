@@ -565,16 +565,24 @@ function Fuentes({ fuentes }: { fuentes: MensajeDelAsistente['fuentes'] }) {
   return (
     <View style={estilos.fuentes}>
       <Text style={estilos.notaPequena}>Fuentes:</Text>
-      {fuentes.map((f) => (
-        <Pressable
-          key={f.ruta + f.etiqueta}
-          accessibilityRole="link"
-          onPress={() => abrirFuente(f.ruta)}
-          style={({ hovered }) => [estilos.fuente, hovered && estilos.encima]}
-        >
-          <Text style={estilos.textoFuente}>{f.etiqueta}</Text>
-        </Pressable>
-      ))}
+      {fuentes.map((f) => {
+        // Spec 059 (RF-48b): sin ruta, la copia del Drive ya se borró: texto, sin enlace.
+        const ruta = f.ruta;
+        return ruta === null ? (
+          <View key={`sin-enlace${f.etiqueta}`} style={estilos.fuente}>
+            <Text style={estilos.textoFuenteSinEnlace}>{f.etiqueta}</Text>
+          </View>
+        ) : (
+          <Pressable
+            key={ruta + f.etiqueta}
+            accessibilityRole="link"
+            onPress={() => abrirFuente(ruta)}
+            style={({ hovered }) => [estilos.fuente, hovered && estilos.encima]}
+          >
+            <Text style={estilos.textoFuente}>{f.etiqueta}</Text>
+          </Pressable>
+        );
+      })}
     </View>
   );
 }
@@ -667,6 +675,8 @@ const estilos = StyleSheet.create({
     borderColor: Panel.borde,
   },
   textoFuente: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.apoyo, color: Panel.texto, textDecorationLine: 'underline' },
+  // Spec 059 (RF-48b): sin subrayado, para que una cita sin enlace no parezca uno.
+  textoFuenteSinEnlace: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.apoyo, color: Panel.textoApoyo },
   preguntar: { alignSelf: 'center', width: '100%', maxWidth: ANCHO_DE_LECTURA },
   adjuntos: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
   nota: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.cuerpo, color: Panel.textoApoyo },

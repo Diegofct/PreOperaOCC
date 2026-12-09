@@ -379,6 +379,20 @@
       "when": 1796417974806,
       "tag": "0053_loud_psylocke",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1796680287793,
+      "tag": "0054_stiff_sumo",
+      "breakpoints": true
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1796838229652,
+      "tag": "0055_nappy_makkari",
+      "breakpoints": true
     }
   ]
 }

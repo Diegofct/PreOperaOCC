@@ -915,12 +915,12 @@ const QUE_SE_INTENTABA_EN: Partial<Record<ModuloConPermiso, Partial<Record<Accio
     listar: 'ver las requisiciones por aprobar',
     aprobar: 'aprobar requisiciones en el último paso',
   },
-  // Spec 052.
+  // Spec 052. Desde la 059 (RF-50) dicen SharePoint: la clave `drive` se queda, porque es la del módulo.
   drive: {
-    ver: 'ver el Drive de la obra',
-    listar: 'ver el Drive de la obra',
-    escribir: 'pedir que se vuelva a leer un documento del Drive',
-    activar: 'asociar una carpeta del Drive a una obra',
+    ver: 'ver el SharePoint de la obra',
+    listar: 'ver el SharePoint de la obra',
+    escribir: 'pedir que se vuelva a leer un documento de SharePoint',
+    activar: 'conectar una carpeta de SharePoint a una obra',
   },
   // Spec 053.
   correo: {
@@ -1056,7 +1056,7 @@ const NOMBRE_DE_MODULO: Record<ModuloConPermiso, string> = {
   cumplimiento: 'Cumplimiento de obra',
   plan_semanal: 'Plan semanal',
   aprobaciones: 'Requisiciones por aprobar',
-  drive: 'Drive de la obra',
+  drive: 'SharePoint de la obra',
   correo: 'Correo de la obra',
 };
 

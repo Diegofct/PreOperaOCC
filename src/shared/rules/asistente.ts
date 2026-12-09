@@ -749,8 +749,8 @@ export function loQueConsulta(alcance: AlcanceDelAsistente): string[] {
     frases.push(`${alcance.obras === 'todas' ? 'De las obras' : 'De su obra'}: ${cuales}.`);
   }
   if (m('cumplimiento')) frases.push('Cómo va la obra frente a su planificación: metas, lo ejecutado y lo pendiente.');
-  // Spec 052: con la consulta `drive_de_la_obra`.
-  if (m('drive')) frases.push('Lo que dicen los documentos del Drive de la obra: oficios, actas e informes.');
+  // Spec 052: con la consulta `drive_de_la_obra`. Desde la 059 (RF-50), lo que se lee es SharePoint.
+  if (m('drive')) frases.push('Lo que dicen los documentos de SharePoint de la obra: oficios, actas e informes.');
   if (m('compras')) frases.push('Las compras del grupo: qué falta aprobar, comprar o recibir.');
   else if (m('solicitudes')) frases.push('Sus solicitudes de compra y de pago, y en qué van.');
   if (m('tesoreria')) frases.push('Las solicitudes de pago y los pagos del grupo.');
@@ -849,7 +849,7 @@ const LO_QUE_LEE: Record<string, string> = {
   anulados: 'Buscando lo anulado',
   mensajes_de_whatsapp: 'Leyendo los mensajes de WhatsApp',
   // Spec 052.
-  drive_de_la_obra: 'Buscando en el Drive de la obra',
+  drive_de_la_obra: 'Buscando en los documentos de la obra',
   pedir_aclaracion: 'Preparando una pregunta',
 };
 

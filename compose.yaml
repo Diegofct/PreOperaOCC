@@ -56,6 +56,10 @@ services:
       # Spec 052. El freno del gasto: solo con `1` se leen con IA los PDF y las imágenes del
       # Drive. Apagado, los Word y los Excel se leen igual y lo demás espera en «pendiente».
       DRIVE_LECTURA_ACTIVA: ${DRIVE_LECTURA_ACTIVA:-0}
+      # Spec 059. El freno de SharePoint, aparte del del Drive: solo con `1` se leen con IA los
+      # PDF y las imágenes de SharePoint. Sin declararla aquí, el `1` del .env no llega al
+      # contenedor y el freno queda puesto sin error a la vista.
+      SHAREPOINT_LECTURA_ACTIVA: ${SHAREPOINT_LECTURA_ACTIVA:-0}
       # Spec 053. Opcional, como las otras dos: sin ella la integración del correo no entra.
       TOKEN_INTEGRACION_CORREO: ${TOKEN_INTEGRACION_CORREO:-}
       # Spec 053. El freno del gasto: solo con `1` la IA clasifica y redacta. Apagado, los

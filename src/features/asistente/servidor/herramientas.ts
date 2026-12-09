@@ -1148,7 +1148,7 @@ const NOMBRE_DEL_MODULO: Record<ModuloDeObraConsultable, string> = {
   reportes: 'Reportes',
   contrato: 'Contrato y Presupuesto',
   cumplimiento: 'Cumplimiento',
-  drive: 'Drive de la obra',
+  drive: 'SharePoint de la obra',
   vehiculos: 'Vehículos',
   personas: 'Personas',
 };
@@ -1709,20 +1709,23 @@ const documentosDelGrupoConsulta = herramienta({
  * `buscarEnElDrive`, que solo mira la obra ya autorizada aquí (`obraConsultada`) y nunca una
  * carpeta sin obra. Cada documento citado es una fuente que abre su copia (RF-24).
  *
+ * Spec 059 (RF-34, RF-36, RF-47, D12): los documentos vienen solo de SharePoint; lo que se copió
+ * del Drive no llega aquí aunque se pregunte por él (lo deja fuera `buscarEnElDrive`).
+ *
  * No estricta: la gerencia ya está en el tope de la gramática de las estrictas (ver `estricta`),
  * y la entrada la valida zod entera.
  */
 const driveDeLaObra = herramienta({
   nombre: 'drive_de_la_obra',
   descripcion:
-    'Busca en los documentos del Drive de una obra (oficios, actas, informes, planos, cuadros de cantidades) y trae los fragmentos que mejor responden, con el documento, su subcarpeta, la página y la fecha de esa versión. Úsela cuando pregunten qué dice un documento de la obra, o algo que estaría en su correspondencia o sus actas (plazos, prórrogas, aprobaciones, requerimientos). En «pregunta» van las palabras que deberían aparecer en el documento. Por defecto trae solo la versión vigente de cada documento y ninguno retirado del Drive; «versiones» y «retirados» en true solo si preguntan por versiones anteriores o por documentos que ya no están. Cite con el nombre del documento, su subcarpeta y la página; si un fragmento es de una versión vieja o de un documento retirado, dígalo. Si no trae nada, diga que el Drive de la obra no tiene eso, sin inventar.',
+    'Busca en los documentos de una obra (oficios, actas, informes, planos, cuadros de cantidades), que vienen de su SharePoint, y trae los fragmentos que mejor responden, con el documento, su subcarpeta, la página y la fecha de esa versión. Úsela cuando pregunten qué dice un documento de la obra, o algo que estaría en su correspondencia o sus actas (plazos, prórrogas, aprobaciones, requerimientos). En «pregunta» van las palabras que deberían aparecer en el documento. Por defecto trae solo la versión vigente de cada documento y ninguno retirado; «versiones» y «retirados» en true solo si preguntan por versiones anteriores o por documentos que ya no están. Cite con el nombre del documento, su subcarpeta y la página, y diga que viene de SharePoint; si es de una versión vieja o de un documento retirado, dígalo. Si no trae nada, diga que los documentos de la obra no tienen eso, sin inventar.',
   modulo: 'drive',
   estricta: false,
   entrada: z.strictObject({
     obraId: OBRA,
     pregunta: z.string().min(1).max(500).describe('Las palabras que deberían aparecer en el documento, en español.'),
     versiones: z.boolean().describe('true solo si preguntan por versiones anteriores de un documento.'),
-    retirados: z.boolean().describe('true solo si preguntan por documentos que ya no están en el Drive.'),
+    retirados: z.boolean().describe('true solo si preguntan por documentos que ya no están en su carpeta.'),
   }),
   async ejecutar({ obraId, pregunta, versiones, retirados }, alcance) {
     const obra = await obraConsultada(alcance, obraId);
@@ -1733,7 +1736,13 @@ const driveDeLaObra = herramienta({
     const fuentes = new Map<string, FuenteDeRespuesta>();
     for (const f of encontrados) {
       if (fuentes.has(f.versionId)) continue;
-      const marca = f.retirado ? ', retirado del Drive' : f.vigente ? '' : ', versión anterior';
+      const marca = [
+        'SharePoint',
+        ...(f.retirado ? ['retirado'] : []),
+        ...(f.vigente ? [] : ['versión anterior']),
+      ]
+        .map((m) => `, ${m}`)
+        .join('');
       fuentes.set(f.versionId, {
         modulo: 'drive',
         etiqueta: `${f.documento}${f.subcarpeta ? ` (${f.subcarpeta})` : ''}${marca}`,
@@ -1750,11 +1759,12 @@ const driveDeLaObra = herramienta({
           subcarpeta: f.subcarpeta || '(raíz)',
           pagina: f.pagina,
           fechaDeLaVersion: f.modificadoEnDrive.slice(0, 10),
+          origen: 'SharePoint',
           vigente: f.vigente,
           retirado: f.retirado,
           texto: f.texto,
         })),
-        ...(encontrados.length === 0 ? { nota: 'El Drive de la obra no tiene nada sobre eso: dígalo, sin inventar.' } : {}),
+        ...(encontrados.length === 0 ? { nota: 'Los documentos de la obra no tienen nada sobre eso: dígalo, sin inventar.' } : {}),
       },
       fuentes: [...fuentes.values()],
       consulto: consulta(obra.id, 'drive'),

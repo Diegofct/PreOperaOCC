@@ -18,6 +18,9 @@
  * también las viejas, y con `conRetirados` los archivos retirados del Drive; cada resultado
  * dice si es vigente y si está retirado, para que la respuesta lo marque (RF-25, RF-26).
  *
+ * Spec 059 (RF-36, RF-47, D12): solo se busca en lo de SharePoint. Los orígenes salen de
+ * `seMuestraElOrigen`, y lo del Drive no entra aunque quien llama lo pida.
+ *
  * ── La búsqueda ──
  *
  * Texto completo de Postgres en español sobre el texto normalizado (plan, «Decisiones
@@ -29,7 +32,10 @@
 import { sql } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
-import { consultaDeBusqueda, FRAGMENTOS_POR_BUSQUEDA, recortarResultados } from '@/shared/rules/drive';
+import { consultaDeBusqueda, FRAGMENTOS_POR_BUSQUEDA, ORIGENES_DE_CARPETA, recortarResultados, seMuestraElOrigen } from '@/shared/rules/drive';
+
+/** Los orígenes en que se busca (spec 059, RF-47): hoy, solo SharePoint. */
+const ORIGENES_MOSTRADOS = ORIGENES_DE_CARPETA.filter(seMuestraElOrigen);
 
 export interface OpcionesDeBusqueda {
   /** Incluir las versiones viejas, no solo la vigente (RF-25). */
@@ -88,6 +94,7 @@ export async function buscarEnElDrive(
     join drive_archivos a on a.id = v.archivo_id
     join drive_carpetas c on c.id = a.carpeta_id
     where c.obra_id = ${obraId}
+      and c.origen in (${sql.join(ORIGENES_MOSTRADOS.map((o) => sql`${o}`), sql`, `)})
       and v.estado = 'leido'
       and f.buscable @@ q.consulta
       and (${opciones.conRetirados === true}::boolean or a.retirado_en is null)

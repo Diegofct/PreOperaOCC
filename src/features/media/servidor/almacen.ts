@@ -2,7 +2,8 @@
  * La puerta del almacén de archivos. **El único módulo que sabe que hay R2.**
  *
  * Todo lo demás —el endpoint que recibe del celular, el que sirve al panel—
- * habla con `guardar` y `leer` y no tiene ni idea de dónde acaban los bytes. Es
+ * habla con `guardar` y `leer` (y, solo el script que borra lo copiado del
+ * Drive, con `borrar`; spec 059) y no tiene ni idea de dónde acaban los bytes. Es
  * deliberado: el almacén se eligió entre tres opciones (R2, el disco del VPS de
  * Hostinger, otro proveedor S3) y la decisión podría revisarse. Con esta puerta,
  * cambiarla es reescribir este archivo; sin ella, sería buscar llamadas
@@ -178,4 +179,27 @@ export async function leer(clave: string): Promise<ArchivoLeido | null> {
     contenido: new Uint8Array(await respuesta.arrayBuffer()),
     mime: respuesta.headers.get('content-type') ?? 'application/octet-stream',
   };
+}
+
+/**
+ * Spec 059 (RF-46, D12): borra una copia. Es la **única** baja física del almacén y existe solo
+ * para la excepción del principio 4 de la constitución: las copias de una fuente externa que se
+ * deja de usar (hoy, lo copiado del Google Drive, que sigue en el Drive del consorcio). Lo que
+ * capturan las personas en Kontrola —firmas, fotos, documentos— no pasa nunca por aquí.
+ *
+ * Un 404 cuenta como borrado: si el script de borrado se corta y se vuelve a correr, la copia
+ * que ya no está no lo detiene. R2, como S3, también responde 204 a una clave que no existe.
+ * Cualquier otra respuesta lanza un error, y quien llama no sigue con la base.
+ */
+export async function borrar(clave: string): Promise<void> {
+  const { base, credenciales } = configuracion();
+  const url = `${base}/${clave}`;
+
+  const cabeceras = await firmarPeticion({ metodo: 'DELETE', url }, credenciales);
+  const respuesta = await fetch(url, { method: 'DELETE', headers: cabeceras });
+
+  if (respuesta.ok || respuesta.status === 404) return;
+
+  console.error('[almacen] R2 rechazó el borrado:', respuesta.status, await respuesta.text());
+  throw new Error(`El almacén respondió ${respuesta.status} al borrar ${clave}.`);
 }

@@ -1,31 +1,37 @@
 /**
- * El Drive de la obra en el panel (spec 052, RF-29 a RF-35, RF-41).
+ * Los documentos de la obra en el panel: su carpeta de SharePoint (spec 052, RF-29 a RF-35, RF-41;
+ * spec 059, RF-38, RF-41, RF-49, RF-50). La ruta y los nombres de código siguen siendo `drive`,
+ * porque así nació el módulo; lo que se lee en la pantalla dice siempre «SharePoint».
  *
  * Es la vista de lo que n8n trajo de la carpeta del consorcio: no se sube ni se borra nada aquí,
- * porque el Drive es del consorcio y Kontrola solo lo copia y lo lee. Por eso no hay botón en el
+ * porque la carpeta es del consorcio y Kontrola solo la copia y la lee. Por eso no hay botón en el
  * encabezado; la única acción es «Volver a leer» lo que no se pudo leer (RF-33).
  *
  * ── Lo que se ve ──
  *
- *  - La carpeta y su **última entrega** (RF-34), con un aviso si pasó más de media hora: n8n
- *    entrega cada 5 minutos, y una lista que deja de cambiar parece al día aunque no lo esté.
+ *  - La carpeta y su **última entrega** (RF-34, RF-41), con un aviso si pasó más de media hora:
+ *    n8n entrega cada 5 minutos, y una lista que deja de cambiar parece al día aunque no lo esté.
  *  - Las **cifras** por estado, de toda la carpeta, no de lo que se está buscando.
  *  - El **buscador** (RF-31) busca en el servidor, porque el contenido no viaja a la pantalla: se
  *    espera a que se deje de escribir, para no pedir la lista en cada letra.
  *  - Una **tarjeta por documento**, a lo ancho, porque el resumen es un párrafo (RF-30). Cómo se
  *    abre cada copia lo decide la regla (`comoSeAbre`): el navegador muestra PDF, imágenes y
- *    texto; Word y Excel se descargan; lo que pasa de 50 MB se abre en el Drive (RF-41). Las
+ *    texto; Word y Excel se descargan; lo que pasa de 50 MB se abre en SharePoint (RF-41). Las
  *    versiones viejas se abren igual (RF-32), desde su propia lista dentro de la tarjeta.
  *
  * Quién ve esta pantalla lo decide el menú de la obra y, de verdad, la ruta del servidor (RF-36,
  * RF-37).
  *
- * ── Una obra sin carpeta (RF-8 a RF-10) ──
+ * ── Una obra sin carpeta (RF-8 a RF-10; spec 059, RF-49) ──
  *
  * La carpeta nace sola en Kontrola con la primera entrega de n8n, sin obra; asociarla es de la
- * gerencia (`activar`), y aquí se le ofrece desde la obra misma: «Conectar carpeta», con las que
- * todavía no tienen obra. Los demás ven solo que la obra no tiene carpeta y quién la conecta. El
- * servidor responde 409 si la obra ya tenía otra, y ese motivo sale en el aviso.
+ * gerencia (`activar`), y aquí se le ofrece desde la obra misma: «Conectar carpeta de SharePoint»,
+ * con las que todavía no tienen obra. Los demás ven la lista vacía con el aviso de que los
+ * documentos llegan desde SharePoint. El servidor responde 409 si la obra ya tenía otra, y ese
+ * motivo sale en el aviso.
+ *
+ * Desde la spec 059 (D12) lo copiado del Drive anterior no se muestra en ninguna parte: no hay
+ * etiqueta de origen (RF-39 quedó obsoleto), porque todo lo que se ve viene de SharePoint.
  */
 import { useCallback, useEffect, useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
@@ -121,8 +127,8 @@ export default function PantallaDrive() {
 
   return (
     <MarcoPantalla
-      titulo="Drive"
-      descripcion="Los documentos de la carpeta del Drive de la obra, copiados y leídos para buscarlos y para el asistente."
+      titulo="SharePoint"
+      descripcion="Los documentos de la carpeta de SharePoint de la obra, copiados y leídos para buscarlos y para el asistente."
       cargando={completa.cargando}
       error={completa.error ?? buscando.error}
       exigeObra
@@ -130,25 +136,25 @@ export default function PantallaDrive() {
       {!lista.carpeta ? (
         <ListaVacia
           vacio={{
-            texto: 'Esta obra todavía no tiene una carpeta del Drive conectada. La conecta la gerencia.',
+            texto: 'Los documentos de esta obra llegan desde SharePoint, y todavía no tiene carpeta conectada. La conecta la gerencia.',
             icono: '—',
-            accion: puedeConectar ? <Boton titulo="Conectar carpeta" onPress={() => setConectando(true)} /> : undefined,
+            accion: puedeConectar ? <Boton titulo="Conectar carpeta de SharePoint" onPress={() => setConectando(true)} /> : undefined,
           }}
         />
       ) : (
         <>
           <View style={estilos.carpeta}>
-            <Text style={estilos.carpetaNombre}>{`Carpeta «${lista.carpeta.nombre}»`}</Text>
-            <Text style={estilos.apoyo}>
-              {lista.carpeta.ultimaEntregaEn
-                ? `Última entrega de n8n: ${fechaHora(lista.carpeta.ultimaEntregaEn)}, con ${lista.carpeta.archivosEnLaUltimaEntrega ?? 0} archivos.`
-                : 'Todavía no ha llegado ninguna entrega de n8n.'}
-            </Text>
+              <Text style={estilos.carpetaNombre}>{`Carpeta de SharePoint «${lista.carpeta.nombre}»`}</Text>
+              <Text style={estilos.apoyo}>
+                {lista.carpeta.ultimaEntregaEn
+                  ? `Última entrega de n8n: ${fechaHora(lista.carpeta.ultimaEntregaEn)}, con ${lista.carpeta.archivosEnLaUltimaEntrega ?? 0} archivos.`
+                  : 'Todavía no ha llegado ninguna entrega de n8n.'}
+              </Text>
           </View>
           {entregaAtrasada(lista.carpeta.ultimaEntregaEn, abiertaEn) ? (
             <Aviso tono="info">
-              No llega una entrega del Drive desde hace más de media hora: puede que la integración de n8n se haya detenido. Lo que
-              cambió en el Drive desde entonces todavía no está aquí.
+              No llega una entrega de SharePoint desde hace más de media hora: puede que la integración de n8n se haya detenido. Lo
+              que cambió en SharePoint desde entonces todavía no está aquí.
             </Aviso>
           ) : null}
 
@@ -156,7 +162,7 @@ export default function PantallaDrive() {
             <Cifra titulo="Leídos" valor={String(cuantos('leido'))} tono="bueno" />
             <Cifra titulo="Leyendo" valor={String(cuantos('leyendo'))} />
             <Cifra titulo="No se pudo leer" valor={String(cuantos('no_se_pudo'))} tono={cuantos('no_se_pudo') > 0 ? 'malo' : 'neutro'} />
-            <Cifra titulo="Retirados del Drive" valor={String(cuantos('retirado'))} />
+            <Cifra titulo="Retirados de SharePoint" valor={String(cuantos('retirado'))} />
           </Cifras>
 
           <BarraDeListado
@@ -217,7 +223,7 @@ function VentanaDeConectar({
   const [enviando, setEnviando] = useState(false);
 
   return (
-    <Modal titulo="Conectar una carpeta del Drive" onCerrar={alCerrar} angosta>
+    <Modal titulo="Conectar una carpeta de SharePoint" onCerrar={alCerrar} angosta>
       <View style={estilos.ventana} key={obraId}>
         {carpetas.error ? <Aviso tono="error">{carpetas.error}</Aviso> : null}
         {carpetas.cargando ? (
@@ -229,7 +235,7 @@ function VentanaDeConectar({
         ) : (
           <>
             <Text style={estilos.apoyo}>
-              Sus documentos los verán quienes ven esta obra. Una obra tiene una sola carpeta del Drive.
+              Sus documentos los verán quienes ven esta obra. Una obra tiene una sola carpeta de SharePoint.
             </Text>
             <Selector
               etiqueta="Carpeta"
@@ -259,7 +265,7 @@ function VentanaDeConectar({
   );
 }
 
-/** Los botones de una versión: abrir o descargar su copia, o abrirla en el Drive (RF-32, RF-41). */
+/** Los botones de una versión: abrir o descargar su copia, o abrirla en SharePoint (RF-32, RF-41). */
 function BotonesDeLaVersion({
   documento: d,
   version,
@@ -272,7 +278,9 @@ function BotonesDeLaVersion({
   const como = comoSeAbre({ mediaId: version.mediaId, mime: d.mime, nombre: d.nombre, enlace: d.enlace });
   if (como === 'drive' && d.enlace) {
     const enlace = d.enlace;
-    return <Boton titulo="Abrir en el Drive" tono={tono} onPress={() => abrirEnOtraPestana(enlace)} />;
+    return (
+      <Boton titulo="Abrir en SharePoint" tono={tono} onPress={() => abrirEnOtraPestana(enlace)} />
+    );
   }
   if (!version.mediaId || !como) return null;
   const mediaId = version.mediaId;
@@ -309,9 +317,13 @@ function TarjetaDelDrive({
       <View style={estilos.documento}>
         <View style={estilos.cabeza}>
           <Text style={estilos.nombre}>{d.nombre}</Text>
-          <Etiqueta tono={marca.tono}>{`${marca.simbolo} ${d.estado.texto}`}</Etiqueta>
+          <View style={estilos.etiquetas}>
+            <Etiqueta tono={marca.tono}>{`${marca.simbolo} ${d.estado.texto}`}</Etiqueta>
+          </View>
         </View>
-        <Text style={estilos.apoyo}>{`${d.subcarpeta || 'Raíz de la carpeta'} · modificado en el Drive el ${fechaHora(d.modificadoEnDrive)}`}</Text>
+        <Text style={estilos.apoyo}>
+          {`${d.subcarpeta || 'Raíz de la carpeta'} · modificado en SharePoint el ${fechaHora(d.modificadoEnDrive)}`}
+        </Text>
         {d.resumen ? <Text style={estilos.resumen}>{d.resumen}</Text> : null}
 
         <Acciones>
@@ -350,6 +362,7 @@ const estilos = StyleSheet.create({
   lista: { gap: Spacing.three },
   documento: { gap: Spacing.two },
   cabeza: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: Spacing.two },
+  etiquetas: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.one },
   nombre: { flexShrink: 1, fontFamily: FuentePanel.texto, fontSize: TextoPanel.cuerpo, fontWeight: '700', color: Panel.texto },
   resumen: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.cuerpo, lineHeight: TextoPanel.cuerpo * 1.5, color: Panel.texto },
   versiones: { gap: Spacing.two, paddingTop: Spacing.two, borderTopWidth: 1, borderTopColor: Panel.borde },

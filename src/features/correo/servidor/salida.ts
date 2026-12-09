@@ -53,7 +53,7 @@ async function cerrarSinConfirmar() {
     );
 }
 
-/** El nombre de cada archivo adjunto: el del Drive o el de Documentos (RF-48). */
+/** El nombre de cada archivo adjunto: el de SharePoint (o el del Drive, si salió antes de la spec 059) o el de Documentos (RF-48). */
 export async function nombresDeLosAdjuntos(ids: string[]): Promise<Map<string, { nombre: string; mime: string }>> {
   if (ids.length === 0) return new Map();
   const filas = await baseServidor().execute<{ id: string; nombre: string | null; mime: string }>(sql`

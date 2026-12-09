@@ -21,9 +21,11 @@
  *
  * ── El freno ──
  *
- * Sin `DRIVE_LECTURA_ACTIVA=1`, o sin `ANTHROPIC_API_KEY`, los PDF y las imágenes **se dejan
- * como están** y no se resume nada; el pulso lo dice. Word, Excel y texto se leen igual,
- * porque no cuestan (riesgo 2 del plan).
+ * Cada origen tiene el suyo (spec 059, RF-23): `DRIVE_LECTURA_ACTIVA` para lo que quedó del Drive
+ * y `SHAREPOINT_LECTURA_ACTIVA` para SharePoint, y se mira **por versión**, según su carpeta. Sin
+ * su variable en 1, o sin `ANTHROPIC_API_KEY`, los PDF y las imágenes **se dejan como están** y
+ * no se resume nada de ese origen; el pulso lo dice. Word, Excel y texto se leen igual, porque no
+ * cuestan (riesgo 2 del plan de la 052).
  *
  * ── Las fallas (RF-15, RF-16) ──
  *
@@ -48,11 +50,11 @@
  *
  * Solo servidor.
  */
-import { and, asc, eq, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { uuidv7 } from 'uuidv7';
 
 import { baseServidor } from '@/db/servidor/cliente';
-import { driveArchivos, driveFragmentos, driveVersiones, media } from '@/db/servidor/esquema';
+import { driveArchivos, driveCarpetas, driveFragmentos, driveVersiones, media } from '@/db/servidor/esquema';
 import { leer } from '@/features/media/servidor/almacen';
 import { clienteDeIa } from '@/features/servidor/ia';
 import {
@@ -60,12 +62,15 @@ import {
   CORTADA_DESPUES_DE_MS,
   despuesDeUnaFalla,
   fragmentar,
-  lecturaConIaActiva,
+  frenoDelOrigen,
   lecturaCortada,
   MOTIVO_SIN_TEXTO,
   quedaTiempoEnElPulso,
   seLeeSinIa,
+  seMuestraElOrigen,
   textoParaResumir,
+  ORIGENES_DE_CARPETA,
+  type OrigenDeCarpeta,
   type PaginaLeida,
 } from '@/shared/rules/drive';
 import { normalizar } from '@/shared/rules/texto';
@@ -160,17 +165,21 @@ export interface ResultadoDelPulso {
   sinIa?: string;
 }
 
-/** Por qué no se puede usar la IA ahora, o `null` si se puede. */
-function motivoSinIa(): string | null {
-  if (!lecturaConIaActiva(process.env.DRIVE_LECTURA_ACTIVA)) {
-    return 'La lectura con IA del Drive está apagada (DRIVE_LECTURA_ACTIVA): los PDF y las imágenes esperan en «pendiente», y no se resume.';
-  }
-  if (!clienteDeIa()) return 'Falta ANTHROPIC_API_KEY: los PDF y las imágenes esperan en «pendiente», y no se resume.';
-  return null;
+/** Por qué no se puede usar la IA ahora para cada origen, o `null` si se puede (spec 059, RF-23). */
+type SinIaPorOrigen = Record<OrigenDeCarpeta, string | null>;
+
+function motivosSinIa(): SinIaPorOrigen {
+  const sinLlave = clienteDeIa() ? null : 'Falta ANTHROPIC_API_KEY: los PDF y las imágenes esperan en «pendiente», y no se resume.';
+  // Los nombres de las variables viven aquí, en el servidor; la regla recibe solo los valores (T11).
+  const entorno = { drive: process.env.DRIVE_LECTURA_ACTIVA, sharepoint: process.env.SHAREPOINT_LECTURA_ACTIVA };
+  return {
+    drive: frenoDelOrigen('drive', entorno) ?? sinLlave,
+    sharepoint: frenoDelOrigen('sharepoint', entorno) ?? sinLlave,
+  };
 }
 
 /** Paso 1: leer lo pendiente y retomar lo cortado. */
-async function leerLoPendiente(inicio: number, sinIa: string | null, cuenta: ResultadoDelPulso) {
+async function leerLoPendiente(inicio: number, sinIaPorOrigen: SinIaPorOrigen, cuenta: ResultadoDelPulso) {
   const db = baseServidor();
   const hace10Minutos = sql`now() - make_interval(secs => ${CORTADA_DESPUES_DE_MS / 1000})`;
   const candidatas = await db
@@ -183,9 +192,11 @@ async function leerLoPendiente(inicio: number, sinIa: string | null, cuenta: Res
       nombre: driveArchivos.nombre,
       clave: media.claveR2,
       mimeDeLaCopia: media.mime,
+      origen: driveCarpetas.origen,
     })
     .from(driveVersiones)
     .innerJoin(driveArchivos, eq(driveArchivos.id, driveVersiones.archivoId))
+    .innerJoin(driveCarpetas, eq(driveCarpetas.id, driveArchivos.carpetaId))
     .innerJoin(media, eq(media.id, driveVersiones.mediaId))
     .where(
       and(
@@ -205,7 +216,8 @@ async function leerLoPendiente(inicio: number, sinIa: string | null, cuenta: Res
   for (const version of candidatas) {
     if (!quedaTiempoEnElPulso(inicio, Date.now())) break;
     const clase = claseDeArchivoDelDrive(version.mime, version.nombre);
-    if (sinIa && !seLeeSinIa(clase)) continue;
+    // Spec 059 (RF-24): el freno es el del origen de su carpeta; lo que se lee sin IA, se lee igual.
+    if (sinIaPorOrigen[version.origen] && !seLeeSinIa(clase)) continue;
 
     // Una lectura cortada cuenta como un intento pasajero: si ya era el tercero, no se retoma.
     let intentos = version.intentos;
@@ -262,13 +274,14 @@ async function leerLoPendiente(inicio: number, sinIa: string | null, cuenta: Res
 }
 
 /** Paso 2: resumir lo leído que todavía no tiene resumen (RF-13). */
-async function resumirLoLeido(inicio: number, cuenta: ResultadoDelPulso) {
+async function resumirLoLeido(inicio: number, origenes: OrigenDeCarpeta[], cuenta: ResultadoDelPulso) {
   const db = baseServidor();
   const sinResumen = await db
     .select({ id: driveVersiones.id, nombre: driveArchivos.nombre, subcarpeta: driveArchivos.subcarpeta })
     .from(driveVersiones)
     .innerJoin(driveArchivos, eq(driveArchivos.id, driveVersiones.archivoId))
-    .where(and(eq(driveVersiones.estado, 'leido'), isNull(driveVersiones.resumen)))
+    .innerJoin(driveCarpetas, eq(driveCarpetas.id, driveArchivos.carpetaId))
+    .where(and(eq(driveVersiones.estado, 'leido'), isNull(driveVersiones.resumen), inArray(driveCarpetas.origen, origenes)))
     .orderBy(asc(driveVersiones.leidoEn))
     .limit(VERSIONES_POR_PULSO);
 
@@ -294,15 +307,18 @@ async function resumirLoLeido(inicio: number, cuenta: ResultadoDelPulso) {
 /** El pulso: lee lo pendiente, retoma lo cortado y resume lo leído, durante unos 4 minutos. */
 export async function pulsoDelDrive(): Promise<ResultadoDelPulso> {
   const inicio = Date.now();
-  const sinIa = motivoSinIa();
+  const sinIaPorOrigen = motivosSinIa();
   const cuenta: ResultadoDelPulso = { leidas: 0, fallidas: 0, reintentos: 0, resumidas: 0, pendientes: 0 };
 
-  await leerLoPendiente(inicio, sinIa, cuenta);
-  if (!sinIa) await resumirLoLeido(inicio, cuenta);
+  await leerLoPendiente(inicio, sinIaPorOrigen, cuenta);
+  const conIa = ORIGENES_DE_CARPETA.filter((o) => !sinIaPorOrigen[o]);
+  if (conIa.length > 0) await resumirLoLeido(inicio, conIa, cuenta);
 
   const [{ pendientes }] = await baseServidor()
     .select({ pendientes: sql<number>`count(*)::int` })
     .from(driveVersiones)
     .where(eq(driveVersiones.estado, 'pendiente'));
-  return { ...cuenta, pendientes, ...(sinIa ? { sinIa } : {}) };
+  // Spec 059 (RF-50): a n8n solo se le nombran los frenos de lo que se muestra; el del Drive ya no frena nada.
+  const frenos = ORIGENES_DE_CARPETA.filter(seMuestraElOrigen).map((o) => sinIaPorOrigen[o]).filter((m): m is string => m !== null);
+  return { ...cuenta, pendientes, ...(frenos.length > 0 ? { sinIa: [...new Set(frenos)].join(' ') } : {}) };
 }
