@@ -228,7 +228,76 @@ Sin rutas nuevas.
 - **Permisos de Microsoft 365** (sin cambio): `Sites.Selected` recomendado, en `docs/integracion-drive.md`.
 - **Ediciones en línea y gasto** (D6, sin cambio): el freno (RF-23) lo detiene.
 
+## Cambio D13: el sitio entero (2026-12-09)
+
+**Qué cambia.** Solo el flujo de n8n y su documentación. Kontrola no se entera de que hay varias bibliotecas: recibe
+un solo inventario, de una sola carpeta (el sitio), con subcarpetas que empiezan por el nombre de cada biblioteca. Las
+reglas de la 052 (versiones, retiros, renombres, el inventario incompleto que no retira) siguen igual.
+
+**Módulos y archivos:**
+- `docs/n8n/sharepoint-de-la-obra.json`, por `scratchpad/generar-flujo-059.mjs` (RF-51 a RF-55):
+  - `Ajustes`: quedan `sitio` y `kontrola`; se quitan `biblioteca` y `carpeta`;
+  - `Sitio` → **`Bibliotecas del sitio`**: `/sites/{id}/lists?$expand=drive`, con todas las listas del sitio;
+  - **`Elegir bibliotecas`** (código): deja las bibliotecas de documentos (`list.template === 'documentLibrary'`) que
+    no estén ocultas (`list.hidden`), que no sean del sistema (`system`) y cuya dirección no sea la de una biblioteca
+    interna: `SiteAssets`, `Style Library`, `FormServerTemplates` y `SitePages`. Sale un elemento por biblioteca,
+    con su `bibliotecaId` y su nombre (RF-52, RF-53);
+  - `Toda la biblioteca`: la misma consulta `delta` paginada, una por cada biblioteca;
+  - `Armar inventario`: agrupa los elementos por `parentReference.driveId`. Arma el árbol de cada biblioteca
+    desde su raíz (el elemento con `root`), y la ruta empieza por el nombre de la biblioteca;
+  - la carpeta es `{ id: <id del sitio>, nombre: <nombre del sitio> }`;
+  - `completo` es `true` solo si cada biblioteca llegó hasta su última página sin error (RF-55);
+  - el `driveId` de cada archivo es `<bibliotecaId>|<itemId>`;
+  - `porId` guarda la biblioteca y el elemento de cada archivo, para la descarga;
+  - `Descargar de SharePoint` usa `/drives/{bibliotecaId}/items/{itemId}/content` desde `porId`, con
+    `?format=pdf` para los PowerPoint (T25);
+  - se quitan los nodos `Elegir biblioteca` y `Carpeta raíz`.
+- `docs/integracion-drive.md`: los Ajustes, la prueba y los errores, sin biblioteca ni carpeta.
+- `scripts/verificar-reglas.ts`: la prueba de la T25 se rehace sobre el flujo nuevo, y una prueba nueva corre
+  `Elegir bibliotecas` y `Armar inventario` con un sitio inventado.
+
+**Modelo de datos:** sin cambios. Ni migración, ni rutas, ni contratos.
+
+**Decisiones técnicas:**
+- **Las bibliotecas se ven como subcarpetas de una sola carpeta** → se descartó una carpeta por biblioteca. Esa salida
+  obligaba a que una obra tuviera varias carpetas, y eso toca `asociarCarpeta` (hoy 409 si ya tiene una), la lista,
+  la búsqueda y la última entrega: es un cambio del servidor para lo mismo que el flujo resuelve solo.
+- **El id de cada archivo es `<bibliotecaId>|<itemId>`** → se descartó el `itemId` solo. Graph promete que es único
+  dentro de una biblioteca, no entre bibliotecas. El compuesto cabe en los 200 caracteres del contrato y no cambia
+  entre vueltas, así que la idempotencia (RF-4) y el renombre (RF-22) siguen funcionando.
+- **Las bibliotecas se eligen por las listas del sitio** (`/lists?$expand=drive`) → se descartó `/sites/{id}/drives`.
+  Ese devuelve también las internas sin decir cuáles son; las listas traen `template`, `hidden` y `system`. Las
+  cuatro internas que no siempre vienen marcadas se excluyen además por su dirección.
+- **Una biblioteca renombrada cambia la ruta de sus archivos** (RF-54): es el renombre de subcarpeta de la 052. Una
+  borrada deja de venir y sus archivos se retiran con la misma protección de la 052: una caída de más de la mitad no
+  retira.
+
+**Impacto en la sincronización:** ninguno: no hay celular de por medio.
+
+**Contrato de API:** sin cambios. Inventario de hasta 20.000 archivos: MAG787 tiene unos 6.000, y el Drive entregó
+7.324.
+
+**Estrategia de verificación:**
+- `verificar-reglas.ts`: corre el código del flujo con un sitio inventado que tiene:
+  - dos bibliotecas de documentos, una de ellas renombrada;
+  - una oculta, una de sistema y `SiteAssets`;
+  - una lista que no es biblioteca;
+  - archivos con el mismo `itemId` en dos bibliotecas.
+
+  Comprueba que entran solo las dos, con rutas que empiezan por su nombre e ids distintos; que `completo` es `false`
+  si una biblioteca no llegó a su última página; y que la descarga usa la biblioteca de cada archivo.
+- **En el despliegue, con Graph de verdad:** importar el flujo, correrlo a mano y ver que el inventario de MAG787
+  trae las 7 bibliotecas. Después, conectar la carpeta desde el panel.
+
+**Riesgos:**
+- **Una biblioteca interna que no esté en la lista de exclusión** entraría como subcarpeta. *Se detecta:* en la
+  prueba a mano, el inventario dice qué bibliotecas trae. *Se corrige:* agregándola a la exclusión. No daña nada.
+- **La primera carga dura unos 4 días** (6.000 archivos a 60 por hora). Aceptado en la spec. Si hiciera falta,
+  se sube el lote por vuelta en `Archivos pedidos`.
+
 ## Aprobación
+
+- **Cambio D13**: spec aprobada por Diego el 2026-12-09. Este plan está pendiente de su revisión.
 
 - **Aprobado por Diego el 2026-12-09.** Al aprobarlo:
   - confirmó que los borradores de correo viejos reciben el mismo trato que el asistente (RF-48b, ya en la spec);

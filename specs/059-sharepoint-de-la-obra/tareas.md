@@ -276,6 +276,37 @@ en verde.
       Hecho cuando: la prueba pasa; `simular-059.mjs` muestra un `.pptx` con mime PDF y la dirección con
       `format=pdf`, y un `.docx` sin cambios; y los tres comandos están en verde. Graph de verdad se prueba en el
       despliegue.
+> **Cambio D13 (2026-12-09): el sitio entero.** La T23 ya validó todo lo anterior. La T26 a la T28 cubren RF-51 a
+> RF-55; los números no se reordenan.
+
+- [x] T26. El flujo recorre todas las bibliotecas de documentos del sitio, con su prueba. (RF-51 a RF-55, RF-9)
+      - Primero la prueba en `verificar-reglas.ts`. Corre `Elegir bibliotecas` y `Armar inventario` del JSON con un
+        sitio inventado:
+        - dos bibliotecas de documentos, una de ellas renombrada;
+        - una oculta, una de sistema y `SiteAssets`;
+        - una lista que no es biblioteca;
+        - el mismo `itemId` en las dos bibliotecas.
+
+        Exige que entren solo las dos, con rutas que empiezan por su nombre e ids `<bibliotecaId>|<itemId>` distintos;
+        `completo: false` si una biblioteca no llega a su última página; y que la descarga use la biblioteca de cada
+        archivo, con `?format=pdf` para un PowerPoint. La prueba de la T25 se adapta al flujo nuevo, con su nota.
+      - Después, el generador (`scratchpad/generar-flujo-059.mjs`) y el JSON, como dice el plan, «Cambio D13».
+      Hecho cuando: la prueba falla antes y pasa después; `comprobar-flujo-059.mjs` da OK; un simulador con el sitio
+      inventado muestra las rutas y las descargas; y los tres comandos están en verde.
+- [x] T27. La documentación del flujo nuevo. (RF-51 a RF-53)
+      - `docs/integracion-drive.md`: el paso 3 (Ajustes: solo `sitio` y `kontrola`), el paso 4 (los errores sin
+        biblioteca ni carpeta, y que la respuesta del inventario dice qué bibliotecas trajo) y «qué hace el flujo»
+        (todas las bibliotecas, las que no entran y la primera carga de unos 4 días).
+      - `docs/despliegue.md`, paso 6 de la 059: el sitio en vez de la carpeta.
+      Hecho cuando: ninguno de los dos documentos pide una biblioteca o una carpeta para SharePoint (la prueba de la
+      T21 lo vigila), y los tres comandos están en verde.
+- [x] T28. Validación de RF-51 a RF-55, y en el despliegue, la prueba con Graph de verdad. (RF-51 a RF-55)
+      - RF por RF con la prueba de la T26.
+      - En el despliegue, con Diego: registrar la aplicación de Microsoft 365, importar el flujo, correrlo a mano y ver
+        que el inventario de MAG787 trae las 7 bibliotecas y nada más; después, conectar la carpeta en el panel.
+      Hecho cuando: los RF nuevos tienen su comprobación con resultado, los tres comandos están en verde, y la spec
+      vuelve a quedar Cumplida.
+
 - [x] T23. Validación final: recorrido RF por RF de la spec + demo manual (reemplaza a la T10). (Todos)
       - Los pasos de los criterios de finalización, con el script que hace de n8n y la sesión de Gerencia de Diego.
       - La prueba con SharePoint de verdad y el borrado en producción quedan para el despliegue, con Diego.
@@ -759,3 +790,58 @@ en verde.
     - el Word de prueba con 2 versiones.
 
     Nada se aprobó ni se envió.
+- **T26 (2026-12-09), hecha:**
+  - **Pruebas primero:** «059/RF-51 a RF-55 (T26)», y la de la T25 rehecha como «059/RF-9 (T25, cambiado en la T26)». Comparten el ayudante `flujoDeSharePoint()`, que corre los nodos del JSON como n8n. Fallaron antes del cambio: el flujo viejo pedía «Carpeta raíz».
+    - **La prueba nueva exige:**
+      - Ajustes con solo `kontrola` y `sitio`;
+      - que `Elegir bibliotecas` deje solo las dos de documentos, sin la oculta, la del sistema, las cuatro internas por dirección ni la lista;
+      - una sola carpeta con el id y el nombre del sitio;
+      - rutas que empiezan por el nombre de la biblioteca;
+      - el mismo `itemId` en dos bibliotecas como dos archivos (`b!C|X1` y `b!E|X1`);
+      - `completo: false` si una biblioteca no llega a su última página o si una página falla;
+      - la descarga desde la biblioteca de cada archivo, con `?format=pdf` para el PowerPoint.
+  - **Generador (`scratchpad/generar-flujo-059.mjs`; su versión anterior quedó en `generar-flujo-059.antes-t26.mjs`):**
+    - Ajustes sin `biblioteca` ni `carpeta`.
+    - «Bibliotecas del sitio» (`/lists?$select=id,displayName,webUrl,list,system&$expand=drive($select=id)&$top=200`) y «Elegir bibliotecas» reemplazan a «Bibliotecas», «Elegir biblioteca» y «Carpeta raíz».
+    - «Toda la biblioteca» corre una vez por biblioteca (sin `executeOnce`) y pide también `root`.
+    - «Armar inventario» agrupa por `parentReference.driveId`, arma un árbol por biblioteca desde su raíz, usa ids `<bibliotecaId>|<itemId>` y cuenta las bibliotecas que llegaron a su `deltaLink`.
+    - `porId` lleva `bibliotecaId` e `itemId`, y la descarga los usa.
+    - Se actualizaron la nota del flujo y las conexiones.
+  - **Comprobado:**
+    - `comprobar-flujo-059.mjs`: OK. Ahora espera 4 nodos de Graph, porque «Carpeta raíz» ya no existe; está anotado en el script. El flujo tiene 17 nodos y llega apagado.
+    - `simular-t26.mjs` (nuevo), con las 7 bibliotecas de MAG787, «Documents» y las 4 internas: entran las 7 más «Documents», que está vacía y no trae nada, y no entran las internas. Las rutas, los ids y las descargas salen bien, incluido el PowerPoint con `?format=pdf`.
+    - `simular-059.mjs` de la T8 era del flujo viejo y ya no aplica.
+  - **Sin cambios en el servidor:** el inventario acepta hasta 20.000 archivos; MAG787 tiene unos 6.000.
+  - **Para la T28, con Graph de verdad:** confirmar que cada elemento de la consulta `delta` trae `parentReference.driveId`, incluida la raíz, y que `/lists` trae `system`. El flujo depende de las dos cosas. Si una falla, el inventario sale sin archivos o con bibliotecas de más, y se ve en la prueba a mano.
+  - **Comandos:** `verificar` 1250 en verde, `typecheck` y `lint` limpios.
+- **T27 (2026-12-09), hecha:**
+  - **Prueba primero:** «059/RF-51 a RF-53 (T27)».
+    - `integracion-drive.md`, antes del anexo, no puede nombrar `biblioteca`, `carpeta`, «Carpeta raíz», «Elegir biblioteca» ni «Bibliotecas».
+    - Debe nombrar «Elegir bibliotecas», «Bibliotecas del sitio», `SiteAssets`, «cuatro días» y «03 Ejecución/Actas».
+    - El paso 6 de `despliegue.md` debe nombrar MAG787.
+    - Falló antes del cambio.
+  - **`docs/integracion-drive.md`:**
+    - La entrada habla del sitio de la obra.
+    - «Qué hace el flujo» explica que el sitio entero llega como una sola carpeta, con las bibliotecas como subcarpetas. Dice cuáles no entran y por qué el id lleva la biblioteca, y que un corte en cualquier biblioteca no retira nada.
+    - La primera carga de MAG787 tarda unos cuatro días.
+    - «Lo que hace falta» pide solo el sitio.
+    - Paso 3: el ejemplo es MAG787, los Ajustes ya no tienen `biblioteca` ni `carpeta`, la lista de nodos es la nueva, y la regla es «una obra, un sitio».
+    - Paso 4: los errores de «Elegir bibliotecas» y la revisión de qué bibliotecas entraron. En MAG787 son las 7 y «Documents». Si se cuela una interna, se agrega a `INTERNAS`.
+  - **`docs/despliegue.md`, paso 6:** Ajustes con solo el sitio de MAG787, la carpeta «MAG787» que se conecta desde el panel y los cuatro días. El archivo es CRLF y se editó respetándolo.
+  - **Comandos:** `verificar` 1251 en verde, `typecheck` y `lint` limpios.
+- **T28 (2026-12-09), validación del cambio D13:**
+
+  | RF | Qué lo cubre | Resultado |
+  | --- | --- | --- |
+  | RF-51 | `verificar-reglas.ts:26420`: una sola carpeta con el id y el nombre del sitio, cada biblioteca como primera subcarpeta («03 Ejecución/Actas»), ids `<biblioteca>\|<elemento>` distintos para el mismo elemento en dos bibliotecas, Ajustes solo con `sitio` y `kontrola`. Además `simular-t26.mjs` con las bibliotecas de MAG787. | verde |
+  | RF-52 | `:26420`: «Elegir bibliotecas» decide en cada vuelta a partir de lo que el sitio tiene, sin lista guardada, así que una biblioteca nueva entra en la vuelta siguiente. | verde |
+  | RF-53 | `:26420`: no entran la oculta, la del sistema, las cuatro internas (por dirección) ni la lista. `simular-t26.mjs`: no entran Form Templates, Site Assets, Style Library ni Site Pages. | verde (pendiente de confirmar con Graph de verdad) |
+  | RF-54 | `rf54.mjs` (scratchpad): una biblioteca renombrada conserva los ids y cambia la ruta; una borrada deja de venir con `completo: true`. Kontrola lo trata con lo de la 052: el renombre en `:23753` (`renombrados`) y el retiro en `:23879`, con la protección de la caída de más de la mitad en `:23892`. | verde |
+  | RF-55 | `:26420`: `completo: false` si una biblioteca no llega a su `deltaLink` o una página falla. Que eso no retire nada lo prueba `:23892`. | verde |
+
+  - Además, RF-9 (PowerPoint como PDF) se rehízo sobre el flujo nuevo (`:26394`), y la documentación tiene su prueba (`:26477`).
+  - **Alcance:** solo cambiaron el flujo de n8n (su generador y el JSON), las dos guías y las pruebas. Ni servidor, ni base, ni panel. Fuera de alcance sigue fuera: no se puede escoger una carpeta ni algunas bibliotecas, y el flujo solo lee.
+  - **Constitución:** sin choque. No se borra nada nuevo, y lo de SharePoint solo se lee.
+  - **Comandos:** `verificar` 1251 correctas, `typecheck` y `lint` limpios (salida al cerrar la T28).
+  - **Pendiente de demo, en el despliegue y con Diego:** registrar la aplicación de Microsoft 365, importar el flujo con `sitio = https://grupohs.sharepoint.com/sites/MAG787`, correrlo a mano y ver en «Elegir bibliotecas» que entran las 7 y «Documents», y nada más. En «Armar inventario», confirmar que cada elemento trae `parentReference.driveId`, raíz incluida; si no, el inventario sale vacío. Después, conectar la carpeta «MAG787» a Magdalena en el panel.
+  - **Veredicto:** la 059 vuelve a quedar **Cumplida**, con el cambio D13.

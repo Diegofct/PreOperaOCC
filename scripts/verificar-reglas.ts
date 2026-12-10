@@ -26354,44 +26354,138 @@ prueba('059/RF-20, RF-50 (T24): lo que ve la persona dice SharePoint, no Drive',
   assert.match(readFileSync('src/features/drive/servidor/leer.ts', 'utf8'), /const frenos = ORIGENES_DE_CARPETA\.filter\(seMuestraElOrigen\)/);
 });
 
-prueba('059/RF-9 (T25): los PowerPoint llegan de n8n convertidos a PDF', () => {
-  // Se corre el código del flujo tal como lo correría n8n, con una biblioteca inventada.
-  interface NodoDelFlujo { name: string; parameters: Record<string, unknown> }
-  const flujo = JSON.parse(readFileSync('docs/n8n/sharepoint-de-la-obra.json', 'utf8')) as { nodes: NodoDelFlujo[] };
-  const nodo = (nombre: string) => flujo.nodes.find((n) => n.name === nombre)!.parameters;
-  const datos: Record<string, unknown> = { 'Carpeta raíz': { id: 'R', name: 'Obra' }, 'Elegir biblioteca': { bibliotecaId: 'b!X' } };
-  const $ = (k: string) => ({ first: () => ({ json: datos[k] }) });
-  const archivo = (id: string, name: string, mimeType: string) =>
-    ({ id, name, parentReference: { id: 'R' }, file: { mimeType }, lastModifiedDateTime: '2026-12-09T10:00:00Z', size: 100 });
-  const pagina = { value: [
-    archivo('p1', 'Comité de obra.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'),
-    archivo('p2', 'Avance 2019.ppt', 'application/vnd.ms-powerpoint'),
-    archivo('p3', 'Presentación vieja.PPT', 'application/octet-stream'),
-    archivo('w1', 'Acta 12.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
-  ], '@odata.deltaLink': 'y' };
-  const $input = { all: () => [{ json: pagina }] };
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  const armar = new Function('$', '$input', String(nodo('Armar inventario').jsCode)) as (...a: unknown[]) => [{ json: {
-    inventario: { archivos: { driveId: string; nombre: string; mime: string }[] }; porId: Record<string, { mime: string; convertir: boolean }> } }];
-  const [{ json: r }] = armar($, $input);
-  const mimeDe = (id: string) => r.inventario.archivos.find((a) => a.driveId === id)!.mime;
+/** Corre los nodos de código y las direcciones del flujo de SharePoint (T25, T26), como lo haría n8n. */
+interface NodoDelFlujoSp { name: string; parameters: Record<string, unknown> }
+function flujoDeSharePoint() {
+  const flujo = JSON.parse(readFileSync('docs/n8n/sharepoint-de-la-obra.json', 'utf8')) as { nodes: NodoDelFlujoSp[] };
+  const nodo = (nombre: string) => {
+    const encontrado = flujo.nodes.find((n) => n.name === nombre);
+    assert.ok(encontrado, 'falta el nodo ' + nombre);
+    return encontrado.parameters;
+  };
+  const correr = <T,>(nombre: string, datos: Record<string, unknown[]>, entrada: unknown[]) => {
+    const $ = (k: string) => ({ first: () => ({ json: datos[k][0] }), all: () => datos[k].map((json) => ({ json })) });
+    const $input = { all: () => entrada.map((json) => ({ json })), first: () => ({ json: entrada[0] }) };
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    return (new Function('$', '$input', String(nodo(nombre).jsCode)) as (...a: unknown[]) => { json: T }[])($, $input).map((i) => i.json);
+  };
+  const descarga = (item: object) => {
+    // eslint-disable-next-line @typescript-eslint/no-implied-eval
+    const evaluar = new Function('$json', 'return ' + String(nodo('Descargar de SharePoint').url).slice(3, -2)) as (j: object) => string;
+    return evaluar(item);
+  };
+  return { nodo, correr, descarga };
+}
+
+interface InventarioDelFlujoSp {
+  inventario: { carpeta: { id: string; nombre: string }; completo: boolean; archivos: { driveId: string; nombre: string; ruta: string; mime: string }[] };
+  porId: Record<string, { mime: string; convertir: boolean; bibliotecaId: string; itemId: string }>;
+}
+
+/** Una página de la consulta `delta` de una biblioteca: su raíz y los elementos dados. */
+const paginaDelta = (bibliotecaId: string, elementos: object[], ultima = true) => ({
+  value: [{ id: 'ROOT', name: 'root', root: {}, folder: {}, parentReference: { driveId: bibliotecaId } }, ...elementos],
+  ...(ultima ? { '@odata.deltaLink': 'https://graph.microsoft.com/v1.0/drives/' + bibliotecaId + '/root/delta?token=x' } : { '@odata.nextLink': 'siguiente' }),
+});
+const archivoSp = (bibliotecaId: string, id: string, name: string, padre: string, mimeType: string) =>
+  ({ id, name, parentReference: { id: padre, driveId: bibliotecaId }, file: { mimeType }, lastModifiedDateTime: '2026-12-09T10:00:00Z', size: 100 });
+const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
+prueba('059/RF-9 (T25, cambiado en la T26): los PowerPoint llegan de n8n convertidos a PDF', () => {
+  const { correr, descarga } = flujoDeSharePoint();
+  const datos = { Sitio: [{ id: 'sitio-1', displayName: 'Obra' }], 'Elegir bibliotecas': [{ bibliotecaId: 'b!X', biblioteca: 'Documentos' }] };
+  const [r] = correr<InventarioDelFlujoSp>('Armar inventario', datos, [paginaDelta('b!X', [
+    archivoSp('b!X', 'p1', 'Comité de obra.pptx', 'ROOT', PPTX),
+    archivoSp('b!X', 'p2', 'Avance 2019.ppt', 'ROOT', 'application/vnd.ms-powerpoint'),
+    archivoSp('b!X', 'p3', 'Presentación vieja.PPT', 'ROOT', 'application/octet-stream'),
+    archivoSp('b!X', 'w1', 'Acta 12.docx', 'ROOT', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+  ])]);
+  const mimeDe = (id: string) => r.inventario.archivos.find((a) => a.driveId === 'b!X|' + id)!.mime;
   for (const id of ['p1', 'p2', 'p3']) {
     assert.equal(mimeDe(id), 'application/pdf', id);
-    assert.deepEqual([r.porId[id].mime, r.porId[id].convertir], ['application/pdf', true], id);
+    assert.deepEqual([r.porId['b!X|' + id].mime, r.porId['b!X|' + id].convertir], ['application/pdf', true], id);
   }
   // El nombre se queda como en SharePoint; el Word no cambia.
-  assert.equal(r.inventario.archivos.find((a) => a.driveId === 'p1')!.nombre, 'Comité de obra.pptx');
+  assert.equal(r.inventario.archivos.find((a) => a.driveId === 'b!X|p1')!.nombre, 'Comité de obra.pptx');
   assert.equal(mimeDe('w1'), 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-  assert.equal(r.porId.w1.convertir, false);
+  assert.equal(r.porId['b!X|w1'].convertir, false);
   // La descarga pide el PDF solo si va marcado.
-  const url = String(nodo('Descargar de SharePoint').url).slice(3, -2);
-  // eslint-disable-next-line @typescript-eslint/no-implied-eval
-  const direccion = new Function('$json', 'return ' + url) as (j: object) => string;
-  assert.match(direccion({ bibliotecaId: 'b!X', driveId: 'p1', convertir: true }), /\/items\/p1\/content\?format=pdf$/);
-  assert.match(direccion({ bibliotecaId: 'b!X', driveId: 'w1', convertir: false }), /\/items\/w1\/content$/);
+  assert.match(descarga({ bibliotecaId: 'b!X', itemId: 'p1', convertir: true }), /\/drives\/b!X\/items\/p1\/content\?format=pdf$/);
+  assert.match(descarga({ bibliotecaId: 'b!X', itemId: 'w1', convertir: false }), /\/drives\/b!X\/items\/w1\/content$/);
   // Kontrola lo lee como PDF por su mime, aunque el nombre diga .pptx.
   assert.equal(claseDeArchivoDelDrive('application/pdf', 'Comité de obra.pptx'), 'pdf');
   assert.match(readFileSync('docs/integracion-drive.md', 'utf8'), /PowerPoint/);
+});
+
+prueba('059/RF-51 a RF-55 (T26): el flujo trae todas las bibliotecas de documentos del sitio, como una sola carpeta', () => {
+  const { nodo, correr, descarga } = flujoDeSharePoint();
+  // Ajustes: solo el sitio y Kontrola; ya no hay biblioteca ni carpeta que escoger (RF-51).
+  const ajustes = (nodo('Ajustes').assignments as { assignments: { name: string }[] }).assignments.map((a) => a.name).sort();
+  assert.deepEqual(ajustes, ['kontrola', 'sitio']);
+  // Elegir bibliotecas: solo las de documentos, visibles, que no sean del sistema ni internas (RF-52, RF-53).
+  const base = 'https://grupohs.sharepoint.com/sites/MAG787/';
+  const lista = (id: string, displayName: string, ruta: string, extra: object = {}) =>
+    ({ id, displayName, webUrl: base + ruta, list: { template: 'documentLibrary', hidden: false }, drive: { id: 'b!' + id }, ...extra });
+  const listas = [{ value: [
+    lista('E', '03 Ejecución', '03%20Ejecucion'),
+    lista('C', '02 Contrato y anexos', '02%20Contrato'),
+    lista('O', 'Oculta', 'Oculta', { list: { template: 'documentLibrary', hidden: true } }),
+    lista('S', 'Del sistema', 'Sistema', { system: {} }),
+    lista('A', 'Activos del sitio', 'SiteAssets'),
+    lista('Y', 'Biblioteca de estilos', 'Style%20Library'),
+    lista('F', 'Plantillas de formulario', 'FormServerTemplates'),
+    lista('P', 'Páginas del sitio', 'SitePages'),
+    { id: 'T', displayName: 'Tareas', webUrl: base + 'Lists/Tareas', list: { template: 'genericList', hidden: false } },
+  ] }];
+  const bibliotecas = correr<{ bibliotecaId: string; biblioteca: string }>('Elegir bibliotecas', {}, listas);
+  assert.deepEqual(bibliotecas.map((b) => [b.bibliotecaId, b.biblioteca]), [['b!E', '03 Ejecución'], ['b!C', '02 Contrato y anexos']]);
+  // Armar inventario: una sola carpeta (el sitio), cada biblioteca es la primera subcarpeta, y el mismo
+  // itemId en dos bibliotecas son dos archivos distintos (RF-51).
+  const datos = { Sitio: [{ id: 'grupohs.sharepoint.com,1,2', displayName: 'MAG787' }], 'Elegir bibliotecas': bibliotecas };
+  const paginas = [
+    paginaDelta('b!E', [
+      { id: 'F1', name: 'Actas', folder: {}, parentReference: { id: 'ROOT', driveId: 'b!E' } },
+      archivoSp('b!E', 'X1', 'Acta 12.pdf', 'F1', 'application/pdf'),
+      archivoSp('b!E', 'P1', 'Comité.pptx', 'ROOT', PPTX),
+    ]),
+    paginaDelta('b!C', [archivoSp('b!C', 'X1', 'Contrato.pdf', 'ROOT', 'application/pdf')]),
+  ];
+  const [r] = correr<InventarioDelFlujoSp>('Armar inventario', datos, paginas);
+  assert.deepEqual(r.inventario.carpeta, { id: 'grupohs.sharepoint.com,1,2', nombre: 'MAG787' });
+  assert.equal(r.inventario.completo, true);
+  assert.deepEqual(r.inventario.archivos.map((a) => [a.driveId, a.ruta]).sort(), [
+    ['b!C|X1', '02 Contrato y anexos'],
+    ['b!E|P1', '03 Ejecución'],
+    ['b!E|X1', '03 Ejecución/Actas'],
+  ]);
+  // RF-55: si una biblioteca no llega a su última página, o una falla, no se retira nada.
+  const sinFin = [paginas[0], paginaDelta('b!C', [], false)];
+  assert.equal(correr<InventarioDelFlujoSp>('Armar inventario', datos, sinFin)[0].inventario.completo, false);
+  assert.equal(correr<InventarioDelFlujoSp>('Armar inventario', datos, [paginas[0], { error: { message: 'x' } }])[0].inventario.completo, false);
+  // La descarga usa la biblioteca de cada archivo, y el PowerPoint pide el PDF (T25).
+  const pedidos = correr<{ driveId: string; bibliotecaId: string; itemId: string; convertir: boolean }>(
+    'Archivos pedidos',
+    { 'Armar inventario': [r] },
+    [{ pedir: [{ driveId: 'b!C|X1', modificadoEn: 'x' }, { driveId: 'b!E|P1', modificadoEn: 'x' }, { driveId: 'no-existe' }] }],
+  );
+  assert.deepEqual(pedidos.map((p) => descarga(p).replace('https://graph.microsoft.com/v1.0', '')), [
+    '/drives/b!C/items/X1/content',
+    '/drives/b!E/items/P1/content?format=pdf',
+  ]);
+});
+
+prueba('059/RF-51 a RF-53 (T27): la documentación del flujo pide solo el sitio', () => {
+  const integracion = readFileSync('docs/integracion-drive.md', 'utf8');
+  const sharepoint = integracion.slice(0, integracion.indexOf('## Anexo'));
+  // Ya no se escoge biblioteca ni carpeta, ni existen los nodos que lo hacían.
+  assert.doesNotMatch(sharepoint, /`biblioteca`|`carpeta`|Carpeta raíz|Elegir biblioteca(?!s)|«Bibliotecas»|\*\*Bibliotecas\*\*/);
+  for (const debe of ['Elegir bibliotecas', 'Bibliotecas del sitio', 'SiteAssets', 'cuatro días', '03 Ejecución/Actas']) {
+    assert.ok(sharepoint.includes(debe), debe);
+  }
+  const despliegue = readFileSync('docs/despliegue.md', 'utf8');
+  const paso6 = despliegue.slice(despliegue.indexOf('**6 · SharePoint.**'), despliegue.indexOf('**7 · Comprobar con una sesión.**'));
+  assert.match(paso6, /MAG787/);
+  assert.doesNotMatch(paso6, /carpeta de\s+Magdalena aparece/);
 });
 
 prueba('059/RF-1, RF-26 (T4): solo se recibe lo que viene de SharePoint', () => {
