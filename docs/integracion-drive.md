@@ -1,6 +1,6 @@
 # Integración de los documentos de la obra: SharePoint (spec 059) y el Drive (spec 052)
 
-Desde la spec 059, los documentos de la obra entran a Kontrola **desde una carpeta de SharePoint**, por n8n. El
+Desde la spec 059, los documentos de la obra entran a Kontrola **desde el sitio de SharePoint de la obra**, por n8n. El
 flujo listo para importar es **`docs/n8n/sharepoint-de-la-obra.json`**. Google Drive **ya no se recibe**: Kontrola
 rechaza con 410 lo que mande el flujo viejo, y lo que se había copiado del Drive **se borra** al desplegar la spec 059
 (cambio D12; ver «El Drive ya se apagó y se borró» y el anexo, al final).
@@ -19,17 +19,24 @@ Son dos ramas, cada una con su disparo:
 
 - **n8n no recuerda nada**, igual que con el Drive. Manda el listado completo, y Kontrola decide qué es nuevo, qué
   cambió, qué se movió y qué se retiró de SharePoint. Repetir una vuelta no hace daño.
-- **Cómo lista:** pide a Microsoft Graph la biblioteca entera en un solo listado paginado (la consulta `delta`,
-  **sin guardar su marca**), y arma el árbol desde la carpeta raíz por el padre de cada elemento. Es lo mismo que
+- **El sitio entero, como una sola carpeta** (cambio D13): el flujo lee **todas las bibliotecas de documentos del
+  sitio**, también las que se creen después, sin tocar el flujo. Para Kontrola el sitio es una carpeta, y cada
+  biblioteca es la primera subcarpeta: «03 Ejecución/Actas». No entran las listas, las bibliotecas ocultas o del
+  sistema, ni las cuatro que el sitio usa para sí mismo (`SiteAssets`, `Style Library`, `FormServerTemplates` y
+  `SitePages`). Un archivo se identifica por su biblioteca y su número, porque Microsoft solo promete números
+  únicos dentro de una biblioteca.
+- **Cómo lista:** pide a Microsoft Graph cada biblioteca entera en un solo listado paginado (la consulta `delta`,
+  **sin guardar su marca**), y arma el árbol desde la raíz de cada biblioteca por el padre de cada elemento. Es lo mismo que
   hace el flujo del Drive. Una consulta por carpeta serían cientos de respuestas en la memoria de n8n. La marca de
   la `delta` no se guarda a propósito: el contrato sigue siendo el inventario completo, que es lo que le permite a
   Kontrola saber qué se retiró (plan de la 059).
-- **Si el listado se corta a medias** (un error, o no llega hasta la última página), el flujo lo dice
+- **Si el listado se corta a medias** (un error, o alguna biblioteca no llega hasta su última página), el flujo lo dice
   (`completo: false`) y Kontrola recibe lo nuevo pero **no retira nada**.
 - **Un archivo editado en línea** (Word u Excel abiertos en el navegador, que se guardan solos) llega como versión
   nueva en la vuelta siguiente a cada cambio: a lo sumo una versión por vuelta de 15 minutos.
 - **15 archivos por vuelta**, unos 60 por hora: la primera carga de una carpeta grande se reparte en varias horas,
-  en vez de juntar cientos de archivos en la memoria de n8n.
+  en vez de juntar cientos de archivos en la memoria de n8n. El sitio de Magdalena (MAG787), con unos 6.000
+  archivos, tarda **unos cuatro días** en llegar entero; la lista muestra lo que ya llegó.
 - **Lo de más de 50 MB no se copia:** Kontrola no lo pide, y en el panel se abre en SharePoint.
 - **Los blocs de OneNote no se mandan**: en SharePoint no son un archivo, son una carpeta especial.
 - **Los PowerPoint (`.pptx` y `.ppt`) llegan como PDF:** Kontrola no lee presentaciones, así que n8n le pide a Graph el
@@ -40,8 +47,7 @@ Son dos ramas, cada una con su disparo:
 
 ## SharePoint: lo que hace falta
 
-1. **La carpeta de SharePoint**: la dirección del sitio, el nombre de la biblioteca y la ruta de la carpeta dentro
-   de ella (paso 3).
+1. **El sitio de SharePoint de la obra**: solo su dirección (paso 3). Entran todas sus bibliotecas de documentos.
 2. **Una aplicación registrada en Microsoft 365** con permiso de solo lectura (paso 1). La registra quien
    administra el Microsoft 365, una sola vez.
 3. **El token de Kontrola**: el mismo del Drive (paso 2).
@@ -136,26 +142,21 @@ revocado), se emite como en el «Paso 2» del anexo del Drive, más abajo.
 
 1. En n8n: **Workflows → Import from File** → `docs/n8n/sharepoint-de-la-obra.json`. Llega **apagado**.
 2. Abra el nodo **Ajustes** y cambie:
-   - `sitio`: la dirección del sitio de SharePoint, tal como se ve en el navegador al entrar a él, por ejemplo
-     `https://grupohs.sharepoint.com/sites/Obras`. Para el sitio principal, solo
+   - `sitio`: la dirección del sitio de SharePoint de la obra, tal como se ve en el navegador al entrar a él, por
+     ejemplo `https://grupohs.sharepoint.com/sites/MAG787`. No se escoge biblioteca ni carpeta: entran todas las
+     bibliotecas de documentos del sitio. Para el sitio principal, solo
      `https://grupohs.sharepoint.com`.
-   - `biblioteca`: el nombre de la biblioteca de documentos, como sale en el menú del sitio. En un sitio en
-     español, la principal se llama `Documentos` (en la dirección sale `Shared Documents`; sirve cualquiera de los
-     dos).
-   - `carpeta`: la ruta de la carpeta **dentro de la biblioteca**, con `/` entre carpetas y sin la biblioteca,
-     por ejemplo `Obras/Consorcio Cartagena`. Vacía, se lee la biblioteca entera. La ruta se ve en la parte de
-     arriba de la biblioteca al entrar a la carpeta.
    - `kontrola`: la dirección del panel. En producción ya viene puesta
      (`https://occ.licitapp-elementaling.cloud`). Para probar contra el servidor de desarrollo
      desde un n8n en Docker en el mismo PC, `http://host.docker.internal:8081`.
 3. Haga lo mismo con `kontrola` en **Ajustes del pulso**.
 4. Si al importar algún nodo marca la credencial en rojo, ábralo y escoja la del paso 1.4 o la del paso 2. Son
-   los nodos de Microsoft (**Sitio**, **Bibliotecas**, **Carpeta raíz**, **Toda la biblioteca**,
+   los nodos de Microsoft (**Sitio**, **Bibliotecas del sitio**, **Toda la biblioteca**,
    **Descargar de SharePoint**) y los de Kontrola (**Entregar inventario**, **Subir a Kontrola**,
    **Leer lo pendiente**).
 
-Una obra, una carpeta: para conectar otra obra se importa el flujo otra vez, con su carpeta, y se le cambia el
-nombre («Kontrola - SharePoint de Cartagena»).
+Una obra, un sitio: para conectar otra obra se importa el flujo otra vez, con su sitio, y se le cambia el nombre
+(«Kontrola - SharePoint de Cartagena»).
 
 ## Paso 4 — Probar antes de activar
 
@@ -164,8 +165,11 @@ nombre («Kontrola - SharePoint de Cartagena»).
      - **401**: la credencial está mal o el secreto venció;
      - **403**: falta el consentimiento del paso 1.2 o, con `Sites.Selected`, conceder el sitio (paso 1.3);
      - **404**: la dirección del sitio está mal.
-   - **Elegir biblioteca** en rojo: el mensaje dice qué bibliotecas hay. Copie el nombre exacto en `biblioteca`.
-   - **Carpeta raíz** con 404: la ruta de la carpeta está mal. Va sin la biblioteca y sin la dirección del sitio.
+   - **Elegir bibliotecas** en rojo: el sitio no tiene bibliotecas de documentos; el mensaje dice qué listas hay.
+     Casi siempre es la dirección de otro sitio.
+   - **Elegir bibliotecas** en verde: ábralo y mire las bibliotecas que entran. En MAG787 deben ser las 7
+     (00 Control a 99 Otros) y «Documents», que está vacía. Si se coló una biblioteca interna del sitio, se agrega a
+     `INTERNAS` en ese nodo.
    - **Entregar inventario**:
      - **401**: el token de n8n y el hash del `.env` no son pareja, o el servidor no se reinició después de poner
        el hash;

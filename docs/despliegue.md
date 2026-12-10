@@ -645,9 +645,10 @@ deja de compartir la carpeta con la cuenta de servicio. **La credencial «Kontro
 es el token de Kontrola, y la usa el flujo de SharePoint.
 
 **6 · SharePoint.** Se importa `docs/n8n/sharepoint-de-la-obra.json` y se sigue `docs/integracion-drive.md`
-desde el paso 1: la aplicación de Microsoft 365, el sitio, la credencial y la prueba a mano. Cuando la carpeta de
-Magdalena aparece en Kontrola, la gerencia la conecta desde la obra, en **SharePoint → Conectar carpeta de
-SharePoint**. Entre el paso 4 y este, Magdalena se ve sin documentos (caso límite aceptado en la spec): conviene
+desde el paso 1: la aplicación de Microsoft 365, la credencial y la prueba a mano. En **Ajustes** va solo el sitio de
+Magdalena, `https://grupohs.sharepoint.com/sites/MAG787`: entran sus 7 bibliotecas, cada una como subcarpeta
+(cambio D13). Cuando el sitio aparece en Kontrola como carpeta («MAG787»), la gerencia lo conecta desde la obra, en
+**SharePoint → Conectar carpeta de SharePoint**. La primera carga, unos 6.000 archivos, tarda unos cuatro días. Entre el paso 4 y este, Magdalena se ve sin documentos (caso límite aceptado en la spec): conviene
 hacerlo el mismo día.
 
 **7 · Comprobar con una sesión.** Entrar al panel, abrir la obra de Magdalena → **SharePoint** y ver sus documentos;

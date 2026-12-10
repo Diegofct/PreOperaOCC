@@ -48,18 +48,6 @@
               "name": "sitio",
               "value": "https://PEGUE-AQUI.sharepoint.com/sites/PEGUE-AQUI-EL-SITIO",
               "type": "string"
-            },
-            {
-              "id": "ajuste-biblioteca",
-              "name": "biblioteca",
-              "value": "Documentos",
-              "type": "string"
-            },
-            {
-              "id": "ajuste-carpeta",
-              "name": "carpeta",
-              "value": "PEGUE-AQUI/LA-RUTA-DE-LA-CARPETA",
-              "type": "string"
             }
           ]
         },
@@ -103,7 +91,7 @@
     },
     {
       "parameters": {
-        "url": "={{ 'https://graph.microsoft.com/v1.0/sites/' + $json.id + '/drives?$select=id,name,webUrl,driveType' }}",
+        "url": "={{ 'https://graph.microsoft.com/v1.0/sites/' + $json.id + '/lists?$select=id,displayName,webUrl,list,system&$expand=drive($select=id)&$top=200' }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "oAuth2Api",
         "options": {
@@ -116,8 +104,8 @@
         -720,
         0
       ],
-      "id": "bibliotecas",
-      "name": "Bibliotecas",
+      "id": "bibliotecas-del-sitio",
+      "name": "Bibliotecas del sitio",
       "credentials": {
         "oAuth2Api": {
           "id": "sharepointDeLaObraMicrosoft",
@@ -130,7 +118,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// La biblioteca de documentos del sitio donde vive la carpeta. Se busca por su nombre\n// («Documentos») o por el último tramo de su dirección («Shared Documents»), sin tildes ni\n// mayúsculas. Si no está, se para aquí con la lista de las que hay: mejor un error claro que\n// listar otra biblioteca.\nconst quiere = $('Ajustes').first().json.biblioteca;\nconst comparar = (t) => String(t ?? '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').trim().toLowerCase();\nconst ultimoTramo = (url) => {\n  try {\n    return decodeURIComponent(String(url ?? '').split('/').filter(Boolean).pop() ?? '');\n  } catch {\n    return '';\n  }\n};\nconst bibliotecas = $input.all().flatMap((i) => i.json.value ?? []).filter((d) => d.driveType === 'documentLibrary');\nconst elegida = bibliotecas.find((d) => comparar(d.name) === comparar(quiere) || comparar(ultimoTramo(d.webUrl)) === comparar(quiere));\nif (!elegida) {\n  throw new Error('No hay una biblioteca «' + quiere + '» en el sitio. Las que hay: ' + (bibliotecas.map((d) => d.name).join(', ') || 'ninguna') + '.');\n}\nreturn [{ json: { bibliotecaId: elegida.id, biblioteca: elegida.name } }];"
+        "jsCode": "// Todas las bibliotecas de documentos del sitio (spec 059, D13, RF-51 a RF-53). Entran también las que\n// se agreguen después, sin tocar el flujo. No entran:\n// · lo que no es biblioteca de documentos (las listas);\n// · las ocultas y las del sistema;\n// · las cuatro que el sitio usa para sí mismo, que no siempre vienen marcadas: se reconocen por su dirección.\n// Sale un elemento por biblioteca; la consulta «delta» de cada una corre aparte.\nconst INTERNAS = new Set(['siteassets', 'style library', 'formservertemplates', 'sitepages']);\nconst ultimoTramo = (url) => {\n  try {\n    return decodeURIComponent(String(url ?? '').split('/').filter(Boolean).pop() ?? '').toLowerCase();\n  } catch {\n    return '';\n  }\n};\nconst listas = $input.all().flatMap((i) => i.json.value ?? []);\nconst bibliotecas = listas.filter(\n  (l) => l.list?.template === 'documentLibrary' && !l.list?.hidden && !l.system && l.drive?.id && !INTERNAS.has(ultimoTramo(l.webUrl)),\n);\nif (bibliotecas.length === 0) {\n  throw new Error('El sitio no tiene bibliotecas de documentos. Listas que hay: ' + (listas.map((l) => l.displayName).join(', ') || 'ninguna') + '.');\n}\nreturn bibliotecas.map((l) => ({ json: { bibliotecaId: l.drive.id, biblioteca: l.displayName } }));"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -138,39 +126,12 @@
         -480,
         0
       ],
-      "id": "elegir-biblioteca",
-      "name": "Elegir biblioteca"
+      "id": "elegir-bibliotecas",
+      "name": "Elegir bibliotecas"
     },
     {
       "parameters": {
-        "url": "={{ 'https://graph.microsoft.com/v1.0/drives/' + $json.bibliotecaId + '/root' + ($('Ajustes').first().json.carpeta.split('/').map((s) => s.trim()).filter(Boolean).length > 0 ? ':/' + $('Ajustes').first().json.carpeta.split('/').map((s) => s.trim()).filter(Boolean).map(encodeURIComponent).join('/') + ':' : '') + '?$select=id,name,webUrl,folder' }}",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "oAuth2Api",
-        "options": {
-          "timeout": 60000
-        }
-      },
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        -240,
-        0
-      ],
-      "id": "carpeta-raiz",
-      "name": "Carpeta raíz",
-      "credentials": {
-        "oAuth2Api": {
-          "id": "sharepointDeLaObraMicrosoft",
-          "name": "Microsoft — SharePoint de la obra"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 5000
-    },
-    {
-      "parameters": {
-        "url": "={{ 'https://graph.microsoft.com/v1.0/drives/' + $('Elegir biblioteca').first().json.bibliotecaId + '/root/delta?$select=id,name,parentReference,file,folder,package,deleted,lastModifiedDateTime,size,webUrl' }}",
+        "url": "={{ 'https://graph.microsoft.com/v1.0/drives/' + $json.bibliotecaId + '/root/delta?$select=id,name,parentReference,file,folder,package,deleted,root,lastModifiedDateTime,size,webUrl' }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "oAuth2Api",
         "options": {
@@ -188,7 +149,7 @@
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        0,
+        -240,
         0
       ],
       "id": "toda-la-biblioteca",
@@ -202,12 +163,11 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 5000,
-      "onError": "continueRegularOutput",
-      "executeOnce": true
+      "onError": "continueRegularOutput"
     },
     {
       "parameters": {
-        "jsCode": "// El inventario COMPLETO de la carpeta, como lo pide Kontrola (spec 052, RF-1; spec 059, RF-1, RF-8, RF-20).\n// · La biblioteca llega en un solo listado (la consulta «delta» sin marca, que enumera todo y de a\n//   páginas), y aquí se arma el árbol desde la carpeta raíz por el padre de cada elemento. Es lo\n//   mismo que hace el flujo del Drive: una consulta por carpeta eran miles de respuestas en memoria.\n//   No se guarda la marca de la delta: el contrato sigue siendo el inventario completo, que es lo que\n//   le permite a Kontrola saber qué se retiró (plan de la 059, «Detectar cambios»).\n// · completo = false si alguna página falló o si el listado no llegó hasta el final (la última página\n//   es la que trae «@odata.deltaLink»): así Kontrola recibe lo nuevo pero no retira nada.\n// · Solo van archivos: las carpetas dan la ruta, y los blocs de OneNote (paquetes) no se mandan.\n// · Word y Excel de SharePoint ya son .docx y .xlsx: van tal cual. Los PowerPoint (.pptx y .ppt) van como PDF:\n//   Kontrola no lee presentaciones, y Graph las convierte al bajarlas («?format=pdf»), como el flujo del Drive\n//   convertía las de Google (spec 059, RF-9). El nombre y el enlace se quedan los de SharePoint.\nconst raiz = $('Carpeta raíz').first().json;\nconst bibliotecaId = $('Elegir biblioteca').first().json.bibliotecaId;\nconst paginas = $input.all().map((i) => i.json);\nconst completo = paginas.length > 0 && paginas.every((p) => !p.error) && paginas.some((p) => p['@odata.deltaLink']);\nconst elementos = paginas.flatMap((p) => p.value ?? []).filter((e) => !e.deleted);\n\nconst hijas = new Map();\nfor (const e of elementos) {\n  const padre = e.parentReference?.id;\n  if (!e.folder || !padre) continue;\n  if (!hijas.has(padre)) hijas.set(padre, []);\n  hijas.get(padre).push(e);\n}\nconst rutaDe = new Map([[raiz.id, '']]);\nconst cola = [raiz.id];\nwhile (cola.length > 0) {\n  const id = cola.shift();\n  const ruta = rutaDe.get(id);\n  for (const hija of hijas.get(id) ?? []) {\n    if (rutaDe.has(hija.id)) continue;\n    rutaDe.set(hija.id, ruta ? ruta + '/' + hija.name : hija.name);\n    cola.push(hija.id);\n  }\n}\n\nconst PRESENTACIONES = new Set([\n  'application/vnd.openxmlformats-officedocument.presentationml.presentation',\n  'application/vnd.ms-powerpoint',\n]);\nconst MIMES_SIN_INFORMACION = new Set(['', 'application/octet-stream', 'binary/octet-stream']);\nconst esPresentacion = (mime, nombre) =>\n  PRESENTACIONES.has(mime.toLowerCase()) || (MIMES_SIN_INFORMACION.has(mime.toLowerCase()) && /\\.pptx?$/i.test(nombre));\n\nconst archivos = [];\nconst porId = {};\nfor (const e of elementos) {\n  if (!e.file || porId[e.id]) continue;\n  const padre = e.parentReference?.id;\n  if (!rutaDe.has(padre)) continue;\n  const original = e.file.mimeType || 'application/octet-stream';\n  const convertir = esPresentacion(original, e.name);\n  const mime = convertir ? 'application/pdf' : original;\n  archivos.push({\n    driveId: e.id,\n    nombre: e.name,\n    ruta: rutaDe.get(padre),\n    mime,\n    modificadoEn: e.lastModifiedDateTime,\n    tamano: Number(e.size ?? 0),\n    enlace: e.webUrl ?? null,\n  });\n  porId[e.id] = { nombre: e.name, mime, convertir };\n}\n\nreturn [\n  {\n    json: {\n      inventario: { carpeta: { id: raiz.id, nombre: raiz.name }, origen: 'sharepoint', completo, archivos },\n      porId,\n      bibliotecaId,\n    },\n  },\n];"
+        "jsCode": "// El inventario COMPLETO de la carpeta, como lo pide Kontrola (spec 052, RF-1; spec 059, RF-1, RF-8, RF-20).\n// · El sitio entero es UNA carpeta para Kontrola (D13): cada biblioteca es la primera subcarpeta\n//   («03 Ejecución/Actas»), y el id de cada archivo es «<biblioteca>|<elemento>», porque Graph solo\n//   promete ids únicos dentro de una biblioteca.\n// · Cada biblioteca llega en un solo listado (la consulta «delta» sin marca, que enumera todo y de a\n//   páginas). Aquí se agrupa por biblioteca (parentReference.driveId) y se arma su árbol desde su raíz. Es lo\n//   mismo que hace el flujo del Drive: una consulta por carpeta eran miles de respuestas en memoria.\n//   No se guarda la marca de la delta: el contrato sigue siendo el inventario completo, que es lo que\n//   le permite a Kontrola saber qué se retiró (plan de la 059, «Detectar cambios»).\n// · completo = false si alguna página falló o si alguna biblioteca no llegó hasta el final (su última\n//   página es la que trae «@odata.deltaLink»): así Kontrola recibe lo nuevo pero no retira nada (RF-55).\n// · Solo van archivos: las carpetas dan la ruta, y los blocs de OneNote (paquetes) no se mandan.\n// · Word y Excel de SharePoint ya son .docx y .xlsx: van tal cual. Los PowerPoint (.pptx y .ppt) van como PDF:\n//   Kontrola no lee presentaciones, y Graph las convierte al bajarlas («?format=pdf»), como el flujo del Drive\n//   convertía las de Google (spec 059, RF-9). El nombre y el enlace se quedan los de SharePoint.\nconst sitio = $('Sitio').first().json;\nconst bibliotecas = $('Elegir bibliotecas').all().map((i) => i.json);\nconst paginas = $input.all().map((i) => i.json);\nconst terminadas = paginas.filter((p) => p['@odata.deltaLink']).length;\nconst completo = bibliotecas.length > 0 && paginas.every((p) => !p.error) && terminadas >= bibliotecas.length;\nconst elementos = paginas.flatMap((p) => p.value ?? []).filter((e) => !e.deleted);\nconst clave = (bibliotecaId, id) => bibliotecaId + '|' + id;\n\nconst hijas = new Map();\nconst rutaDe = new Map();\nconst cola = [];\nfor (const b of bibliotecas) {\n  const raiz = elementos.find((e) => e.root && e.parentReference?.driveId === b.bibliotecaId);\n  if (!raiz) continue;\n  rutaDe.set(clave(b.bibliotecaId, raiz.id), b.biblioteca);\n  cola.push(clave(b.bibliotecaId, raiz.id));\n}\nfor (const e of elementos) {\n  const padre = e.parentReference?.id;\n  const biblioteca = e.parentReference?.driveId;\n  if (!e.folder || !padre || !biblioteca || e.root) continue;\n  const k = clave(biblioteca, padre);\n  if (!hijas.has(k)) hijas.set(k, []);\n  hijas.get(k).push(e);\n}\nwhile (cola.length > 0) {\n  const k = cola.shift();\n  const biblioteca = k.slice(0, k.indexOf('|'));\n  const ruta = rutaDe.get(k);\n  for (const hija of hijas.get(k) ?? []) {\n    const kh = clave(biblioteca, hija.id);\n    if (rutaDe.has(kh)) continue;\n    rutaDe.set(kh, ruta + '/' + hija.name);\n    cola.push(kh);\n  }\n}\n\nconst PRESENTACIONES = new Set([\n  'application/vnd.openxmlformats-officedocument.presentationml.presentation',\n  'application/vnd.ms-powerpoint',\n]);\nconst MIMES_SIN_INFORMACION = new Set(['', 'application/octet-stream', 'binary/octet-stream']);\nconst esPresentacion = (mime, nombre) =>\n  PRESENTACIONES.has(mime.toLowerCase()) || (MIMES_SIN_INFORMACION.has(mime.toLowerCase()) && /\\.pptx?$/i.test(nombre));\n\nconst archivos = [];\nconst porId = {};\nfor (const e of elementos) {\n  const biblioteca = e.parentReference?.driveId;\n  if (!e.file || !biblioteca) continue;\n  const id = clave(biblioteca, e.id);\n  const padre = clave(biblioteca, e.parentReference?.id);\n  if (porId[id] || !rutaDe.has(padre)) continue;\n  const original = e.file.mimeType || 'application/octet-stream';\n  const convertir = esPresentacion(original, e.name);\n  const mime = convertir ? 'application/pdf' : original;\n  archivos.push({\n    driveId: id,\n    nombre: e.name,\n    ruta: rutaDe.get(padre),\n    mime,\n    modificadoEn: e.lastModifiedDateTime,\n    tamano: Number(e.size ?? 0),\n    enlace: e.webUrl ?? null,\n  });\n  porId[id] = { nombre: e.name, mime, convertir, bibliotecaId: biblioteca, itemId: e.id };\n}\n\nreturn [\n  {\n    json: {\n      inventario: { carpeta: { id: sitio.id, nombre: sitio.displayName }, origen: 'sharepoint', completo, archivos },\n      porId,\n    },\n  },\n];"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -248,7 +208,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Lo que Kontrola pidió, de a un lote por vuelta. Lo que no alcanza a subir en esta vuelta\n// se vuelve a pedir en la siguiente (15 minutos después): así la primera carga de una carpeta\n// grande no junta cientos de archivos en la memoria de n8n. Unos 60 archivos por hora.\nconst LOTE = 15;\nconst { inventario, porId, bibliotecaId } = $('Armar inventario').first().json;\nconst pedir = $input.first().json.pedir ?? [];\nreturn pedir\n  .filter((p) => porId[p.driveId])\n  .slice(0, LOTE)\n  .map((p) => ({\n    json: { carpeta: inventario.carpeta.id, bibliotecaId, driveId: p.driveId, modificadoEn: p.modificadoEn, ...porId[p.driveId] },\n  }));"
+        "jsCode": "// Lo que Kontrola pidió, de a un lote por vuelta. Lo que no alcanza a subir en esta vuelta\n// se vuelve a pedir en la siguiente (15 minutos después): así la primera carga de una carpeta\n// grande no junta cientos de archivos en la memoria de n8n. Unos 60 archivos por hora.\nconst LOTE = 15;\nconst { inventario, porId } = $('Armar inventario').first().json;\nconst pedir = $input.first().json.pedir ?? [];\nreturn pedir\n  .filter((p) => porId[p.driveId])\n  .slice(0, LOTE)\n  .map((p) => ({\n    json: { carpeta: inventario.carpeta.id, driveId: p.driveId, modificadoEn: p.modificadoEn, ...porId[p.driveId] },\n  }));"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -275,7 +235,7 @@
     },
     {
       "parameters": {
-        "url": "={{ 'https://graph.microsoft.com/v1.0/drives/' + $json.bibliotecaId + '/items/' + $json.driveId + '/content' + ($json.convertir ? '?format=pdf' : '') }}",
+        "url": "={{ 'https://graph.microsoft.com/v1.0/drives/' + $json.bibliotecaId + '/items/' + $json.itemId + '/content' + ($json.convertir ? '?format=pdf' : '') }}",
         "authentication": "genericCredentialType",
         "genericAuthType": "oAuth2Api",
         "options": {
@@ -435,7 +395,7 @@
     },
     {
       "parameters": {
-        "content": "## SharePoint de la obra → Kontrola (spec 059)\n\nAntes de activarlo, lea `docs/integracion-drive.md`, «SharePoint».\n\n1. En **Ajustes**: la dirección del sitio, la biblioteca y la ruta de la carpeta dentro de ella (y la dirección de Kontrola, también en **Ajustes del pulso**).\n2. Las dos credenciales: **Microsoft — SharePoint de la obra** (OAuth2, Client Credentials, solo lectura) y **Kontrola — Drive de la obra** (la misma del Drive: `Authorization: Bearer <token>`).\n\nArriba, cada 15 minutos: inventario completo con `origen: sharepoint` → Kontrola dice qué pedir → se baja y se sube de a uno (15 por vuelta).\nAbajo, cinco minutos después: Kontrola lee lo pendiente (hasta ~4 min).\n\n**Apague el flujo «Kontrola - Drive de la obra»**: Kontrola ya lo rechaza con 410.",
+        "content": "## SharePoint de la obra → Kontrola (spec 059)\n\nAntes de activarlo, lea `docs/integracion-drive.md`, «SharePoint».\n\n1. En **Ajustes**: la dirección del sitio de la obra (y la de Kontrola, también en **Ajustes del pulso**). Entran todas sus bibliotecas de documentos, cada una como subcarpeta.\n2. Las dos credenciales: **Microsoft — SharePoint de la obra** (OAuth2, Client Credentials, solo lectura) y **Kontrola — Drive de la obra** (la misma del Drive: `Authorization: Bearer <token>`).\n\nArriba, cada 15 minutos: inventario completo con `origen: sharepoint` → Kontrola dice qué pedir → se baja y se sube de a uno (15 por vuelta).\nAbajo, cinco minutos después: Kontrola lee lo pendiente (hasta ~4 min).\n\n**Apague el flujo «Kontrola - Drive de la obra»**: Kontrola ya lo rechaza con 410.",
         "height": 360,
         "width": 560
       },
@@ -487,36 +447,25 @@
       "main": [
         [
           {
-            "node": "Bibliotecas",
+            "node": "Bibliotecas del sitio",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Bibliotecas": {
+    "Bibliotecas del sitio": {
       "main": [
         [
           {
-            "node": "Elegir biblioteca",
+            "node": "Elegir bibliotecas",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Elegir biblioteca": {
-      "main": [
-        [
-          {
-            "node": "Carpeta raíz",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Carpeta raíz": {
+    "Elegir bibliotecas": {
       "main": [
         [
           {
