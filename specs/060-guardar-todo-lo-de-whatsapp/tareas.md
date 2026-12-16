@@ -128,7 +128,7 @@ desarrollo (`neondb`); producción solo se toca en T27 y T40.
 - [x] T26. Validación de OCC en desarrollo: los seis pasos de la demo y la etapa RF por RF. (Los de la etapa 1)
       Hecho cuando: `validacion.md` tiene cada RF de OCC con su resultado, los tres comandos están en verde, y
       `npx expo export --platform web` sale bien sin `DATABASE_URL` en `dist/client`.
-- [ ] T27. Desplegar la etapa 1 y recuperar lo de OCC. (RF-58, RF-61)
+- [x] T27. Desplegar la etapa 1 y recuperar lo de OCC. (RF-58, RF-61)
       - **Necesita la llave SSH del VPS y la confirmación de Diego** antes de migrar, desplegar y aplicar.
       - Migrar `preoperaocc`, encender la imagen, iniciar sesión, contar (se esperan cerca de 311), confirmar y aplicar.
       Hecho cuando: `/api/panel/resumen` con cookie inventada da 401, la Bitácora de OCC muestra lo recuperado, y el conteo
@@ -368,3 +368,8 @@ que enseñe la etapa 1.
 - T26: revisado además en Chrome el 2026-12-16, en `neondb`: con la sesión del Encargado de OCC (identificar confirmó también el renglón
   de otro día abierto), «No es repetido», «Descargar Excel» (mismas cifras que la pantalla) y el ancho de celular, sin botones por fuera.
 - T26: menor, sin corregir: un equipo nombrado solo por su tipo («retrocargador») dice «no está registrado», aunque haya varios.
+- T27: desplegada el 2026-12-16 (commit `8428b75`, migración 0056 en `preoperaocc`, versión anterior en `preoperaocc:anterior`). Con cookie
+  inventada, 401; LicitApp, 200. La recuperación llevó 328 renglones de OCC de 50 días, todos «sin identificar»; medidores y Mantenimientos
+  quedaron idénticos, los demás grupos no se tocaron y el conteo siguiente dio 0. Quedó 1 fuera: el 7-nov no tiene bitácora.
+- T27: Diego inició sesión en producción el 2026-12-16 y vio los renglones sin confirmar en la Bitácora de OCC.
+- T27: la llave del VPS se creó de nuevo tras formatear el PC; la pública dice `pc-nuevo`.

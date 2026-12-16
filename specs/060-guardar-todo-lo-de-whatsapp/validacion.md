@@ -158,5 +158,5 @@ se recuperó sin confirmarse.
 
 ## Veredicto
 
-**Etapa 1: cumplida en desarrollo.** Todos los RF que le aplican a OCC están en verde. Faltan el despliegue y la recuperación en
-producción (T27). La spec sigue «En curso» hasta la etapa 2.
+**Etapa 1: cumplida y desplegada el 2026-12-16**, con lo de OCC recuperado (T27). Todos los RF que le aplican a OCC están en verde. Falta
+ver en producción el primer mensaje nuevo que no coincida. La spec sigue «En curso» hasta la etapa 2.
