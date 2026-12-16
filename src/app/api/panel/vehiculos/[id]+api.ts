@@ -13,8 +13,10 @@ import {
   ok,
   responder,
 } from '@/features/servidor/respuestas';
+import { reevaluarPorElEquipo } from '@/features/whatsapp/servidor/reevaluar';
 import { validarMedidor } from '@/shared/rules/inspeccion';
 import { fechaDeJornada } from '@/shared/rules/jornada';
+import { cambiaComoSeReconoce } from '@/shared/rules/por-confirmar';
 import { normalizarPlaca } from '@/shared/rules/vehiculos';
 
 /** Editar y dar de baja un vehículo. `PATCH` y `DELETE /api/panel/vehiculos/:id`. */
@@ -31,6 +33,17 @@ const COLUMNAS = {
   horometroH: vehiculos.horometroH,
   nombresWhatsapp: vehiculos.nombresWhatsapp,
   estado: vehiculos.estado,
+};
+
+/** Con qué se reconoce el equipo en un mensaje, para saber si cambió. */
+const IDENTIFICACION = {
+  placa: vehiculos.placa,
+  codigoInterno: vehiculos.codigoInterno,
+  codigoAnterior: vehiculos.codigoAnterior,
+  marca: vehiculos.marca,
+  modelo: vehiculos.modelo,
+  tipoId: vehiculos.tipoVehiculoId,
+  nombresWhatsapp: vehiculos.nombresWhatsapp,
 };
 
 /**
@@ -62,6 +75,7 @@ export async function PATCH(peticion: Request, { id }: { id: string }) {
     if (rechazo) return rechazo;
 
     const cambios = await cuerpoJson(peticion, vehiculoEditado);
+    if (Object.keys(cambios).length === 0) return errorDePeticion('Diga qué va a cambiar del vehículo.', 400);
 
     const tocaMedidor = cambios.odometroKm !== undefined || cambios.horometroH !== undefined;
 
@@ -122,7 +136,8 @@ export async function PATCH(peticion: Request, { id }: { id: string }) {
       }
     }
 
-    const [fila] = await baseServidor()
+    const [antes] = await baseServidor().select(IDENTIFICACION).from(vehiculos).where(eq(vehiculos.id, id)).limit(1);
+    const [guardado] = await baseServidor()
       .update(vehiculos)
       .set({
         ...cambios,
@@ -130,9 +145,13 @@ export async function PATCH(peticion: Request, { id }: { id: string }) {
         ...(tocaMedidor ? { medidorActualizadoEn: new Date(), medidorDia: fechaDeJornada() } : {}),
       })
       .where(and(eq(vehiculos.id, id), isNull(vehiculos.eliminadoEn)))
-      .returning(COLUMNAS);
+      .returning({ fila: COLUMNAS, identificacion: IDENTIFICACION });
+    if (!guardado) return noEncontrado('ese vehículo');
 
-    return fila ? ok(fila) : noEncontrado('ese vehículo');
+    // Spec 060, RF-44: con un nombre, una placa o una marca nuevos, lo que el grupo de OCC ya
+    // había dicho de este equipo queda confirmado.
+    if (antes && cambiaComoSeReconoce(antes, guardado.identificacion)) await reevaluarPorElEquipo(sesion);
+    return ok(guardado.fila);
   });
 }
 

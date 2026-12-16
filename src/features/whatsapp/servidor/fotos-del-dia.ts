@@ -237,6 +237,9 @@ async function sincronizarFotos(
       )
       .onConflictDoNothing();
   }
+  if (dueno.tipo === "empresa") {
+    await resolverLasApartadas(decididas.filter((d) => d.decision === "agregar").map((d) => d.foto));
+  }
 
   const apartadas = opciones.sinApartar
     ? 0
@@ -254,7 +257,8 @@ async function sincronizarFotos(
  * apartado sale de ahí, así que mirar el día otra vez no lo duplica.
  *
  * Si al mensaje ya se le apartó entero por la bitácora cerrada (`actualizarDia`), su foto
- * no se aparta otra vez: serían dos avisos del mismo mensaje por la misma razón.
+ * no se aparta otra vez: serían dos avisos del mismo mensaje por la misma razón. Si lo que hay
+ * es su fila en el anexo (060/RF-52), la foto sí se aparta: el anexo no muestra fotos.
  */
 async function apartarLasDeBitacoraCerrada(
   fotos: readonly FotoCandidata[],
@@ -274,6 +278,7 @@ async function apartarLasDeBitacoraCerrada(
             inArray(whatsappExcepciones.mensajeId, mensajes),
             eq(whatsappExcepciones.seccion, seccionDelMensaje),
             isNull(whatsappExcepciones.renglon),
+            eq(whatsappExcepciones.enBitacora, false),
           ),
         )
     ).map((e) => e.mensajeId),
@@ -299,6 +304,29 @@ async function apartarLasDeBitacoraCerrada(
     apartadas += suyas.length;
   }
   return apartadas;
+}
+
+/**
+ * Las fotos que se habían apartado por llegar con el día cerrado y ya están en la bitácora que
+ * se abrió después (060/RF-66): salen de «No se pudo guardar», que seguiría pidiendo atenderlas.
+ * Incluye la copia de una que ya estaba: no se agrega, pero la foto sí está.
+ */
+async function resolverLasApartadas(fotos: readonly FotoCandidata[]): Promise<void> {
+  if (fotos.length === 0) return;
+  await baseServidor()
+    .update(whatsappExcepciones)
+    .set({ estado: "guardada", resueltaEn: new Date() })
+    .where(
+      and(
+        inArray(whatsappExcepciones.mensajeId, [...new Set(fotos.map((f) => f.mensajeId))]),
+        eq(whatsappExcepciones.seccion, "fotos"),
+        eq(whatsappExcepciones.estado, "pendiente"),
+        inArray(
+          sql`${whatsappExcepciones.datos}->>'mediaId'`,
+          fotos.map((f) => f.mediaId),
+        ),
+      ),
+    );
 }
 
 /** El id con que la sección nombra una principal vieja que todavía no tiene fila en la lista. */

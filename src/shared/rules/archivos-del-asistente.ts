@@ -202,6 +202,58 @@ export function aTabla(titulo: string, lista: readonly unknown[], columnas: read
   return { titulo, encabezados: claves.map(encabezadoDe), formatos, filas };
 }
 
+/**
+ * Las listas que separan lo confirmado de lo reportado (060/RF-34), con sus títulos y todas sus
+ * columnas. Las trae la Bitácora de OCC. Un archivo con datos de una consulta que tenga renglones
+ * sin confirmar las lleva siempre, las pida o no la IA: de lo contrario, el archivo reenviado
+ * mostraría un total sin decir qué le falta.
+ */
+const TABLAS_DE_LA_SEPARACION: Record<string, { titulo: string; columnas: Record<string, string> }> = {
+  totales: {
+    titulo: 'Confirmados y reportados',
+    columnas: {
+      queSeCuenta: 'Qué se cuenta',
+      confirmados: 'Confirmados',
+      sinConfirmar: 'Sin confirmar',
+      despuesDelCierre: 'Después del cierre',
+      reportados: 'Reportados',
+    },
+  },
+  fueraDeLosTotales: { titulo: 'Fuera de los totales', columnas: { motivo: 'Por qué', renglones: 'Renglones' } },
+  renglonesSinConfirmar: {
+    titulo: 'Renglones sin confirmar',
+    columnas: {
+      fecha: 'Fecha',
+      estado: 'Estado',
+      queEs: 'Qué es',
+      equipoOPersona: 'Equipo o persona',
+      queDice: 'Qué dice',
+      motivo: 'Motivo',
+      reportadoPor: 'Reportó',
+      entraEnElReportado: 'Entra en el reportado',
+    },
+  },
+};
+
+/**
+ * Una de esas listas como tabla, con sus columnas completas: si la IA pidiera la de lo sin
+ * confirmar sin el estado, se leería como confirmada. `null` si no es una de ellas, si la consulta
+ * no trae renglones sin confirmar, o si está vacía.
+ */
+export function tablaDeLaSeparacion(datos: unknown, lista: string): TablaDelArchivo | null {
+  const fija = Object.hasOwn(TABLAS_DE_LA_SEPARACION, lista) ? TABLAS_DE_LA_SEPARACION[lista] : null;
+  const filas = fija && tablaDe(datos, 'renglonesSinConfirmar')?.length ? tablaDe(datos, lista) : null;
+  if (!fija || !filas?.length) return null;
+  return { ...aTabla(fija.titulo, filas, Object.keys(fija.columnas)), encabezados: Object.values(fija.columnas) };
+}
+
+/** Las de esa consulta que el archivo debe llevar y no se pidieron. */
+export function tablasQueFaltan(datos: unknown, pedidas: readonly string[]): TablaDelArchivo[] {
+  return Object.keys(TABLAS_DE_LA_SEPARACION)
+    .filter((lista) => !pedidas.includes(lista))
+    .flatMap((lista) => tablaDeLaSeparacion(datos, lista) ?? []);
+}
+
 /** Lo que no puede ir en el nombre de un archivo en Windows ni en un navegador. */
 const PROHIBIDOS = /["*/:<>?\\|]/g;
 

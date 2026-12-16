@@ -195,6 +195,8 @@ export interface VehiculoConocido {
    * «Pajarita Case cantera», «Vibrocompactador Volvo» (spec 038, RF-12, D11).
    */
   nombresWhatsapp?: readonly string[];
+  /** Lo que marca cada medidor en Vehículos, para revisar una lectura nueva (060/RF-9). */
+  medidores?: Record<ClaseDeMedidor, LecturaRegistrada>;
 }
 
 /** Lo que hace falta saber de una persona para reconocerla en un reporte. */

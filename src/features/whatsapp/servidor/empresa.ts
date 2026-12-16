@@ -8,12 +8,15 @@
  *
  *  1. qué hace el mensaje: `destinoEnGrupoDeEmpresa` (RF-9g: las conversaciones no arman
  *     renglones);
- *  2. de qué día es: `diaDeEmpresa` (RF-9a, RF-9e, D12);
+ *  2. de qué día es: `diaDeEmpresa` (RF-9a, RF-9e, D12). Si dice una fecha posterior a la del
+ *     envío, va al día del envío y nada se confirma (060/RF-63);
  *  3. qué equipo nombra cada renglón y qué se aparta: `leerMensajeDeEmpresa` (RF-12 a
- *     RF-12c);
+ *     RF-12c). Lo apartado queda sin confirmar en la bitácora del día (060/RF-1);
  *  4. llevarlo al día: `llevarAlDia`, en una sola sentencia con la versión que se leyó.
  *     Si otro mensaje escribió el mismo día en medio, se lee otra vez y se reintenta
- *     (RF-15). Con el día cerrado, el mensaje entero va a «No se pudo guardar» (RF-19).
+ *     (RF-15). Con el día cerrado, lo reconocido va al anexo de ese día, y de ahí no pasa:
+ *     ni a Mantenimientos ni a los medidores (060/RF-52, RF-56). Si ese día se anula y se abre
+ *     otra bitácora, lo del anexo se procesa otra vez y entra a la nueva (060/RF-66).
  *
  * ── Al llegar, sin esperar el día ──
  *
@@ -42,19 +45,25 @@ import { baseServidor } from '@/db/servidor/cliente';
 import { bitacorasEmpresa, vehiculos, whatsappMensajes } from '@/db/servidor/esquema';
 import { propuestaDeIa } from '@/features/panel/contratos';
 import {
-  agregarEstadoAlDia,
+  corregirApartado,
   diaDeEmpresa,
+  faltaPorRepetido,
   horaDeColombia,
   lecturaVacia,
+  loReconocido,
   leerMensajeDeEmpresa,
   llevarAlDia,
+  llevarRenglonAlDia,
   mantenimientosDelMensaje,
   type ClaseDeMensajeDeEmpresa,
+  type CorreccionDelApartado,
   type Origen,
   type PropuestaDeEmpresa,
+  type RenglonDeEmpresaApartado,
   type SeccionesDeLaBitacoraOcc,
 } from '@/shared/rules/bitacora-occ';
 import type { EmpresaId } from '@/shared/rules/empresas';
+import { fechaDeJornada } from '@/shared/rules/jornada';
 import {
   destinoEnGrupoDeEmpresa,
   EMPRESAS_CON_BITACORA_PROPIA,
@@ -63,14 +72,18 @@ import {
 } from '@/shared/rules/whatsapp';
 import { tipoDeReporteDeEmpresa } from '@/shared/rules/whatsapp-automatico';
 
-import { apartar } from './apartados';
+import { apartar, retirarLosReconocidos } from './apartados';
 import { actualizarMedidores } from './aprobacion';
 import { actualizarDiaDeEmpresa } from './dias-empresa';
 import { sincronizarFotosDeEmpresa } from './fotos-del-dia';
 import { guardarMantenimientos, type MantenimientosGuardados } from './mantenimientos';
+import { traerElAnexo } from './por-confirmar';
 
 /** Cuántas veces se vuelve a leer el día si otro mensaje escribió en medio. */
 const REINTENTOS_DEL_DIA = 5;
+
+/** Por qué lo reconocido de un mensaje está en el anexo (060/RF-52). */
+const MOTIVO_DEL_ANEXO = 'La bitácora de ese día ya estaba cerrada.';
 
 /** El mensaje como lo lee `procesarMensaje`, con lo que hace falta aquí. */
 export interface MensajeDeEmpresa {
@@ -78,6 +91,8 @@ export interface MensajeDeEmpresa {
   version: number;
   categoria: string | null;
   enviadoEn: Date;
+  /** Cuándo llegó a Kontrola: dice cuál de dos listas es la nueva. */
+  recibidoEn: Date;
   propuestaIa: Record<string, unknown>;
   autorId: string;
   autorNombre: string | null;
@@ -90,7 +105,12 @@ export interface ResultadoEnEmpresa {
   /** La bitácora del día donde quedó; vacío si no traía nada para ella. */
   guardados: string[];
   repetidos: number;
+  /** Los que están en «No se pudo guardar». */
   apartados: number;
+  /** Los que quedaron sin confirmar en la bitácora del día (060/RF-1). */
+  sinConfirmar: number;
+  /** Llegó con el día cerrado: lo suyo está en el anexo de esa bitácora (060/RF-52). */
+  anexo?: true;
   creados: number;
   fecha: string;
   fechaDudosa: boolean;
@@ -113,7 +133,7 @@ function claseDelMensaje(categoria: string | null): ClaseDeMensajeDeEmpresa {
 }
 
 /** Todos los equipos vigentes: OCC lleva la maquinaria de todas las obras (RF-12). */
-async function equiposConocidos(): Promise<VehiculoConocido[]> {
+export async function equiposConocidos(): Promise<VehiculoConocido[]> {
   const filas = await baseServidor()
     .select({
       id: vehiculos.id,
@@ -125,10 +145,18 @@ async function equiposConocidos(): Promise<VehiculoConocido[]> {
       marca: vehiculos.marca,
       modelo: vehiculos.modelo,
       nombresWhatsapp: vehiculos.nombresWhatsapp,
+      odometroKm: vehiculos.odometroKm,
+      horometroH: vehiculos.horometroH,
+      medidorActualizadoEn: vehiculos.medidorActualizadoEn,
+      medidorDia: vehiculos.medidorDia,
     })
     .from(vehiculos)
     .where(isNull(vehiculos.eliminadoEn));
-  return filas;
+  return filas.map(({ odometroKm, horometroH, medidorActualizadoEn, medidorDia, ...equipo }) => {
+    // El día del reporte del que es la lectura, como en las obras (026/RF-42).
+    const fecha = medidorDia ?? (medidorActualizadoEn ? fechaDeJornada(medidorActualizadoEn.getTime()) : null);
+    return { ...equipo, medidores: { odometro: { valor: odometroKm, fecha }, horometro: { valor: horometroH, fecha } } };
+  });
 }
 
 /**
@@ -138,15 +166,16 @@ async function equiposConocidos(): Promise<VehiculoConocido[]> {
 async function escribirEnElDia(datos: {
   empresaId: EmpresaId;
   fecha: string;
-  /** Lo que se le hace al día: llevar un mensaje, o un renglón completado (T14). */
-  cambiar: (antes: SeccionesDeLaBitacoraOcc) => SeccionesDeLaBitacoraOcc;
-}): Promise<{ bitacoraId: string } | { cerrada: true }> {
+  /** Lo que se le hace al día: llevar un mensaje, o un renglón completado (T14). `null`: nada. */
+  cambiar: (antes: SeccionesDeLaBitacoraOcc) => SeccionesDeLaBitacoraOcc | null;
+}): Promise<{ bitacoraId: string } | { cerrada: true } | { sinCambio: true }> {
   const db = baseServidor();
   // Abrirla, si no hay una vigente ese día (índice único parcial, como el del parte).
-  await db.execute(sql`
+  const abierta = await db.execute(sql`
     insert into bitacoras_empresa (id, empresa_id, fecha)
     values (${uuidv7()}, ${datos.empresaId}, ${datos.fecha})
-    on conflict (empresa_id, fecha) where anulado_en is null do nothing`);
+    on conflict (empresa_id, fecha) where anulado_en is null do nothing
+    returning id`);
 
   for (let intento = 0; intento < REINTENTOS_DEL_DIA; intento++) {
     const [dia] = await db
@@ -184,6 +213,7 @@ async function escribirEnElDia(datos: {
       fechaDudosa: dia.fechaDudosa,
     };
     const despues = datos.cambiar(antes);
+    if (!despues) return { sinCambio: true };
 
     const [escrita] = await db
       .update(bitacorasEmpresa)
@@ -206,9 +236,23 @@ async function escribirEnElDia(datos: {
         ),
       )
       .returning({ id: bitacorasEmpresa.id });
-    if (escrita) return { bitacoraId: escrita.id };
+    if (escrita) {
+      // Si ese día se había anulado, lo que tenía en el anexo entra a esta (060/RF-66).
+      if (abierta.rows.length > 0) await traerElAnexo({ empresaId: datos.empresaId, fecha: datos.fecha });
+      return { bitacoraId: escrita.id };
+    }
   }
   throw new Error(`La bitácora de ${datos.empresaId} del ${datos.fecha} cambió muchas veces seguidas: se reintenta después.`);
+}
+
+/** ¿La bitácora vigente de ese día está cerrada? Sin bitácora, no. */
+export async function diaCerrado(empresaId: EmpresaId, fecha: string): Promise<boolean> {
+  const [dia] = await baseServidor()
+    .select({ cerradoEn: bitacorasEmpresa.cerradoEn })
+    .from(bitacorasEmpresa)
+    .where(and(eq(bitacorasEmpresa.empresaId, empresaId), eq(bitacorasEmpresa.fecha, fecha), isNull(bitacorasEmpresa.anuladoEn)))
+    .limit(1);
+  return !!dia?.cerradoEn;
 }
 
 /** Procesa un mensaje del grupo de una empresa (spec 038, RF-9 a RF-19). */
@@ -238,12 +282,47 @@ export async function procesarMensajeDeEmpresa(mensaje: MensajeDeEmpresa): Promi
     reportadoPor: mensaje.autorNombre?.trim() || mensaje.autorId,
     hora: horaDeColombia(mensaje.enviadoEn.getTime()),
   };
-  const lectura = leerMensajeDeEmpresa(occ, await equiposConocidos(), origen);
+  const lectura = leerMensajeDeEmpresa(occ, await equiposConocidos(), origen, null, dia.porRevisar ?? null, dia.fecha);
   await apartar(mensaje.id, lectura.apartados);
-  let apartados = lectura.apartados.length;
 
-  // RF-9h: a Mantenimientos ya, vaya adonde vaya el resto (como 030/RF-36).
-  const paraMantenimiento = mantenimientosDelMensaje(lectura);
+  // El día primero: si está cerrado, nada de este mensaje pasa de su anexo (060/RF-56).
+  const guardados: string[] = [];
+  let cerrada = false;
+  // También con todo sin confirmar: es la bitácora donde esos renglones se ven (060/RF-67).
+  if (!lecturaVacia(lectura)) {
+    const escrito = await escribirEnElDia({
+      empresaId: mensaje.empresaId,
+      fecha: dia.fecha,
+      cambiar: (antes) =>
+        llevarAlDia(antes, lectura, {
+          origen,
+          dudosa: dia.dudosa,
+          ahora: new Date().toISOString(),
+          recibidoEn: mensaje.recibidoEn.toISOString(),
+        }),
+    });
+    if ('cerrada' in escrito) cerrada = true;
+    else if ('bitacoraId' in escrito) guardados.push(escrito.bitacoraId);
+  } else if (lectura.lecturas.length > 0) {
+    // Solo trae lecturas: no abre el día (038/RF-14), pero si está cerrado van al anexo.
+    cerrada = await diaCerrado(mensaje.empresaId, dia.fecha);
+  }
+
+  // Lo reconocido queda en el anexo, en una sola fila; lo demás ya tiene la suya (060/RF-52).
+  const tarde = cerrada ? loReconocido(lectura) : [];
+  if (tarde.length > 0) {
+    await apartar(mensaje.id, [
+      { seccion: 'bitacora_empresa', renglon: null, motivo: MOTIVO_DEL_ANEXO, datos: { renglones: tarde }, enAnexo: true },
+    ]);
+  }
+  // Si el mensaje ya se había procesado, lo que entonces no se reconoció y ahora sí (060/RF-66).
+  await retirarLosReconocidos(mensaje.id, [
+    ...lectura.apartados,
+    ...(tarde.length > 0 ? [{ seccion: 'bitacora_empresa', renglon: null }] : []),
+  ]);
+
+  // RF-9h: también a Mantenimientos (como 030/RF-36).
+  const paraMantenimiento = cerrada ? [] : mantenimientosDelMensaje(lectura);
   const enMantenimiento =
     paraMantenimiento.length > 0
       ? await guardarMantenimientos({
@@ -263,32 +342,6 @@ export async function procesarMensajeDeEmpresa(mensaje: MensajeDeEmpresa): Promi
           },
         })
       : null;
-  if (enMantenimiento) apartados += enMantenimiento.apartados;
-
-  const guardados: string[] = [];
-  let cerrada = false;
-  if (!lecturaVacia(lectura)) {
-    const escrito = await escribirEnElDia({
-      empresaId: mensaje.empresaId,
-      fecha: dia.fecha,
-      cambiar: (antes) => llevarAlDia(antes, lectura, { origen, dudosa: dia.dudosa, ahora: new Date().toISOString() }),
-    });
-    if ('cerrada' in escrito) {
-      // RF-19: el día cerrado no se toca; lo que llega tarde va a «No se pudo guardar».
-      await apartar(mensaje.id, [
-        {
-          seccion: 'bitacora_empresa',
-          renglon: null,
-          motivo: `Bitácora cerrada: el día ${dia.fecha} ya está cerrado. Para agregar esto, anule esa bitácora y vuelva a procesar el mensaje.`,
-          datos: null,
-        },
-      ]);
-      apartados++;
-      cerrada = true;
-    } else {
-      guardados.push(escrito.bitacoraId);
-    }
-  }
 
   // RF-14, RF-12b: solo las de un equipo ligado (ya filtradas al leer), hacia adelante.
   if (!cerrada && lectura.lecturas.length > 0) {
@@ -302,7 +355,9 @@ export async function procesarMensajeDeEmpresa(mensaje: MensajeDeEmpresa): Promi
     modulo: 'bitacora_empresa',
     guardados,
     repetidos: 0,
-    apartados,
+    apartados: enMantenimiento?.apartados ?? 0,
+    sinConfirmar: lectura.apartados.length,
+    ...(cerrada ? { anexo: true as const } : {}),
     creados: 0,
     fecha: dia.fecha,
     fechaDudosa: dia.dudosa,
@@ -337,68 +392,54 @@ export async function procesarMensajeDeEmpresa(mensaje: MensajeDeEmpresa): Promi
   return { estado: 'guardado', resultado };
 }
 
-/* ── Completar un renglón de «No se pudo guardar» (RF-11, T14) ─────────── */
+/* ── Identificar o completar un renglón (038/RF-11, 060/RF-37 a RF-47) ─── */
 
-/** Las secciones de un mensaje de empresa que se completan a mano. */
-export const SECCIONES_DE_EMPRESA = ['estado_equipos', 'cambios', 'trabajos', 'lecturas'] as const;
-export type SeccionDeEmpresa = (typeof SECCIONES_DE_EMPRESA)[number];
-
-/** El renglón como lo completa quien atiende: la forma de la IA, más el equipo elegido. */
-export type RenglonCompletado = Record<string, unknown> & { vehiculoId?: string | null; equipo?: string | null };
-
-/** La propuesta de un solo renglón, en la sección donde se apartó. */
-function propuestaDeUnRenglon(seccion: SeccionDeEmpresa, datos: RenglonCompletado): PropuestaDeEmpresa {
-  switch (seccion) {
-    case 'estado_equipos':
-      return { lista: { equipos: [datos] } };
-    case 'cambios':
-      return { cambios: [datos] };
-    case 'trabajos':
-      return { trabajos: [datos] };
-    case 'lecturas':
-      return { lecturas: [datos as { valor?: number | string | null }] };
-  }
-}
+/** Cómo quedó un renglón que todavía no se puede confirmar (060/RF-43). */
+export type FaltaDelApartado = Pick<RenglonDeEmpresaApartado, 'clase' | 'motivo' | 'datos'>;
 
 /**
- * Guarda un renglón de un mensaje de empresa que quien atiende «No se pudo guardar»
- * completó (RF-11), con las mismas reglas que si hubiera llegado bien: se vuelve a leer con
- * `leerMensajeDeEmpresa`, y lo que siga sin cuadrar se responde como falta.
+ * Identifica o completa un renglón apartado de un mensaje de empresa, con las mismas reglas que
+ * si hubiera llegado bien (`corregirApartado`). Si pasa, se escribe donde habría ido: la
+ * bitácora, el medidor, Mantenimientos. Si no, no escribe nada y responde la falta, con lo
+ * corregido en `datos`: guardarla es de quien llama.
  *
- * Si eligió el equipo de la lista, se escribe con su placa, que es como lo reconoce la
- * regla. Los ids salen del mensaje, la sección y el renglón apartado: completarlo otra vez
- * no lo duplica, y no choca con lo que el mensaje ya llevó.
+ * Con el día cerrado no escribe en ninguna parte, tampoco en el medidor (060/RF-51).
+ *
+ * Los ids salen del mensaje, la sección y el renglón apartado: completarlo otra vez no lo
+ * duplica, y no choca con lo que el mensaje ya llevó.
  */
 export async function completarRenglonDeEmpresa(datos: {
   mensajeId: string;
   empresaId: EmpresaId;
   fecha: string;
-  seccion: SeccionDeEmpresa;
+  seccion: RenglonDeEmpresaApartado['seccion'];
   renglon: number;
-  renglonCompletado: RenglonCompletado;
+  /** El renglón como está guardado: de aquí sale lo que escribieron (060/RF-46). */
+  guardado: Record<string, unknown> | null;
+  correccion: CorreccionDelApartado;
+  /** Lo que alguien ya decidió sobre si es repetido (060/RF-19). */
+  repetido: boolean | null;
   reportadoPor: string;
   enviadoEn: Date;
   actor: { id: string };
-}): Promise<{ guardado: string } | { faltas: string[] } | { cerrada: true }> {
-  const equipos = await equiposConocidos();
-  const elegido = datos.renglonCompletado.vehiculoId
-    ? equipos.find((e) => e.id === datos.renglonCompletado.vehiculoId)
-    : null;
-  if (datos.renglonCompletado.vehiculoId && !elegido) return { faltas: ['Ese equipo no existe o fue dado de baja.'] };
-  const renglon: RenglonCompletado = elegido
-    ? { ...datos.renglonCompletado, equipo: elegido.placa ?? elegido.codigoInterno, tipo: null, marca: null }
-    : datos.renglonCompletado;
+  /** Los equipos, si quien llama ya los leyó: al corregir muchos renglones seguidos. */
+  equipos?: readonly VehiculoConocido[];
+}): Promise<{ guardado: string } | { falta: FaltaDelApartado } | { noExiste: true } | { cerrada: true }> {
+  const equipos = datos.equipos ?? (await equiposConocidos());
+  const elegido = datos.correccion.vehiculoId;
+  if (elegido && !equipos.some((e) => e.id === elegido)) return { noExiste: true };
 
   const origen: Origen = {
     mensajeId: `${datos.mensajeId}#excepcion-${datos.seccion}-${datos.renglon}`,
     reportadoPor: datos.reportadoPor,
     hora: horaDeColombia(datos.enviadoEn.getTime()),
   };
-  const lectura = leerMensajeDeEmpresa(propuestaDeUnRenglon(datos.seccion, renglon), equipos, origen);
-  if (lectura.apartados.length > 0) return { faltas: lectura.apartados.map((a) => a.motivo) };
+  const corregido = corregirApartado(datos.seccion, datos.guardado, datos.correccion, equipos, origen, datos.fecha);
+  if (await diaCerrado(datos.empresaId, datos.fecha)) return { cerrada: true };
+  if ('falta' in corregido) return corregido;
+  const { lectura } = corregido;
 
   if (datos.seccion === 'lecturas') {
-    if (lectura.lecturas.length === 0) return { faltas: ['Falta la lectura.'] };
     await actualizarMedidores(
       lectura.lecturas.map((l) => ({ vehiculoId: l.vehiculoId, claseMedidor: l.clase, medidorFinal: l.valor })),
       datos.fecha,
@@ -406,16 +447,18 @@ export async function completarRenglonDeEmpresa(datos: {
     return { guardado: 'medidores' };
   }
 
-  const nuevo = lectura.lista?.estadoEquipos[0];
+  // Se mira con el día que se va a escribir: otra persona pudo confirmar el mismo equipo antes.
+  let falta: FaltaDelApartado | null = null;
   const escrito = await escribirEnElDia({
     empresaId: datos.empresaId,
     fecha: datos.fecha,
-    cambiar: (antes) =>
-      datos.seccion === 'estado_equipos' && nuevo
-        ? agregarEstadoAlDia(antes, { ...nuevo, origen })
-        : llevarAlDia(antes, { ...lectura, lista: null }, { origen, dudosa: false, ahora: new Date().toISOString() }),
+    cambiar: (antes) => {
+      falta = faltaPorRepetido(antes, lectura, { datos: datos.guardado, repetido: datos.repetido, origen });
+      return falta ? null : llevarRenglonAlDia(antes, lectura, { origen, ahora: new Date().toISOString() });
+    },
   });
   if ('cerrada' in escrito) return { cerrada: true };
+  if (falta) return { falta };
 
   // RF-9h: lo que va también a Mantenimientos, con quien lo completó como autor.
   const paraMantenimiento = mantenimientosDelMensaje(lectura);

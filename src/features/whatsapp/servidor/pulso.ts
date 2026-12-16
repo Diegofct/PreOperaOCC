@@ -17,6 +17,9 @@
  *     (spec 027, RF-1, RF-10): la que llegó antes que su mensaje, o la de un mensaje que
  *     no pasa por la bitácora, entra aquí si nadie más la agregó.
  *
+ * Antes de los pendientes, devuelve a esa fila lo del anexo de un día de empresa que se anuló
+ * y se volvió a abrir (spec 060, RF-66).
+ *
  * Todo lo que hace se puede repetir: dos pulsos seguidos no duplican nada.
  */
 import { and, asc, eq, isNotNull, isNull, lt, sql } from 'drizzle-orm';
@@ -30,13 +33,11 @@ import { anotarFalloDelProceso, procesarMensaje } from './automatico';
 import { actualizarDia, armarBitacora } from './dias';
 import { vencerDiasDeEmpresa } from './dias-empresa';
 import { diaDeLaFoto, sincronizarFotosDeEmpresa, sincronizarFotosDelDia } from './fotos-del-dia';
-import { empresaDelMensaje, obraDelMensaje } from './obra';
+import { empresaDelMensaje, INTENTOS_MAXIMOS, obraDelMensaje } from './obra';
+import { traerElAnexo } from './por-confirmar';
 
 /** Cuántos mensajes pendientes procesa cada pulso: unos 30 caben en un minuto. */
 const PENDIENTES_POR_PULSO = 30;
-
-/** Después de tantos fallos, un mensaje deja de reintentarse. */
-const INTENTOS_MAXIMOS = 5;
 
 /** Hasta cuándo atrás el pulso vuelve a mirar las fotos de un día (spec 027). */
 const HORAS_DE_FOTOS = 48;
@@ -83,6 +84,8 @@ export async function pulso(ahoraMs = Date.now(), soloObra?: string): Promise<Re
 
   // 1b. Spec 038 (RF-17): los días de empresa que pasaron la hora límite, a incompleta.
   if (!soloObra) await vencerDiasDeEmpresa(ahoraMs);
+  // 1c. Spec 060 (RF-66): se suele hacer al abrir la bitácora nueva; esto repara si se cortó.
+  if (!soloObra) await traerElAnexo();
 
   // 2. Los pendientes, los más antiguos primero (RF-68).
   const pendientes = await db

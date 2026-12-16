@@ -15,6 +15,7 @@ import { Image, StyleSheet, View } from 'react-native';
 
 import { Panel, Radio } from '@/constants/theme';
 import { NOVEDADES_DE_PERSONAL, type NovedadDePersonal } from '@/shared/catalogos/bitacora';
+import { NOMBRE_DE_SECCION_DE_EMPRESA } from '@/shared/rules/bitacora-occ';
 import { DESTINO_OBRA, formatearAbscisa, OPCIONES_DE_PR } from '@/shared/rules/cantera';
 import { CLASES_DE_MANTENIMIENTO, NOMBRE_DE_CLASE } from '@/shared/rules/mantenimiento';
 import { opcionDeActividad } from '@/shared/rules/actividades-de-obra';
@@ -61,11 +62,7 @@ import {
 } from '../componentes';
 import type { DetalleDePropuesta, ExcepcionFila } from '../contratos';
 import { useListado } from '../marco';
-import {
-  NOMBRE_DE_SECCION_DE_EMPRESA,
-  SE_COMPLETAN_EN_EMPRESA,
-  VentanaCompletarDeEmpresa,
-} from './completar-de-empresa';
+import { SE_COMPLETAN_EN_EMPRESA, VentanaCompletarDeEmpresa } from './completar-de-empresa';
 import { CamposDeFechas, useFiltroDeFechas } from './filtro-de-fechas';
 import { usePersona } from '../sesion';
 import {
@@ -75,6 +72,7 @@ import {
   OPCIONES_DE_CLIMA,
   OPCIONES_DE_ENSAYO,
 } from './propuesta-reporte';
+import { VentanaDescartar } from './ventana-descartar';
 import { POR_PAGINA, usePaginacion } from '../usar-listado-filtrado';
 
 const OPCIONES_DE_NOVEDAD = NOVEDADES_DE_PERSONAL.map((n) => ({ valor: n.id, etiqueta: n.nombre }));
@@ -355,7 +353,8 @@ export function NoSePudoGuardar({ opcionesDeObra, empresa }: { opcionesDeObra: O
       ) : null}
       {descartando ? (
         <VentanaDescartar
-          excepcion={descartando}
+          id={descartando.id}
+          que={`${NOMBRE_DE_SECCION[descartando.seccion] ?? descartando.seccion}: ${descartando.motivo}`}
           alCerrar={() => setDescartando(null)}
           alDescartar={() => {
             setHecho('El renglón quedó descartado.');
@@ -365,50 +364,6 @@ export function NoSePudoGuardar({ opcionesDeObra, empresa }: { opcionesDeObra: O
         />
       ) : null}
     </Seccion>
-  );
-}
-
-/** Descartar con motivo (RF-63). */
-function VentanaDescartar({
-  excepcion,
-  alCerrar,
-  alDescartar,
-}: {
-  excepcion: ExcepcionFila;
-  alCerrar: () => void;
-  alDescartar: () => void;
-}) {
-  const [motivo, setMotivo] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  // Spec 050, RF-57: un fallo al guardar va al aviso de abajo, que se queda hasta que se cierra.
-  const avisos = useAvisos();
-  const [enviando, setEnviando] = useState(false);
-  return (
-    <Modal titulo="Descartar" onCerrar={alCerrar} angosta>
-      <Ayuda>{`${NOMBRE_DE_SECCION[excepcion.seccion] ?? excepcion.seccion}: ${excepcion.motivo}`}</Ayuda>
-      <Campo etiqueta="Motivo" valor={motivo} onChange={setMotivo} multilinea obligatorio />
-      {error ? <Aviso tono="error">{error}</Aviso> : null}
-      <AccionesFormulario>
-        <Boton
-          titulo={enviando ? 'Descartando…' : 'Descartar'}
-          tono="peligro"
-          deshabilitado={enviando}
-          onPress={async () => {
-            setEnviando(true);
-            setError(null);
-            try {
-              await api.whatsapp.excepciones.descartar(excepcion.id, motivo);
-              alDescartar();
-            } catch (fallo) {
-              avisos.error(mensajeDe(fallo));
-            } finally {
-              setEnviando(false);
-            }
-          }}
-        />
-        <Boton titulo="Cancelar" tono="secundario" onPress={alCerrar} />
-      </AccionesFormulario>
-    </Modal>
   );
 }
 

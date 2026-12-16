@@ -131,12 +131,15 @@ function dondeQuedo(p: PropuestaFila): { renglones: string[]; enlace: Enlace | n
   if (p.estado === 'guardado' && r.modulo === 'bitacora_empresa' && p.empresaId) {
     const empresa = nombreDeEmpresa(p.empresaId);
     const diaDeLaBitacora = r.fecha ?? p.fechaHecho;
-    const llego = (r.guardados?.length ?? 0) > 0;
+    // Con el día cerrado no entró a la bitácora, pero se ve en su anexo (060/RF-52).
+    const llego = (r.guardados?.length ?? 0) > 0 || !!r.anexo;
     return {
       renglones: [
         llego ? `Bitácora de ${empresa} del ${diaDeLaBitacora}` : 'No trajo nada para la bitácora',
+        ...(r.anexo ? ['Llegó después del cierre: está en el anexo'] : []),
         ...(r.fechaDudosa ? ['Con fecha dudosa: revísela'] : []),
         ...(r.mantenimientos?.guardados?.length ? [cuenta(r.mantenimientos.guardados.length, 'mantenimiento', 'mantenimientos')] : []),
+        ...(r.sinConfirmar ? [`${cuenta(r.sinConfirmar, 'renglón', 'renglones')} sin confirmar${r.anexo ? '' : ' en la bitácora'}`] : []),
         ...(r.apartados ? [`${cuenta(r.apartados, 'renglón', 'renglones')} en «No se pudo guardar»`] : []),
       ],
       enlace:

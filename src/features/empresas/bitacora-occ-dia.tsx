@@ -15,12 +15,18 @@
  * o el motivo de un equipo, el tipo o la descripción de un trabajo, o uno que sobra. Por eso
  * se corrige renglón por renglón, en una ventana, y se quita con confirmación. Cerrada, solo
  * se ve; para cambiarla se anula (RF-19, RF-20).
+ *
+ * Lo que llegó y no se pudo confirmar va debajo de la tabla de su sección, con su marca (spec
+ * 060, RF-1 a RF-5). Los filtros no lo esconden: todavía no se sabe de qué equipo es.
+ *
+ * Lo que llegó después del cierre va al final, en un anexo que no es parte del documento; impreso,
+ * en su propia página (060/RF-52 a RF-54).
  */
 import { useCallback, useMemo, useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { Image, Platform, StyleSheet, Text, View } from 'react-native';
 
 import { FuentePanel, Panel, Radio, Spacing, TextoPanel } from '@/constants/theme';
-import { api } from '@/features/panel/cliente-api';
+import { api, ErrorApi } from '@/features/panel/cliente-api';
 import {
   Acciones,
   AccionesFormulario,
@@ -41,13 +47,24 @@ import {
 import type { BitacoraDeEmpresaDelDia } from '@/features/panel/contratos';
 import { MarcoPantalla, useListado } from '@/features/panel/marco';
 import { useAccionDeVentana } from '@/features/panel/usar-accion-de-ventana';
+import { usePersona } from '@/features/panel/sesion';
+import { AccionesPorConfirmar } from '@/features/panel/whatsapp/acciones-por-confirmar';
+import { RenglonesPorConfirmar, type LecturaDeRenglon } from '@/features/panel/whatsapp/renglon-por-confirmar';
 import {
+  bloqueDelApartado,
+  equipoDelApartado,
   claveDelEquipo,
   estadoActual,
   filtrarDia,
+  lecturaDelApartado,
+  momentoEnColombia,
+  NOMBRE_DE_SECCION_DE_EMPRESA,
   NOMBRE_DE_TIPO_DE_TRABAJO,
+  NOMBRE_DEL_CAMBIO,
+  NOMBRE_DEL_ESTADO,
   TIPOS_DE_TRABAJO,
   type ActividadDeMantenimiento,
+  type BloqueDelDia,
   type EquipoDelRenglon,
   type EstadoDeEquipo,
   type EstadoDelEquipo,
@@ -56,13 +73,16 @@ import {
   type TrabajoDeMantenimiento,
 } from '@/shared/rules/bitacora-occ';
 import { fechaDelCorte } from '@/shared/rules/cortes';
+import { alcanza } from '@/shared/rules/permisos';
+import { avisoDeSinConfirmar, candidatosDe, type RenglonDelDiaSinConfirmar } from '@/shared/rules/por-confirmar';
+import { claveDeNombreEnWhatsapp } from '@/shared/rules/whatsapp';
 
-const NOMBRE_DEL_CAMBIO = { varado: 'Varado', en_mantenimiento: 'En mantenimiento', operativo: 'Operativo' } as const;
-const NOMBRE_DEL_ESTADO: Record<EstadoDeEquipo, string> = { operativo: 'Operativo', inoperativo: 'Inoperativo' };
+import { PARTES_DE_LA_HOJA, useHojaDeImpresion } from './hoja-de-impresion-occ';
 
 type Correccion = Partial<Pick<BitacoraDeEmpresaDelDia, 'estadoEquipos' | 'trabajos' | 'actividades' | 'pendientes'>>;
 
 export function DiaDeLaBitacoraDeOcc({ fecha, alVolver }: { fecha: string; alVolver: () => void }) {
+  const { rol } = usePersona();
   const cargado = useListado<BitacoraDeEmpresaDelDia>(
     useCallback(() => api.bitacoraDeEmpresa.dia('occ', fecha).then((d) => [d]), [fecha]),
   );
@@ -75,6 +95,7 @@ export function DiaDeLaBitacoraDeOcc({ fecha, alVolver }: { fecha: string; alVol
   const [cerrando, setCerrando] = useState(false);
   const [anulando, setAnulando] = useState(false);
   const [hecho, setHecho] = useState<string | null>(null);
+  useHojaDeImpresion();
 
   const visto = useMemo(
     () => (dia ? filtrarDia(dia, { equipo, estado: (estado as EstadoDeEquipo | null) ?? null }) : null),
@@ -92,11 +113,16 @@ export function DiaDeLaBitacoraDeOcc({ fecha, alVolver }: { fecha: string; alVol
   }
 
   const cerrada = dia.estado === 'cerrada';
+  const puedeAtender = !cerrada && alcanza(rol, 'bitacora_empresa', 'escribir');
   const nombre = (e: EquipoDelRenglon | null) => (e ? (e.vehiculoId ? (dia.equipos[e.vehiculoId] ?? e.escrito) : e.escrito) : '—');
+  /** Lo que escribieron, si el nombre del equipo no lo dice ya: «PRU 044» está en «Volqueta PRU044» (060/RF-46). */
+  const comoLoEscribieron = (e: EquipoDelRenglon | null) =>
+    e?.vehiculoId && e.escrito && !claveDeNombreEnWhatsapp(nombre(e)).includes(claveDeNombreEnWhatsapp(e.escrito)) ? e.escrito : null;
   /** El equipo con la nota de la placa mal escrita (RF-12a), en dos renglones. */
   const celdaDeEquipo = (e: EquipoDelRenglon | null) => (
     <View style={estilos.celdaDoble}>
       <Text style={estilos.fuerte}>{nombre(e)}</Text>
+      {comoLoEscribieron(e) ? <Text style={estilos.apoyo}>{`Escribieron «${comoLoEscribieron(e)}»`}</Text> : null}
       {e?.posiblePlaca ? (
         <Text style={estilos.apoyo}>{`Posiblemente sea la placa registrada ${e.posiblePlaca.placa}`}</Text>
       ) : null}
@@ -232,22 +258,92 @@ export function DiaDeLaBitacoraDeOcc({ fecha, alVolver }: { fecha: string; alVol
     },
   ];
 
+  const delBloque = (bloque: BloqueDelDia) => dia.sinConfirmar.filter((r) => bloqueDelApartado(r.seccion) === bloque);
+  /** Lo que se leyó de un renglón sin confirmar y, si puede estar repetido, con cuál (060/RF-17). */
+  const leerApartado = (r: RenglonDelDiaSinConfirmar): LecturaDeRenglon => {
+    const { titulo, detalle } = lecturaDelApartado(r.seccion, r.datos);
+    // Ya se sabe qué equipo es y le falta otra cosa: su nombre, con lo que escribieron (060/RF-46).
+    const suyo = dia.equipos[equipoDelApartado(r.datos) ?? ''];
+    const loEscrito = typeof r.datos?.escrito === 'string' ? r.datos.escrito.trim() : '';
+    const otro = r.repiteA ? dia.estadoEquipos.find((e) => e.id === r.repiteA) : null;
+    const comoEsta = otro ? estadoActual(otro) : null;
+    // El nombre del panel puede ser una placa que no está en el mensaje: va con lo que escribieron.
+    const escrito = otro && otro.escrito && otro.escrito !== nombre(otro) ? ` «${otro.escrito}»` : '';
+    return {
+      titulo: suyo && r.seccion !== 'actividades' ? `${suyo}${loEscrito && loEscrito !== suyo ? ` «${loEscrito}»` : ''}` : titulo,
+      detalle,
+      seccion: NOMBRE_DE_SECCION_DE_EMPRESA[r.seccion],
+      repiteA: otro ? `${nombre(otro)}${escrito}${comoEsta ? ` (${NOMBRE_DEL_ESTADO[comoEsta]})` : ''}, que ya está en «Estado de los equipos».` : null,
+    };
+  };
+  /** Qué pasa si un estado se guarda con un equipo que ya tiene el suyo ese día (060/RF-16, RF-19). */
+  const avisoDelEquipo = (r: RenglonDelDiaSinConfirmar, vehiculoId: string): string | null => {
+    const ya = r.seccion === 'estado_equipos' ? dia.estadoEquipos.find((e) => e.vehiculoId === vehiculoId && e.estado) : null;
+    if (!ya?.estado) return null;
+    // Con ese equipo entre los suyos y sin la marca de repetido, alguien ya dijo que no lo es.
+    const yaDijeronQueNo = r.estado !== 'posible_repetido' && r.estado !== 'por_revisar' && [equipoDelApartado(r.datos), ...candidatosDe(r.datos)].includes(vehiculoId);
+    return `Este equipo ya tiene su estado en este día: ${NOMBRE_DEL_ESTADO[ya.estado]}. ${
+      yaDijeronQueNo ? 'Al guardar, este renglón lo reemplaza.' : 'Al guardar, este renglón queda como posible repetido y el otro no cambia.'
+    }`;
+  };
+  const porConfirmar = (bloque: BloqueDelDia) => (
+    <RenglonesPorConfirmar
+      renglones={delBloque(bloque)}
+      fecha={fecha}
+      leer={leerApartado}
+      acciones={
+        puedeAtender
+          ? (r, lectura) => (
+              <AccionesPorConfirmar
+                renglon={r}
+                titulo={lectura.titulo}
+                fecha={fecha}
+                avisoDelEquipo={(vehiculoId) => avisoDelEquipo(r, vehiculoId)}
+                alCambiar={cargado.recargar}
+              />
+            )
+          : undefined
+      }
+      nota={equipo || estado ? 'El filtro no los esconde: todavía no se sabe de qué equipo son.' : null}
+    />
+  );
+
   const fotos = dia.fotos.filter((f) => !f.quitada);
   // Con un filtro puesto, una sección vacía es por el filtro, no porque falte el reporte.
   const conFiltro = !!equipo || !!estado;
-  const vacio = (sinFiltro: string) => (conFiltro ? 'Nada con este filtro.' : sinFiltro);
+  const vacio = (sinFiltro: string, bloque?: BloqueDelDia) =>
+    conFiltro ? 'Nada con este filtro.' : bloque && delBloque(bloque).length > 0 ? 'Nada confirmado todavía.' : sinFiltro;
+  const cuandoSeCerro = dia.cerradoEn ? `Esta bitácora se cerró el ${momentoEnColombia(Date.parse(dia.cerradoEn))}.` : '';
+  const resumen = () => `Al final del día: ${equiposEn(dia.operativos, 'operativo')} y ${equiposEn(dia.inoperativos, 'inoperativo')}.`;
+  /** Lo que el papel tiene que decir porque no se ven los avisos ni los filtros de la pantalla. */
+  const notasImpresas = () =>
+    [
+      cerrada ? cuandoSeCerro : 'Esta bitácora todavía no está cerrada.',
+      resumen(),
+      dia.fechaDudosa && !cerrada ? 'Fecha dudosa.' : '',
+      conFiltro
+        ? `Filtrada: ${[equipo ? equipos.find((e) => e.valor === equipo)?.etiqueta : null, estado ? NOMBRE_DEL_ESTADO[estado as EstadoDeEquipo] : null].filter(Boolean).join(', ')}. No es el día entero.`
+        : '',
+    ].filter((n) => n !== '');
   const equiposEn = (n: number, estadoDe: string) => `${n} ${n === 1 ? 'equipo' : 'equipos'} ${estadoDe}${n === 1 ? '' : 's'}`;
 
   return (
     <MarcoPantalla
       titulo={`Bitácora de OCC · ${fechaDelCorte(fecha)}`}
-      descripcion={`Al final del día: ${equiposEn(dia.operativos, 'operativo')} y ${equiposEn(dia.inoperativos, 'inoperativo')}.`}
+      descripcion={resumen()}
       error={cargado.error}
       cargando={cargado.cargando}
       // Spec 050, RF-30: cerrar y anular el día van en el encabezado; volver y el estado, en el cuerpo.
       acciones={
         <>
           {!cerrada ? <Boton titulo="Cerrar el día" onPress={() => setCerrando(true)} /> : null}
+          <Boton
+            titulo="Imprimir"
+            tono="secundario"
+            onPress={() => {
+              if (Platform.OS === 'web') window.print();
+            }}
+          />
           <Boton titulo="Anular" tono="peligro" onPress={() => setAnulando(true)} />
         </>
       }
@@ -290,29 +386,59 @@ export function DiaDeLaBitacoraDeOcc({ fecha, alVolver }: { fecha: string; alVol
         />
       </Formulario>
 
-      <Seccion titulo="Estado de los equipos">
-        <Tabla columnas={columnasDeEstado} filas={visto.estadoEquipos} vacio={vacio('Todavía no llega la lista de equipos de este día.')} />
-      </Seccion>
-      <Seccion titulo="Trabajos de mantenimiento">
-        <Tabla columnas={columnasDeTrabajos} filas={visto.trabajos} vacio={vacio('Sin trabajos de mantenimiento este día.')} />
-      </Seccion>
-      <Seccion titulo="Actividades del personal de mantenimiento">
-        <Tabla columnas={columnasDeActividades} filas={visto.actividades} vacio={vacio('Todavía no llega el informe de este día.')} />
-      </Seccion>
-      <Seccion titulo="Pendientes">
-        <Tabla columnas={columnasDePendientes} filas={visto.pendientes} vacio={vacio('Sin pendientes este día.')} />
-      </Seccion>
-      <Seccion titulo="Fotos del día">
-        {fotos.length === 0 ? (
-          <Text style={estilos.apoyo}>Sin fotos este día.</Text>
-        ) : (
-          <View style={estilos.cuadricula}>
-            {fotos.map((f) => (
-              <Image key={f.id} source={{ uri: `/api/panel/media/${f.mediaId}` }} style={estilos.miniatura} resizeMode="cover" />
-            ))}
+      <View id={PARTES_DE_LA_HOJA.hoja} style={estilos.hoja}>
+        <View id={PARTES_DE_LA_HOJA.encabezado} style={estilos.soloImpreso}>
+          <Text style={estilos.tituloImpreso}>{`Bitácora de OCC · ${fechaDelCorte(fecha)}`}</Text>
+          <Text style={estilos.apoyo}>{notasImpresas().join(' ')}</Text>
+        </View>
+        <Seccion titulo="Estado de los equipos">
+          <Tabla columnas={columnasDeEstado} filas={visto.estadoEquipos} vacio={vacio('Todavía no llega la lista de equipos de este día.', 'equipos')} />
+          {porConfirmar('equipos')}
+        </Seccion>
+        <Seccion titulo="Trabajos de mantenimiento">
+          <Tabla columnas={columnasDeTrabajos} filas={visto.trabajos} vacio={vacio('Sin trabajos de mantenimiento este día.', 'trabajos')} />
+          {porConfirmar('trabajos')}
+        </Seccion>
+        {delBloque('lecturas').length > 0 ? (
+          <Seccion titulo="Lecturas de medidor sin confirmar">{porConfirmar('lecturas')}</Seccion>
+        ) : null}
+        <Seccion titulo="Actividades del personal de mantenimiento">
+          <Tabla columnas={columnasDeActividades} filas={visto.actividades} vacio={vacio('Todavía no llega el informe de este día.', 'actividades')} />
+          {porConfirmar('actividades')}
+        </Seccion>
+        <Seccion titulo="Pendientes">
+          <Tabla columnas={columnasDePendientes} filas={visto.pendientes} vacio={vacio('Sin pendientes este día.', 'pendientes')} />
+          {porConfirmar('pendientes')}
+        </Seccion>
+        {delBloque('otros').length > 0 ? <Seccion titulo="Otros reportes sin confirmar">{porConfirmar('otros')}</Seccion> : null}
+        <Seccion titulo="Fotos del día">
+          {fotos.length === 0 ? (
+            <Text style={estilos.apoyo}>Sin fotos este día.</Text>
+          ) : (
+            <View style={estilos.cuadricula}>
+              {fotos.map((f) => (
+                <Image key={f.id} source={{ uri: `/api/panel/media/${f.mediaId}` }} style={estilos.miniatura} resizeMode="cover" />
+              ))}
+            </View>
+          )}
+        </Seccion>
+        {dia.anexo.length > 0 ? (
+          <View id={PARTES_DE_LA_HOJA.anexo} style={estilos.anexo}>
+            <View id={PARTES_DE_LA_HOJA.tituloDelAnexo} style={estilos.soloImpreso}>
+              <Text style={estilos.tituloImpreso}>{`Anexo de la Bitácora de OCC · ${fechaDelCorte(fecha)}`}</Text>
+            </View>
+            <Seccion titulo="Llegó después del cierre">
+              <RenglonesPorConfirmar
+                anexo
+                renglones={dia.anexo}
+                fecha={fecha}
+                leer={leerApartado}
+                nota={`${cuandoSeCerro} Esto llegó después: no es parte de la bitácora cerrada ni la cambia.`}
+              />
+            </Seccion>
           </View>
-        )}
-      </Seccion>
+        ) : null}
+      </View>
 
       {editandoEstado ? (
         <VentanaEstado
@@ -362,13 +488,24 @@ export function DiaDeLaBitacoraDeOcc({ fecha, alVolver }: { fecha: string; alVol
           onCancelar={() => setPorQuitar(null)}
         />
       ) : null}
-      {cerrando ? (
+      {cerrando && !cerrada ? (
         <Confirmacion
           titulo="Cerrar el día"
-          aviso={`La bitácora de OCC del ${fechaDelCorte(fecha)} queda cerrada: ya no se cambia, y lo que llegue después por WhatsApp va a «No se pudo guardar».`}
+          aviso={[
+            avisoDeSinConfirmar(dia.sinConfirmar),
+            `La bitácora de OCC del ${fechaDelCorte(fecha)} queda cerrada: ya no se cambia${dia.sinConfirmar.length > 0 ? ', y esos renglones quedan como están' : ''}. Lo que llegue después por WhatsApp va a su anexo.`,
+          ]
+            .filter(Boolean)
+            .join('\n\n')}
           confirmar="Cerrar el día"
           onConfirmar={async () => {
-            await api.bitacoraDeEmpresa.cerrar('occ', fecha, dia.version);
+            try {
+              await api.bitacoraDeEmpresa.cerrar('occ', fecha, { version: dia.version, sinConfirmar: dia.sinConfirmar.length });
+            } catch (fallo) {
+              // Cambió algo mientras tanto: la ventana sigue abierta, con la cuenta nueva (060/RF-49).
+              if (fallo instanceof ErrorApi && fallo.estado === 409) cargado.recargar();
+              throw fallo;
+            }
             setCerrando(false);
             setHecho('El día quedó cerrado.');
             cargado.recargar();
@@ -519,6 +656,12 @@ function VentanaAnular({
 }
 
 const estilos = StyleSheet.create({
+  hoja: { gap: Spacing.three + Spacing.one },
+  /** Solo en el papel: lo muestra la hoja de impresión. */
+  soloImpreso: { display: 'none', gap: Spacing.half },
+  tituloImpreso: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.titulo, fontWeight: '700', color: Panel.texto },
+  /** Una línea gruesa lo separa del documento cerrado. */
+  anexo: { marginTop: Spacing.three, paddingTop: Spacing.three, borderTopWidth: 2, borderTopColor: Panel.texto },
   celdaDoble: { gap: Spacing.half, alignItems: 'flex-start' },
   fuerte: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.cuerpo, fontWeight: '600', color: Panel.texto },
   texto: { fontFamily: FuentePanel.texto, fontSize: TextoPanel.cuerpo, color: Panel.texto },

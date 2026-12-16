@@ -9,6 +9,7 @@ import { DESGASTE_PARA_CAMBIO } from '@/shared/catalogos/llantas';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { nombresEnWhatsappOcupados, placaOcupada } from '@/features/servidor/placas';
 import { cuerpoJson, errorDePeticion, ok, responder } from '@/features/servidor/respuestas';
+import { reevaluarPorElEquipo } from '@/features/whatsapp/servidor/reevaluar';
 import { fechaDeJornada } from '@/shared/rules/jornada';
 
 /**
@@ -118,6 +119,9 @@ export async function POST(peticion: Request) {
         medidorDia: traeMedidor ? fechaDeJornada() : null,
       })
       .returning({ id: vehiculos.id });
+
+    // Spec 060, RF-44: lo que el grupo de OCC ya había dicho de este equipo queda confirmado.
+    await reevaluarPorElEquipo(sesion);
 
     return ok({ ...datos, codigoInterno: datos.placa, id: creado.id }, 201);
   });

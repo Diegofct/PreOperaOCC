@@ -46,6 +46,7 @@ import {
   type PendienteDelDia,
   type TrabajoDeMantenimiento,
 } from '@/shared/rules/bitacora-occ';
+import type { RenglonDelDiaSinConfirmar } from '@/shared/rules/por-confirmar';
 import type { TipoDeDocumento } from '@/shared/rules/almacen-importacion';
 import type { EnsayoDeObra } from '@/shared/rules/ensayos-de-obra';
 import { CLASES_CON_INTERVALO, CLASES_DE_MANTENIMIENTO } from '@/shared/rules/mantenimiento';
@@ -441,6 +442,8 @@ const placaObligatoria = z
   .transform((v) => normalizarPlaca(v))
   .refine((v): v is string => v !== null, 'Falta la placa / identificación.');
 
+const estadoDeVehiculo = z.enum(ESTADOS_VEHICULO, { error: 'Ese estado de vehículo no existe.' });
+
 export const vehiculoNuevo = z.object({
   placa: placaObligatoria,
   tipoVehiculoId: textoObligatorio(40, 'el tipo de equipo'),
@@ -449,7 +452,7 @@ export const vehiculoNuevo = z.object({
   obraId: idOpcional,
   odometroKm: medidorOpcional,
   horometroH: medidorOpcional,
-  estado: z.enum(ESTADOS_VEHICULO, { error: 'Ese estado de vehículo no existe.' }).default('operativo'),
+  estado: estadoDeVehiculo.default('operativo'),
   /**
    * Spec 038 (RF-12, D11): como lo nombran en el grupo de OCC. Opcional: sin él, el
    * equipo se crea sin nombres y al editar no se tocan.
@@ -465,7 +468,11 @@ export const vehiculoNuevo = z.object({
     .optional(),
 });
 
-export const vehiculoEditado = vehiculoNuevo.partial();
+/**
+ * El estado va sin su valor por defecto, como en `obraEditada`: con él, corregir la marca de un
+ * equipo fuera de servicio lo devolvía a «operativo» sin que nadie lo pidiera.
+ */
+export const vehiculoEditado = vehiculoNuevo.extend({ estado: estadoDeVehiculo }).partial();
 
 export type VehiculoNuevo = z.input<typeof vehiculoNuevo>;
 
@@ -2865,6 +2872,10 @@ export interface ResultadoDelMensaje {
   guardados?: string[];
   repetidos?: number;
   apartados?: number;
+  /** Spec 060: los que quedaron sin confirmar en la bitácora del día. */
+  sinConfirmar?: number;
+  /** Spec 060: llegó con el día cerrado, y lo suyo está en el anexo de esa bitácora. */
+  anexo?: boolean;
   creados?: number;
   /** La bitácora a la que fue, si fue a una. */
   parteId?: string | null;
@@ -3085,6 +3096,11 @@ export const excepcionGuardada = z.object({
 /** `POST /api/panel/whatsapp/excepciones/:id/descartar` (RF-63): con motivo. */
 export const excepcionDescartada = z.object({
   motivo: textoObligatorio(500, 'el motivo'),
+});
+
+/** `POST /api/panel/whatsapp/excepciones/:id/repetido` (060/RF-19, RF-21): lo es, o no. */
+export const excepcionRepetida = z.object({
+  repetido: z.boolean({ error: 'Diga si el renglón es repetido o no.' }),
 });
 
 /** Un registro creado automáticamente, para la lista (RF-33). */
@@ -4359,6 +4375,9 @@ export interface DiaDeBitacoraDeEmpresaFila {
   pendientes: number;
   fechaDudosa: boolean;
   motivoAnulacion: string | null;
+  /** Cuántos renglones tiene sin confirmar, y cuántos llegaron después de cerrarla (spec 060). */
+  sinConfirmar: number;
+  anexo: number;
 }
 
 /** Una foto de las «Fotos del día» de la bitácora de la empresa (RF-8). */
@@ -4384,7 +4403,14 @@ export interface BitacoraDeEmpresaDelDia {
   pendientes: PendienteDelDia[];
   listas: ListaReemplazada[];
   fotos: FotoDeBitacoraDeEmpresa[];
-  /** El nombre de cada equipo ligado, por id, para mostrarlo con su placa. */
+  /**
+   * Lo que llegó por WhatsApp y no se pudo confirmar (060/RF-1), y lo que llegó después de
+   * cerrar el día (060/RF-52). Van enteros aunque se filtre por equipo o por estado: aún no
+   * se sabe de qué equipo son.
+   */
+  sinConfirmar: RenglonDelDiaSinConfirmar[];
+  anexo: RenglonDelDiaSinConfirmar[];
+  /** El nombre de cada equipo ligado o candidato, por id, para mostrarlo con su placa. */
   equipos: Record<string, string>;
   operativos: number;
   inoperativos: number;
@@ -4472,8 +4498,14 @@ export const correccionDeBitacoraDeEmpresa = z.object({
     .optional(),
 });
 
-/** `POST …/:fecha/cerrar` (RF-18). */
-export const cierreDeBitacoraDeEmpresa = z.object({ version: versionDeLaBitacora });
+/**
+ * `POST …/:fecha/cerrar` (RF-18). `sinConfirmar` es cuántos renglones sin confirmar vio quien
+ * cierra: si ya son otros, se le vuelve a avisar (060/RF-49).
+ */
+export const cierreDeBitacoraDeEmpresa = z.object({
+  version: versionDeLaBitacora,
+  sinConfirmar: z.number({ error: 'Falta cuántos renglones sin confirmar vio. Recargue la página.' }).int().min(0),
+});
 
 /** `POST …/:fecha/anular` (RF-20): con motivo escrito, como toda evidencia. */
 export const anulacionDeBitacoraDeEmpresa = z.object({

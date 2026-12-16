@@ -527,6 +527,14 @@ import {
   type VehiculoConocido,
 } from '../src/shared/rules/whatsapp';
 import {
+  bloqueDelApartado,
+  lecturaDelApartado,
+  loReconocido,
+  corregirApartado,
+  equipoQueAhoraSeReconoce,
+  faltaPorRepetido,
+  llevarRenglonAlDia,
+  llegadaDelReporte,
   anotarCambio,
   BITACORA_OCC_VACIA,
   conteoDelDia,
@@ -553,6 +561,31 @@ import {
   type EstadoDelEquipo,
   type TrabajoDeMantenimiento,
 } from '../src/shared/rules/bitacora-occ';
+import {
+  claseMasGrave,
+  CLASES_SIN_CONFIRMAR,
+  avisoDeSinConfirmar,
+  conteoPorEstado,
+  esDelAnexo,
+  estadoSinConfirmarDe,
+  NOMBRE_DE_CLASE,
+  cambiaComoSeReconoce,
+  sePuedeDecidirRepetido,
+  accionesDelRenglon,
+  avisoDeGuardado,
+  nombreRecordable,
+  repartirDelDia,
+  totalesReportados,
+  type CantidadSinConfirmar,
+  type EstadoSinConfirmar,
+  type RenglonApartadoDelDia,
+  type RenglonDelDiaSinConfirmar,
+  type RenglonSinConfirmar,
+} from '../src/shared/rules/por-confirmar';
+import { cifrasDeOcc, occParaElAsistente } from '../src/features/asistente/occ-para-el-asistente';
+import { hojasDeLaBitacoraDeOcc, textoDelRango } from '../src/features/reportes/exportar-occ';
+import { ensayarElDia, GRUPO_QUE_NO_SE_RECUPERA, porQueSeDeja, recuperarRenglon } from '../src/shared/rules/recuperar-occ';
+import { resumenDeOcc, type DiaParaResumir } from '../src/shared/rules/resumen-occ';
 import {
   completarIniciales,
   respetarInicialesEscritas,
@@ -933,6 +966,8 @@ import {
   FILAS_MAXIMAS_POR_ARCHIVO,
   LEYENDA_DEL_ARCHIVO,
   nombreDelArchivoDelAsistente,
+  tablaDeLaSeparacion,
+  tablasQueFaltan,
   parrafosDeMarkdown,
   tablaDe,
   textoParaPdf,
@@ -12488,7 +12523,7 @@ prueba('033/RF-38: la diferencia se lee con su signo', () => {
 });
 
 prueba('033/RF-25, RF-27: Reportes muestra en cada empresa solo sus pestañas', () => {
-  assert.deepEqual(pestanasDeReportes('occ'), ['maquinas', 'mantenimiento']);
+  assert.deepEqual(pestanasDeReportes('occ'), ['maquinas', 'mantenimiento', 'bitacora_occ']);
   assert.deepEqual(pestanasDeReportes('geolab'), ['calidad']);
   // Dentro de una obra (Proyectos), todas.
   assert.equal(pestanasDeReportes('proyectos'), null);
@@ -13453,6 +13488,7 @@ prueba('040/RF-29: lo que dice mientras consulta', () => {
   assert.equal(d('solicitudes_de_compra', { numero: 'SC-0549' }), 'Leyendo la solicitud SC-0549…');
   assert.equal(d('bitacora_del_dia', { obraId: 'x', fecha: '2026-11-04' }), 'Leyendo la bitácora de ayer…');
   assert.equal(d('bitacora_de_empresa', { empresa: 'occ', fecha: '2026-11-05', desde: '', hasta: '' }), 'Leyendo la Bitácora de OCC de hoy…');
+  assert.equal(d('bitacora_de_empresa', { empresa: 'occ', fecha: '', desde: '2026-10-01', hasta: '2026-10-31' }), 'Leyendo la Bitácora de OCC de octubre…');
   assert.equal(d('viajes_de_cantera', { obraId: 'x', desde: '2026-10-27', hasta: '2026-11-02' }), 'Leyendo los viajes de cantera del 27-oct al 2-nov…');
   assert.equal(d('reporte', { obraId: 'x', pestana: 'personal', desde: '2025-12-01', hasta: '2025-12-31' }), 'Leyendo el reporte del personal de diciembre de 2025…');
   assert.equal(d('ensayos', { obraId: 'x', desde: '2026-10-14', hasta: '2026-10-14' }), 'Leyendo los ensayos del 14-oct…');
@@ -14987,6 +15023,9 @@ prueba('038/D11: los nombres en WhatsApp de un equipo, limpios y sin repetir', (
   // El contrato los limpia al llegar, y sin el campo no los toca.
   assert.deepEqual(vehiculoEditado.parse({ nombresWhatsapp: [' Vibro Volvo ', 'VIBRO volvo'] }).nombresWhatsapp, ['Vibro Volvo']);
   assert.equal(vehiculoEditado.parse({ marca: 'Case' }).nombresWhatsapp, undefined);
+  // Lo que no viene se deja como está: corregir la marca no devuelve el equipo a «operativo».
+  assert.deepEqual(vehiculoEditado.parse({ marca: 'Case' }), { marca: 'Case' });
+  assert.equal(vehiculoEditado.parse({ estado: 'fuera_servicio' }).estado, 'fuera_servicio');
   assert.equal(vehiculoEditado.safeParse({ nombresWhatsapp: ['x'.repeat(61)] }).success, false);
   assert.equal(vehiculoEditado.safeParse({ nombresWhatsapp: Array.from({ length: 11 }, (_, i) => `Equipo ${i}`) }).success, false);
   // Los escriben gerencia y el Encargado de OCC, con el permiso de Vehículos; el residente no.
@@ -15175,8 +15214,8 @@ prueba('038/RF-14, RF-12b: las lecturas del grupo de OCC, solo de un equipo liga
     { mensajeId: 'm-km', reportadoPor: 'pedro cartagena', hora: '20:31' },
   );
   assert.deepEqual(lectura.lecturas, [
-    { vehiculoId: 'lvy002', clase: 'odometro', valor: 74609 },
-    { vehiculoId: 'tfo427', clase: 'horometro', valor: 5828.4 },
+    { vehiculoId: 'lvy002', escrito: 'LVY 002', clase: 'odometro', valor: 74609 },
+    { vehiculoId: 'tfo427', escrito: 'TFO 427', clase: 'horometro', valor: 5828.4 },
   ]);
   // La placa mal escrita no va a ningún medidor, pero se avisa; sin unidad, tampoco.
   assert.deepEqual(
@@ -15189,8 +15228,9 @@ prueba('038/RF-14, RF-12b: las lecturas del grupo de OCC, solo de un equipo liga
   );
   assert.match(lectura.apartados[0].motivo, /posiblemente sea LVY002/);
   assert.match(lectura.apartados[1].motivo, /kilómetros o de horas/);
-  // Una lectura sola no abre la bitácora del día.
-  assert.equal(lecturaVacia(lectura), true);
+  // Las que fueron a un medidor no abren la bitácora del día; las sin confirmar, sí (060/RF-67).
+  assert.equal(lecturaVacia({ ...lectura, apartados: [] }), true);
+  assert.equal(lecturaVacia(lectura), false);
 });
 
 prueba('038/RF-9h: los mantenimientos de un mensaje, de sus trabajos y sus cambios', () => {
@@ -26540,4 +26580,1051 @@ prueba('059/RF-27, RF-38, RF-41, RF-49, RF-50 (T7, cambiado en la T15): la panta
   assert.doesNotMatch(contratos.slice(contratos.indexOf('export interface ListaDelDrive'), contratos.indexOf('export interface RespuestaDelInventario')), /carpetaDelDrive/);
   // El menú de la obra lo llama SharePoint; la ruta sigue siendo `drive`.
   assert.match(readFileSync('src/shared/rules/empresas.ts', 'utf8'), /e\('drive', 'SharePoint', 'drive', 'Personal y archivo'\)/);
+});
+
+prueba('060/RF-4, RF-9 (T1): las cuatro clases de un renglón sin confirmar, y la más grave cuando hay varias', () => {
+  assert.deepEqual(NOMBRE_DE_CLASE, {
+    sin_identificar: 'Sin identificar',
+    por_completar: 'Por completar',
+    por_revisar: 'Por revisar',
+    posible_repetido: 'Posible repetido',
+  });
+  // Con una sola falta, su clase, la que sea.
+  for (const clase of CLASES_SIN_CONFIRMAR) assert.equal(claseMasGrave([clase]), clase);
+  // RF-9: una cifra imposible no se suma aunque tampoco se sepa de qué equipo es.
+  assert.equal(claseMasGrave(['sin_identificar', 'por_revisar']), 'por_revisar');
+  assert.equal(claseMasGrave(['por_revisar', 'posible_repetido', 'por_completar']), 'por_revisar');
+  // El orden entero, sin importar cómo lleguen.
+  assert.equal(claseMasGrave(['por_completar', 'sin_identificar', 'posible_repetido']), 'posible_repetido');
+  assert.equal(claseMasGrave(['por_completar', 'sin_identificar']), 'sin_identificar');
+  assert.equal(claseMasGrave(['por_completar', 'por_completar']), 'por_completar');
+  // Sin faltas, el renglón está confirmado: no lleva clase.
+  assert.equal(claseMasGrave([]), null);
+});
+
+prueba('060/RF-49 (T1, T15): cuántos renglones sin confirmar hay de cada estado, y el aviso antes de cerrar', () => {
+  const de = (...estados: EstadoSinConfirmar[]) => estados.map((estado) => ({ estado }));
+  // Vacío: todos en cero, para que quien avisa no tenga que preguntar si existen.
+  assert.deepEqual(conteoPorEstado([]), {
+    sin_identificar: 0,
+    por_completar: 0,
+    por_revisar: 0,
+    posible_repetido: 0,
+    repetido: 0,
+    total: 0,
+  });
+  assert.deepEqual(conteoPorEstado(de('sin_identificar', 'por_revisar', 'sin_identificar', 'repetido')), {
+    sin_identificar: 2,
+    por_completar: 0,
+    por_revisar: 1,
+    posible_repetido: 0,
+    repetido: 1,
+    total: 4,
+  });
+  // Lo que se lee antes de cerrar; sin nada pendiente no se avisa.
+  assert.equal(avisoDeSinConfirmar([]), null);
+  assert.equal(avisoDeSinConfirmar(de('por_completar')), 'Hay 1 renglón sin confirmar: 1 por completar.');
+  assert.equal(
+    avisoDeSinConfirmar(de('sin_identificar', 'posible_repetido', 'sin_identificar', 'posible_repetido', 'por_revisar')),
+    'Hay 5 renglones sin confirmar: 1 por revisar, 2 posibles repetidos y 2 sin identificar.',
+  );
+  assert.equal(avisoDeSinConfirmar(de('repetido', 'repetido')), 'Hay 2 renglones sin confirmar: 2 repetidos.');
+});
+
+prueba('060/RF-16 a RF-20, RF-22, RF-68 (T2): el posible repetido, y lo que decide una persona', () => {
+  // «motoniveladora Komatsu» puede ser cualquiera de las dos Komatsu.
+  const komatsu: RenglonSinConfirmar = {
+    seccion: 'estado_equipos',
+    clase: 'sin_identificar',
+    candidatos: ['moto-1', 'moto-2'],
+    repetido: null,
+  };
+  const delDia = [
+    { id: 'r-volqueta', seccion: 'estado_equipos', vehiculoId: 'volqueta' },
+    { id: 'r-moto-2', seccion: 'estado_equipos', vehiculoId: 'moto-2' },
+  ];
+  // RF-16, RF-17: una de las dos ya está en el día, y se dice en qué renglón.
+  assert.deepEqual(estadoSinConfirmarDe(komatsu, delDia), { estado: 'posible_repetido', repiteA: 'r-moto-2' });
+  // Ninguna de las dos está todavía: se queda como estaba.
+  assert.deepEqual(estadoSinConfirmarDe(komatsu, [delDia[0]]), { estado: 'sin_identificar', repiteA: null });
+  // Un equipo que no está registrado no se parece a ninguno: nunca se marca.
+  assert.equal(estadoSinConfirmarDe({ ...komatsu, candidatos: [] }, delDia).estado, 'sin_identificar');
+  // El mismo equipo en otra sección no es un repetido.
+  assert.equal(estadoSinConfirmarDe(komatsu, [{ ...delDia[1], seccion: 'trabajos' }]).estado, 'sin_identificar');
+  // En la maquinaria de una obra también, que es donde se doblarían las horas.
+  assert.equal(
+    estadoSinConfirmarDe({ ...komatsu, seccion: 'maquinaria' }, [{ ...delDia[1], seccion: 'maquinaria' }]).estado,
+    'posible_repetido',
+  );
+  // RF-68: dos trabajos del mismo equipo en el día son dos trabajos.
+  assert.equal(
+    estadoSinConfirmarDe({ ...komatsu, seccion: 'trabajos' }, [{ ...delDia[1], seccion: 'trabajos' }]).estado,
+    'sin_identificar',
+  );
+  // Una cifra imposible sigue «por revisar» aunque también pueda estar repetido (RF-9).
+  assert.equal(estadoSinConfirmarDe({ ...komatsu, clase: 'por_revisar' }, delDia).estado, 'por_revisar');
+
+  // RF-19, RF-20: alguien dijo que no lo es, y vuelve a lo que era.
+  assert.deepEqual(estadoSinConfirmarDe({ ...komatsu, repetido: false }, delDia), { estado: 'sin_identificar', repiteA: null });
+  // RF-22: alguien confirmó que sí, y así se queda aunque el otro renglón ya no esté.
+  assert.deepEqual(estadoSinConfirmarDe({ ...komatsu, repetido: true }, delDia), { estado: 'repetido', repiteA: 'r-moto-2' });
+  assert.deepEqual(estadoSinConfirmarDe({ ...komatsu, repetido: true }, []), { estado: 'repetido', repiteA: null });
+
+  // RF-18: el vale que ya está en otro viaje llega marcado de la regla, sin mirar equipos.
+  const vale: RenglonSinConfirmar = { seccion: 'viajes', clase: 'posible_repetido', candidatos: [], repetido: null };
+  assert.equal(estadoSinConfirmarDe(vale, []).estado, 'posible_repetido');
+  // Si no es el mismo viaje, el número de vale está mal escrito: queda por completar.
+  assert.equal(estadoSinConfirmarDe({ ...vale, repetido: false }, []).estado, 'por_completar');
+});
+
+prueba('060/RF-19, RF-21 (T20): de qué renglón se puede decir si es repetido', () => {
+  assert.equal(sePuedeDecidirRepetido('posible_repetido', null), true);
+  // Ya decidido: se puede cambiar de parecer.
+  assert.equal(sePuedeDecidirRepetido('repetido', true), true);
+  assert.equal(sePuedeDecidirRepetido('sin_identificar', false), true);
+  for (const estado of ['sin_identificar', 'por_completar', 'por_revisar', null] as const) {
+    assert.equal(sePuedeDecidirRepetido(estado, null), false, String(estado));
+  }
+});
+
+prueba('060/RF-16, RF-19 (T20): el estado de un equipo que ya tiene el suyo no reemplaza el de la lista', () => {
+  const origenDe = (mensajeId: string) => ({ mensajeId, reportadoPor: 'x', hora: '07:00' });
+  const guardado = { escrito: 'la amarilla', estado: 'inoperativo', motivo: 'sin frenos', candidatos: ['tfo427'] };
+  const como = corregirApartado('estado_equipos', guardado, { vehiculoId: 'tfo427' }, MAQUINARIA_DE_OCC, origenDe('m#1'), '2026-12-14');
+  assert.ok('lectura' in como);
+  const base = como.lectura.lista!.estadoEquipos[0];
+  const falta = (
+    mas: { estado?: 'operativo' | null; de?: string; repetido?: boolean | null; datos?: Record<string, unknown> } = {},
+  ) =>
+    faltaPorRepetido(
+      { estadoEquipos: [{ ...base, estado: mas.estado === undefined ? 'operativo' : mas.estado, origen: origenDe(mas.de ?? 'lista') }] },
+      como.lectura,
+      { datos: mas.datos ?? guardado, repetido: mas.repetido ?? null, origen: origenDe('m#1') },
+    );
+  const queda = falta();
+  assert.equal(queda?.clase, 'posible_repetido');
+  assert.equal(queda?.datos.vehiculoId, 'tfo427');
+  assert.equal(queda?.datos.escrito, 'la amarilla');
+  assert.deepEqual(queda?.datos.original, guardado);
+  // Todavía sin estado ese día, o el que escribió este mismo renglón: no se repite.
+  assert.equal(falta({ estado: null }), null);
+  assert.equal(falta({ de: 'm#1' }), null);
+  assert.equal(faltaPorRepetido({ estadoEquipos: [] }, como.lectura, { datos: guardado, repetido: null, origen: origenDe('m#1') }), null);
+  // Alguien dijo que no lo es: se confirma. Si lo dijo pensando en otro equipo, se vuelve a preguntar.
+  assert.equal(falta({ repetido: false }), null);
+  assert.equal(falta({ repetido: false, datos: { ...guardado, candidatos: ['otro'] } })?.clase, 'posible_repetido');
+});
+
+prueba('060/RF-19, RF-21, RF-37, RF-39, RF-43, RF-47, RF-48 (T21): los botones de cada renglón y lo que se dice al guardarlo', () => {
+  assert.deepEqual(accionesDelRenglon('sin_identificar'), ['identificar', 'descartar']);
+  assert.deepEqual(accionesDelRenglon('por_completar'), ['completar', 'descartar']);
+  assert.deepEqual(accionesDelRenglon('por_revisar'), ['completar', 'descartar']);
+  assert.deepEqual(accionesDelRenglon('posible_repetido'), ['identificar', 'es_repetido', 'no_es_repetido', 'descartar']);
+  assert.deepEqual(accionesDelRenglon('repetido'), ['no_es_repetido', 'descartar']);
+  assert.deepEqual(accionesDelRenglon(null), []);
+
+  assert.equal(avisoDeGuardado({ guardado: 'medidores' }), 'El renglón quedó confirmado.');
+  assert.equal(
+    avisoDeGuardado({ guardado: 'bitacora_empresa', recordado: 'Pajarita vía', tambien: 2 }),
+    'El renglón quedó confirmado. «Pajarita vía» quedó como nombre de ese equipo. También se confirmaron 2 renglones más.',
+  );
+  assert.equal(
+    avisoDeGuardado({ guardado: 'sin_confirmar', motivo: 'Falta qué se hizo.', recordado: null, tambien: 1 }),
+    'Se guardó, pero sigue sin confirmar. Falta qué se hizo. También se confirmó 1 renglón más.',
+  );
+});
+
+prueba('060/RF-52 (T2): qué llegó después del cierre', () => {
+  // Con la bitácora abierta no hay anexo.
+  assert.equal(esDelAnexo('a', null), false);
+  // Cerrada: lo que quedó en la copia es de la bitácora, y lo demás es del anexo.
+  assert.equal(esDelAnexo('a', [{ id: 'a' }, { id: 'b' }]), false);
+  assert.equal(esDelAnexo('c', [{ id: 'a' }, { id: 'b' }]), true);
+  // Se cerró sin nada pendiente, o entró en el mismo instante del cierre y no alcanzó a
+  // quedar en la copia: al anexo, en vez de perderse.
+  assert.equal(esDelAnexo('a', []), true);
+});
+
+prueba('060/RF-29 a RF-33, RF-55 (T3): el total confirmado, el reportado y lo que queda fuera', () => {
+  const sin = (estado: CantidadSinConfirmar['estado'], cantidad: number | null, delAnexo = false): CantidadSinConfirmar => ({
+    estado,
+    cantidad,
+    delAnexo,
+  });
+  const nadaFuera = { por_revisar: 0, posible_repetido: 0, repetido: 0, sin_cantidad: 0 };
+
+  // Sin nada pendiente, el reportado es el confirmado de siempre.
+  assert.deepEqual(totalesReportados([{ cantidad: 42 }, { cantidad: 38 }, { cantidad: null }], []), {
+    confirmado: 80,
+    sinConfirmar: 0,
+    delAnexo: 0,
+    reportado: 80,
+    fuera: nadaFuera,
+  });
+  // RF-29: el ejemplo que aprobó la gerencia, 80 confirmadas y 8 sin identificar.
+  assert.deepEqual(totalesReportados([{ cantidad: 42 }, { cantidad: 38 }], [sin('sin_identificar', 8)]), {
+    confirmado: 80,
+    sinConfirmar: 8,
+    delAnexo: 0,
+    reportado: 88,
+    fuera: nadaFuera,
+  });
+  // RF-31, RF-32: por revisar y repetidos no suman en ninguno, pero se dice cuántos fueron.
+  assert.deepEqual(
+    totalesReportados(
+      [{ cantidad: 10 }],
+      [sin('por_completar', 2), sin('por_revisar', 900), sin('posible_repetido', 8), sin('posible_repetido', null), sin('repetido', 8)],
+    ),
+    { confirmado: 10, sinConfirmar: 2, delAnexo: 0, reportado: 12, fuera: { por_revisar: 1, posible_repetido: 2, repetido: 1, sin_cantidad: 0 } },
+  );
+  // RF-33: sin una cantidad legible se cuenta aparte, y no suma nada.
+  assert.deepEqual(
+    totalesReportados([], [sin('sin_identificar', null), sin('sin_identificar', Number.NaN), sin('por_completar', -3), sin('sin_identificar', 0)]),
+    { confirmado: 0, sinConfirmar: 0, delAnexo: 0, reportado: 0, fuera: { ...nadaFuera, sin_cantidad: 3 } },
+  );
+  // Una placa mal escrita ya está en la bitácora (038/RF-12a), pero no se sabe de quién es.
+  assert.deepEqual(totalesReportados([{ cantidad: 5 }, { cantidad: 3, sinIdentificar: true }], []), {
+    confirmado: 5,
+    sinConfirmar: 3,
+    delAnexo: 0,
+    reportado: 8,
+    fuera: nadaFuera,
+  });
+  // RF-55: lo que llegó tarde se reportó, aunque se sepa de qué equipo es; nunca es confirmado.
+  // Y una cifra imposible tampoco suma por haber llegado tarde.
+  assert.deepEqual(
+    totalesReportados([{ cantidad: 5 }], [sin(null, 4, true), sin('sin_identificar', 1, true), sin('por_revisar', 700, true)]),
+    { confirmado: 5, sinConfirmar: 0, delAnexo: 5, reportado: 10, fuera: { ...nadaFuera, por_revisar: 1 } },
+  );
+  // Los decimales no dejan rastro: 0,1 + 0,2 es 0,3.
+  assert.equal(totalesReportados([{ cantidad: 0.1 }], [sin('sin_identificar', 0.2)]).reportado, 0.3);
+});
+
+prueba('060/RF-29 a RF-33, RF-55 (T22): el resumen de un periodo de la Bitácora de OCC', () => {
+  const origen = { mensajeId: 'm', reportadoPor: 'Luis', hora: '10:00' };
+  const ligado = (vehiculoId: string) => ({ vehiculoId, escrito: vehiculoId, posiblePlaca: null });
+  const malEscrita = { vehiculoId: null, escrito: 'LUY002', posiblePlaca: { vehiculoId: 'grua', placa: 'LVY002' } };
+  const estado = (equipo: typeof malEscrita | ReturnType<typeof ligado>, como: 'operativo' | 'inoperativo' | null) => ({
+    ...equipo, id: `e-${equipo.escrito}`, estado: como, motivo: '', origen, cambios: [],
+  });
+  const trabajo = (id: string, equipo: typeof malEscrita | ReturnType<typeof ligado>) => ({
+    ...equipo, ...origen, id, tipo: 'llantas' as const, descripcion: id,
+  });
+  let n = 0;
+  const sin = (
+    seccion: string,
+    como: RenglonDelDiaSinConfirmar['estado'],
+    datos: Record<string, unknown>,
+  ): RenglonDelDiaSinConfirmar => ({
+    id: `s${++n}`, mensajeId: 'm', seccion, renglon: n, estado: como, motivo: 'x', repiteA: null, datos, texto: null,
+    reportadoPor: 'Luis', enviadoEn: '2026-12-01T15:00:00Z', recibidoEn: '2026-12-01T15:00:00Z',
+  });
+  const dia = (fecha: string, mas: Partial<DiaParaResumir> = {}): DiaParaResumir => ({
+    fecha, cerrada: false, estadoEquipos: [], trabajos: [], sinConfirmar: [], anexo: [], ...mas,
+  });
+  const de = (...dias: DiaParaResumir[]) =>
+    resumenDeOcc({ desde: '2026-12-01', hasta: '2026-12-07' }, dias, { grua: 'Grúa Hyster', volq: 'Volqueta TFO427' });
+  const cuenta = (confirmado: number, sinConfirmar = 0, delAnexo = 0) => ({
+    confirmado, sinConfirmar, delAnexo, reportado: confirmado + sinConfirmar + delAnexo,
+  });
+
+  // Sin nada pendiente, los dos totales son iguales. Los días salen en orden.
+  const limpio = de(
+    dia('2026-12-02', { estadoEquipos: [estado(ligado('grua'), 'inoperativo')] }),
+    dia('2026-12-01', { estadoEquipos: [estado(ligado('grua'), 'operativo'), estado(ligado('volq'), null)], trabajos: [trabajo('t1', ligado('grua'))] }),
+  );
+  assert.deepEqual(limpio.dias.map((d) => d.fecha), ['2026-12-01', '2026-12-02']);
+  assert.deepEqual([limpio.trabajos, limpio.diasOperativo, limpio.diasInoperativo], [cuenta(1), cuenta(1), cuenta(1)]);
+  assert.deepEqual(limpio.porEquipo.map((e) => e.nombre), ['Grúa Hyster']);
+  assert.deepEqual(limpio.fuera, { por_revisar: 0, posible_repetido: 0, repetido: 0, sin_sumar: 0 });
+
+  // Trabajos: lo que falta suma en el reportado; lo imposible y lo repetido, no (RF-29, RF-31, RF-32).
+  const trabajos = de(
+    dia('2026-12-01', {
+      trabajos: [trabajo('t1', ligado('grua')), trabajo('t2', malEscrita)],
+      sinConfirmar: [
+        sin('trabajos', 'sin_identificar', { escrito: 'Cucaracha Verde', tipo: 'llantas', descripcion: 'a' }),
+        sin('trabajos', 'sin_identificar', { escrito: 'cucaracha  verde', tipo: 'daño', descripcion: 'b' }),
+        sin('trabajos', 'por_completar', { escrito: 'la grúa', vehiculoId: 'grua', tipo: '', descripcion: 'c' }),
+        sin('trabajos', 'por_revisar', { escrito: 'otra', tipo: 'llantas' }),
+        sin('trabajos', 'repetido', { escrito: 'otra', tipo: 'llantas' }),
+        sin('trabajos', 'posible_repetido', { escrito: 'otra', tipo: 'llantas' }),
+        sin('lecturas', 'sin_identificar', { escrito: 'Cucaracha Verde', valor: 4250, unidad: 'km' }),
+      ],
+    }),
+  );
+  // La placa mal escrita está en la bitácora, pero no se sabe de quién es.
+  assert.deepEqual(trabajos.trabajos, cuenta(1, 4));
+  assert.deepEqual(trabajos.fuera, { por_revisar: 1, posible_repetido: 1, repetido: 1, sin_sumar: 1 });
+  // RF-30: lo que no se sabe qué es va aparte, como lo escribieron y al final.
+  assert.deepEqual(
+    trabajos.porEquipo.map((e) => [e.nombre, e.sinIdentificar, e.trabajos.confirmado, e.trabajos.reportado]),
+    [['Grúa Hyster', false, 1, 2], ['Cucaracha Verde', true, 0, 2], ['LUY002', true, 0, 1]],
+  );
+  assert.deepEqual(trabajos.porTipo.map((t) => [t.nombre, t.confirmado, t.reportado]), [['Daño', 0, 1], ['Llantas', 1, 3], ['Sin tipo', 0, 1]]);
+  // RF-33: la lectura se nombra, sin sumar.
+  const lectura = trabajos.listaSinConfirmar.at(-1)!;
+  assert.deepEqual([lectura.titulo, lectura.detalle, lectura.suma], ['Cucaracha Verde', 'Lectura: 4250 km', null]);
+  assert.equal(trabajos.listaSinConfirmar[2].titulo, 'Grúa Hyster');
+
+  // Un equipo es uno por día: su cambio corrige cómo quedó; dos iguales en una lista son dos.
+  const equipos = de(
+    dia('2026-12-01', {
+      estadoEquipos: [estado(ligado('grua'), 'operativo')],
+      sinConfirmar: [
+        sin('cambios', 'sin_identificar', { escrito: 'Pajarita', estado: 'varado' }),
+        sin('estado_equipos', 'sin_identificar', { escrito: 'Pajarita', estado: 'operativo' }),
+        sin('estado_equipos', 'sin_identificar', { escrito: 'volqueta', estado: 'operativo' }),
+        sin('estado_equipos', 'sin_identificar', { escrito: 'volqueta', estado: 'operativo' }),
+        sin('cambios', 'por_completar', { escrito: 'grúa', vehiculoId: 'grua', estado: 'varado' }),
+        sin('estado_equipos', 'por_completar', { escrito: 'rara', estado: 'quién sabe' }),
+      ],
+    }),
+  );
+  assert.deepEqual([equipos.diasOperativo, equipos.diasInoperativo], [cuenta(1, 2), cuenta(0, 1)]);
+  assert.equal(equipos.fuera.sin_sumar, 3);
+
+  // RF-55: lo del anexo suma aparte, renglón por renglón, y no cambia lo del día cerrado.
+  const tarde = de(
+    dia('2026-12-01', {
+      cerrada: true,
+      estadoEquipos: [estado(ligado('grua'), 'operativo')],
+      sinConfirmar: [sin('estado_equipos', 'sin_identificar', { escrito: 'Pajarita', estado: 'operativo' })],
+      anexo: [
+        {
+          ...sin('bitacora_empresa', null, {
+            renglones: [
+              { seccion: 'trabajos', vehiculoId: 'grua', posiblePlaca: null, datos: { escrito: 'grua', tipo: 'llantas', descripcion: 'z' } },
+              { seccion: 'cambios', vehiculoId: 'grua', posiblePlaca: null, datos: { escrito: 'grua', estado: 'varado' } },
+              { seccion: 'estado_equipos', vehiculoId: 'volq', posiblePlaca: null, datos: { escrito: 'volq', estado: 'inoperativo' } },
+            ],
+          }),
+          renglon: null,
+        },
+        sin('cambios', 'sin_identificar', { escrito: 'Pajarita', estado: 'varado' }),
+      ],
+    }),
+  );
+  assert.deepEqual([tarde.trabajos, tarde.diasOperativo, tarde.diasInoperativo], [cuenta(0, 0, 1), cuenta(1, 1), cuenta(0, 0, 1)]);
+  assert.deepEqual(tarde.listaSinConfirmar.map((r) => [r.delAnexo, r.suma]), [[false, 'equipos'], [true, 'trabajos'], [true, null], [true, 'equipos'], [true, null]]);
+  assert.equal(new Set(tarde.listaSinConfirmar.map((r) => r.id)).size, 5);
+
+  // T23: las hojas del Excel y de la impresión dicen lo mismo, con lo confirmado aparte.
+  const hojas = hojasDeLaBitacoraDeOcc(trabajos);
+  const hojaDe = (nombre: string) => hojas.find((h) => h.nombre === nombre)!;
+  assert.deepEqual(hojaDe('Totales').encabezados, ['Qué se cuenta', 'Confirmados', 'Sin confirmar', 'Después del cierre', 'Reportados']);
+  assert.deepEqual(hojaDe('Totales').filas[0], ['Trabajos de mantenimiento', 1, 4, 0, 5]);
+  assert.deepEqual(hojaDe('Por equipo').filas[1], ['Cucaracha Verde', 'No', 0, 2, 0, 0, 0, 0]);
+  assert.deepEqual(hojaDe('Fuera de los totales').filas, [
+    ['Por revisar', 1], ['Posible repetido', 1], ['Repetido', 1], ['No trae algo que se pueda sumar', 1],
+  ]);
+  assert.deepEqual(hojaDe('Sin confirmar').filas.at(-1)!.slice(1, 5), ['Sin identificar', 'Lectura de medidor', 'Cucaracha Verde', 'Lectura: 4250 km']);
+  assert.equal(hojaDe('Sin confirmar').filas.at(-1)!.at(-1), 'No');
+  assert.equal(hojasDeLaBitacoraDeOcc(tarde).find((h) => h.nombre === 'Sin confirmar')!.filas[3][1], 'Llegó después del cierre');
+  // Cada fila cabe en sus encabezados, y cada formato es de un encabezado que existe.
+  for (const h of hojas) {
+    for (const f of h.filas) assert.equal(f.length, h.encabezados.length, h.nombre);
+    for (const c of Object.keys(h.formatos ?? {})) assert.ok(h.encabezados.includes(c), c);
+    assert.ok(h.nombre.length <= 31);
+  }
+  assert.equal(textoDelRango({ desde: '2026-12-01', hasta: '2026-12-07' }), 'Del 1-dic al 7-dic de 2026');
+  assert.equal(textoDelRango({ desde: '2026-12-28', hasta: '2027-01-03' }), 'Del 28-dic de 2026 al 3-ene de 2027');
+  assert.equal(textoDelRango({ desde: '2026-12-01', hasta: '2026-12-01' }), 'Día 1-dic de 2026');
+
+  // T24: el asistente lee las mismas cifras que Reportes, con los nombres del panel (RF-35).
+  const paraLaIa = occParaElAsistente(trabajos);
+  assert.deepEqual(paraLaIa.totales[0], { queSeCuenta: 'Trabajos de mantenimiento', confirmados: 1, sinConfirmar: 4, despuesDelCierre: 0, reportados: 5 });
+  assert.deepEqual(paraLaIa.totales.map((t) => Object.values(t)), hojaDe('Totales').filas);
+  assert.deepEqual(paraLaIa.fueraDeLosTotales.map((t) => Object.values(t)), hojaDe('Fuera de los totales').filas);
+  assert.deepEqual(paraLaIa.renglonesSinConfirmar.map((t) => Object.values(t)), hojaDe('Sin confirmar').filas);
+  assert.deepEqual(paraLaIa.porEquipo[1], {
+    equipo: 'Cucaracha Verde', identificado: false, trabajosConfirmados: 0, trabajosReportados: 2,
+    diasOperativoConfirmados: 0, diasOperativoReportados: 0, diasInoperativoConfirmados: 0, diasInoperativoReportados: 0,
+  });
+  // De un periodo largo siempre se leen los totales, sin las listas que lo hacen largo.
+  assert.deepEqual(Object.keys(cifrasDeOcc(trabajos)), ['desde', 'hasta', 'totales', 'fueraDeLosTotales', 'porEquipo', 'porTipoDeTrabajo']);
+
+  // RF-34: un archivo con esos datos lleva la separación aunque la IA solo pida los trabajos.
+  assert.deepEqual(tablasQueFaltan(paraLaIa, ['trabajosEnLaBitacora']).map((t) => t.titulo), [
+    'Confirmados y reportados', 'Fuera de los totales', 'Renglones sin confirmar',
+  ]);
+  assert.deepEqual(tablasQueFaltan(paraLaIa, ['renglonesSinConfirmar', 'totales', 'fueraDeLosTotales']), []);
+  const suTabla = tablaDeLaSeparacion(paraLaIa, 'renglonesSinConfirmar')!;
+  assert.deepEqual(suTabla.encabezados.slice(0, 4), ['Fecha', 'Estado', 'Qué es', 'Equipo o persona']);
+  assert.deepEqual(suTabla.filas, hojaDe('Sin confirmar').filas);
+  assert.deepEqual(tablaDeLaSeparacion(paraLaIa, 'totales')!.formatos, ['texto', 'entero', 'entero', 'entero', 'entero']);
+  // Sin nada por confirmar no se agrega nada, ni a otra consulta que tenga una lista «totales».
+  assert.deepEqual(tablasQueFaltan(occParaElAsistente(limpio), ['trabajosEnLaBitacora']), []);
+  assert.deepEqual(tablasQueFaltan({ totales: [{ a: 1 }] }, ['totales']), []);
+  assert.equal(tablaDeLaSeparacion({ totales: [{ a: 1 }] }, 'totales'), null);
+  assert.equal(tablaDeLaSeparacion(paraLaIa, 'toString'), null);
+
+  // Lo que suman las filas es el total.
+  for (const r of [limpio, trabajos, equipos, tarde]) {
+    for (const medida of ['trabajos', 'diasOperativo', 'diasInoperativo'] as const) {
+      for (const parte of ['confirmado', 'sinConfirmar', 'delAnexo', 'reportado'] as const) {
+        assert.equal(r.porEquipo.reduce((a, e) => a + e[medida][parte], 0), r[medida][parte]);
+      }
+    }
+    assert.equal(r.porTipo.reduce((a, t) => a + t.reportado, 0), r.trabajos.reportado);
+  }
+});
+
+prueba('060/RF-39, RF-41 (T4): qué nombre de equipo se puede recordar', () => {
+  const equipo = (id: string, tipoId: string, marca: string, mas: Partial<VehiculoConocido> = {}): VehiculoConocido => ({
+    id,
+    codigoInterno: `COD-${id}`,
+    placa: null,
+    obraId: null,
+    tipoId,
+    marca,
+    ...mas,
+  });
+  const equipos = [
+    equipo('paj-1', 'retrocargador', 'Case'),
+    equipo('paj-2', 'retrocargador', 'Case', { nombresWhatsapp: ['Pajarita Case cantera'] }),
+    equipo('moto-1', 'motoniveladora', 'Komatsu'),
+    equipo('moto-2', 'motoniveladora', 'Komatsu'),
+    equipo('monta', 'montacargas', 'Hyster'),
+    equipo('volq', 'volqueta', 'Kenworth', { placa: 'TFO427' }),
+  ];
+  const r = (texto: string, vehiculoId: string, candidatos: string[] = []) =>
+    nombreRecordable(texto, vehiculoId, equipos, candidatos);
+
+  // RF-39: el nombre que solo puede ser de un equipo, sin la cantidad de la lista ni espacios de sobra.
+  assert.equal(r('Pajarita Case vía', 'paj-1'), 'Pajarita Case vía');
+  assert.equal(r('1  Pajarita Case  vía ', 'paj-1'), 'Pajarita Case vía');
+  assert.equal(r('1 la Pajarita Case vía', 'paj-1'), 'Pajarita Case vía');
+  assert.equal(r('Montacargas a Diesel', 'monta'), 'Montacargas a Diesel');
+  // Una placa mal escrita también: la bien escrita se reconoce antes que cualquier nombre.
+  assert.equal(r('TFO 472', 'volq'), 'TFO 472');
+  // RF-40: recordado, el mensaje siguiente llega con su equipo, y el nombre del otro no cambia.
+  const conNombre = equipos.map((v) => (v.id === 'paj-1' ? { ...v, nombresWhatsapp: ['Pajarita Case vía'] } : v));
+  assert.equal(reconocerEquipoDeEmpresa('1 pajarita case via', conNombre).vehiculoId, 'paj-1');
+  assert.equal(reconocerEquipoDeEmpresa('Pajarita Case cantera', conNombre).vehiculoId, 'paj-2');
+
+  // Solo el tipo, entero, en plural, a medias o con artículo: mandaría ahí todas las motoniveladoras.
+  for (const texto of ['motoniveladora', '1 Motoniveladora', '2 motoniveladoras', 'la motoniveladora', 'niveladora', 'Moto']) {
+    assert.equal(r(texto, 'moto-1'), null, texto);
+  }
+  assert.equal(r('montacarga', 'monta'), null);
+  // RF-41: puede ser de varios, porque lo dijo el renglón o porque los dos son Komatsu.
+  assert.equal(r('la niveladora nueva', 'moto-1', ['moto-1', 'moto-2']), null);
+  assert.equal(r('motoniveladora Komatsu', 'moto-1'), null);
+  // Un apodo suelto lo comparten los equipos iguales: hay dos pajaritas, y dos Case.
+  assert.equal(r('Pajarita', 'paj-1'), null);
+  assert.equal(r('la pajarita Case', 'paj-1'), null);
+  assert.equal(r('Retro Case', 'paj-1'), null);
+  // Ya es de otro equipo, o está dentro del nombre de otro.
+  assert.equal(r('Pajarita Case cantera', 'paj-1'), null);
+  assert.equal(r('Case cantera', 'paj-1'), null);
+  assert.equal(r('Komatsu', 'monta'), null);
+  // «Volqueta 1» está dentro de «Volqueta 12»: un número corto al final no distingue.
+  assert.equal(r('Volqueta blanca 1', 'volq'), null);
+
+  // Ya se reconoce solo: no hay nada que recordar.
+  assert.equal(r('Pajarita Case cantera', 'paj-2'), null);
+  // Lo que no cabe en la ficha del equipo, o no dice nada.
+  assert.equal(r(`Pajarita ${'x'.repeat(60)}`, 'paj-1'), null);
+  assert.equal(r('', 'paj-1'), null);
+  assert.equal(r('¿?', 'paj-1'), null);
+  const lleno = equipos.map((v) =>
+    v.id === 'monta' ? { ...v, nombresWhatsapp: Array.from({ length: 10 }, (_, i) => `Estibador ${i}`) } : v,
+  );
+  assert.equal(nombreRecordable('Montacargas a Diesel', 'monta', lleno, []), null);
+  // Un equipo que ya no está en la lista.
+  assert.equal(r('Pajarita Case vía', 'no-existe'), null);
+});
+
+prueba('060/RF-1, RF-4 a RF-7 (T5): cada renglón de OCC que no se confirma lleva su clase', () => {
+  const dosKomatsu: VehiculoConocido[] = [
+    ...MAQUINARIA_DE_OCC,
+    { id: 'komatsu-1', codigoInterno: 'KOM-01', placa: null, obraId: null, tipoId: 'motoniveladora', marca: 'Komatsu' },
+    { id: 'komatsu-2', codigoInterno: 'KOM-02', placa: null, obraId: null, tipoId: 'motoniveladora', marca: 'Komatsu' },
+  ];
+  const lectura = leerMensajeDeEmpresa(
+    {
+      lista: {
+        equipos: [
+          { equipo: 'Grúa XYZ', estado: 'operativo' },
+          { equipo: 'motoniveladora Komatsu', estado: 'operativo' },
+          { equipo: 'TFO 427', estado: 'quién sabe' },
+          // Dos faltas: gana la más grave.
+          { equipo: 'Grúa XYZ', estado: 'quién sabe' },
+          { equipo: '', estado: 'inoperativo', motivo: 'sin batería' },
+          // Sin equipo ni nada escrito no hay renglón.
+          { equipo: '', estado: 'operativo', motivo: ' ' },
+        ],
+      },
+      cambios: [
+        { equipo: 'TFO 427', estado: 'quedó raro' },
+        { equipo: '', estado: 'varado', texto: 'quedó varada en la vía' },
+        { equipo: '', estado: 'varado', texto: '' },
+      ],
+      trabajos: [
+        { equipo: '', tipo_trabajo: 'llantas', descripcion: '4 llantas nuevas' },
+        { equipo: 'TFO 427', tipo_trabajo: 'cosa rara', descripcion: 'algo' },
+        { equipo: 'TFO 427', tipo_trabajo: 'reparacion', descripcion: '' },
+      ],
+      lecturas: [
+        { equipo: 'LUY002', valor: 74609, unidad: 'km' },
+        { equipo: 'TFO 429', valor: 1200, unidad: '' },
+        { equipo: 'TFO 429', valor: '74x09', unidad: 'km' },
+        { equipo: 'TFO 429', valor: null, unidad: 'km' },
+      ],
+    },
+    dosKomatsu,
+    ORIGEN_OCC,
+  );
+  assert.deepEqual(
+    lectura.apartados.map((a) => [a.seccion, a.renglon, a.clase]),
+    [
+      ['estado_equipos', 0, 'sin_identificar'],
+      ['estado_equipos', 1, 'sin_identificar'],
+      ['estado_equipos', 2, 'por_completar'],
+      ['estado_equipos', 3, 'sin_identificar'],
+      ['estado_equipos', 4, 'sin_identificar'],
+      ['cambios', 0, 'por_completar'],
+      ['cambios', 1, 'sin_identificar'],
+      ['trabajos', 0, 'sin_identificar'],
+      ['trabajos', 1, 'por_completar'],
+      ['trabajos', 2, 'por_completar'],
+      ['lecturas', 0, 'sin_identificar'],
+      ['lecturas', 1, 'por_completar'],
+      ['lecturas', 2, 'por_completar'],
+    ],
+  );
+  // RF-6: puede ser cualquiera de las dos, y no se elige ninguna.
+  assert.deepEqual(lectura.apartados[1].datos.candidatos, ['komatsu-1', 'komatsu-2']);
+  assert.deepEqual(lectura.apartados[0].datos.candidatos, []);
+  // RF-7: el trabajo que no dice el equipo se guarda con lo que se hizo.
+  assert.equal(lectura.apartados[7].datos.descripcion, '4 llantas nuevas');
+});
+
+prueba('060/RF-9, 038/RF-14 (T26): una lectura imposible de OCC queda por revisar y no llega al medidor', () => {
+  const registrada = { valor: 5800, fecha: '2026-12-10' };
+  const flota: VehiculoConocido[] = MAQUINARIA_DE_OCC.map((v) =>
+    v.id === 'tfo429' ? { ...v, medidores: { odometro: { valor: 47000, fecha: '2026-12-10' }, horometro: registrada } } : v,
+  );
+  const leer = (valor: number | string | null, mas: { fecha?: string; equipo?: string } = {}) => {
+    const l = leerMensajeDeEmpresa(
+      { lecturas: [{ equipo: mas.equipo ?? 'TFO 429', valor, unidad: 'horas' }] }, flota, ORIGEN_OCC, null, null, mas.fecha ?? '2026-12-11',
+    );
+    return { confirmadas: l.lecturas.map((x) => x.valor), apartadas: l.apartados.map((a) => a.clase), apartado: l.apartados[0] };
+  };
+  // La normal pasa; la que salta o retrocede queda con su cifra, su equipo y el motivo.
+  assert.deepEqual(leer(5810), { confirmadas: [5810], apartadas: [], apartado: undefined });
+  const salto = leer(99999999);
+  assert.deepEqual([salto.confirmadas, salto.apartadas], [[], ['por_revisar']]);
+  assert.deepEqual([salto.apartado.datos.valor, salto.apartado.datos.vehiculoId], [99999999, 'tfo429']);
+  assert.match(salto.apartado.motivo, /Son más de 24 h/);
+  assert.match(leer(5700).apartado.motivo, /es menor que la registrada/);
+  // En cero o negativa no se pierde, tampoco si no se sabe de qué equipo es (RF-1).
+  for (const valor of [0, '0', -5, '-300 km']) assert.deepEqual(leer(valor).apartadas, ['por_revisar']);
+  assert.deepEqual(leer(-5, { equipo: 'Grúa XYZ' }).apartadas, ['por_revisar']);
+  assert.deepEqual(leer(null).apartadas, []);
+  // La de un día anterior a la registrada no se compara (026/RF-43), ni la primera de un equipo.
+  assert.deepEqual(leer(5700, { fecha: '2026-12-09' }).confirmadas, [5700]);
+  assert.deepEqual(leer(3000, { equipo: 'TFO 427' }).confirmadas, [3000]);
+
+  // Al completarla a mano vale lo mismo: la cifra corregida pasa, y la misma no.
+  const completar = (correccion: Parameters<typeof corregirApartado>[2]) =>
+    corregirApartado('lecturas', salto.apartado.datos, correccion, flota, ORIGEN_OCC, '2026-12-11');
+  const corregida = completar({ valor: 5812 });
+  assert.ok('lectura' in corregida);
+  assert.deepEqual(corregida.lectura.lecturas.map((l) => [l.vehiculoId, l.valor]), [['tfo429', 5812]]);
+  const igual = completar({});
+  assert.ok('falta' in igual && igual.falta.clase === 'por_revisar');
+
+  // Y al recuperar las viejas (RF-58): entra a la bitácora sin confirmarse sola.
+  const vieja = recuperarRenglon(
+    { seccion: 'lecturas', motivo: 'viejo', datos: { escrito: 'TFO 429', valor: 99999999, unidad: 'horas', candidatos: [] } }, flota, ORIGEN_OCC, '2026-12-11',
+  );
+  assert.deepEqual([vieja.clase, vieja.confirmable], ['por_revisar', null]);
+});
+
+prueba('060/RF-46 (T5): el equipo que eligió una persona, sin perder lo que escribieron', () => {
+  const trabajo = { equipo: 'Grúa XYZ', tipo_trabajo: 'preventivo', descripcion: 'cambio de aceite' };
+  const lectura = leerMensajeDeEmpresa({ trabajos: [trabajo] }, MAQUINARIA_DE_OCC, ORIGEN_OCC, 'tfo427');
+  assert.deepEqual(lectura.apartados, []);
+  assert.deepEqual(
+    lectura.trabajos.map((t) => [t.vehiculoId, t.escrito, t.posiblePlaca]),
+    [['tfo427', 'Grúa XYZ', null]],
+  );
+  // Ya es de un equipo: va a Mantenimientos como cualquier otro.
+  assert.deepEqual(mantenimientosDelMensaje(lectura).map((m) => [m.vehiculoId, m.clase]), [['tfo427', 'aceite']]);
+  // Si el mensaje no decía el equipo, queda con la placa del elegido.
+  const sinEquipo = leerMensajeDeEmpresa({ trabajos: [{ ...trabajo, equipo: '' }] }, MAQUINARIA_DE_OCC, ORIGEN_OCC, 'tfo427');
+  assert.deepEqual(sinEquipo.trabajos.map((t) => [t.vehiculoId, t.escrito]), [['tfo427', 'TFO427']]);
+  // Identificado pero todavía incompleto: deja de ser «sin identificar» (RF-43).
+  const incompleto = leerMensajeDeEmpresa({ trabajos: [{ ...trabajo, tipo_trabajo: '' }] }, MAQUINARIA_DE_OCC, ORIGEN_OCC, 'tfo427');
+  assert.deepEqual(incompleto.apartados.map((a) => a.clase), ['por_completar']);
+  // Una placa mal escrita, ya identificada, lleva su lectura al medidor.
+  const medidor = leerMensajeDeEmpresa(
+    { lecturas: [{ equipo: 'LUY002', valor: 74609, unidad: 'km' }] },
+    MAQUINARIA_DE_OCC,
+    ORIGEN_OCC,
+    'lvy002',
+  );
+  assert.deepEqual(medidor.lecturas, [{ vehiculoId: 'lvy002', escrito: 'LUY002', clase: 'odometro', valor: 74609 }]);
+  // Uno que no está registrado no identifica nada.
+  const inexistente = leerMensajeDeEmpresa({ trabajos: [trabajo] }, MAQUINARIA_DE_OCC, ORIGEN_OCC, 'no-existe');
+  assert.deepEqual(inexistente.apartados.map((a) => a.clase), ['sin_identificar']);
+  // Lo que mande la IA no elige equipo: solo una persona.
+  const deLaIa = leerMensajeDeEmpresa(
+    { trabajos: [{ ...trabajo, vehiculoId: 'tfo427' } as typeof trabajo] },
+    MAQUINARIA_DE_OCC,
+    ORIGEN_OCC,
+  );
+  assert.deepEqual(deLaIa.trabajos, []);
+});
+
+prueba('060/RF-37, RF-42, RF-43, RF-46, RF-47 (T17): identificar un renglón lo confirma, o lo deja con lo que aún le falta', () => {
+  const corregir = (
+    seccion: Parameters<typeof corregirApartado>[0],
+    datos: Record<string, unknown>,
+    correccion: Parameters<typeof corregirApartado>[2],
+  ) => corregirApartado(seccion, datos, correccion, MAQUINARIA_DE_OCC, ORIGEN_OCC, '2026-12-14');
+  const grua = { escrito: 'Grúa XYZ', tipo: 'preventivo', descripcion: 'engrase', candidatos: [] };
+
+  // Con solo el equipo basta, y conserva lo escrito aunque la corrección traiga otra cosa.
+  const listo = corregir('trabajos', grua, { vehiculoId: 'tfo427', escrito: 'otro', equipo: 'otro' });
+  assert.ok('lectura' in listo);
+  assert.deepEqual(
+    listo.lectura.trabajos.map((t) => [t.vehiculoId, t.escrito, t.tipo, t.descripcion]),
+    [['tfo427', 'Grúa XYZ', 'preventivo', 'engrase']],
+  );
+
+  // Sin tipo, queda por completar con el equipo puesto y cómo estaba antes.
+  const sinTipo = { ...grua, tipo: 'cosa rara' };
+  const aMedias = corregir('trabajos', sinTipo, { vehiculoId: 'tfo427' });
+  assert.ok('falta' in aMedias);
+  assert.equal(aMedias.falta.clase, 'por_completar');
+  assert.deepEqual(aMedias.falta.datos, { ...sinTipo, vehiculoId: 'tfo427', original: sinTipo });
+  // Después basta con lo que faltaba: el equipo ya está. `original` sigue siendo el primero.
+  const completo = corregir('trabajos', aMedias.falta.datos, { tipo_trabajo: 'llantas' });
+  assert.ok('lectura' in completo && completo.lectura.trabajos[0].vehiculoId === 'tfo427');
+  const otraVez = corregir('trabajos', aMedias.falta.datos, { descripcion: 'cuatro llantas' });
+  assert.ok('falta' in otraVez);
+  assert.deepEqual([otraVez.falta.datos.descripcion, otraVez.falta.datos.original], ['cuatro llantas', sinTipo]);
+  // Un nulo explícito sí quita el equipo, y uno que no existe no identifica nada.
+  for (const vehiculoId of [null, 'no-existe']) {
+    const suelto = corregir('trabajos', aMedias.falta.datos, { vehiculoId });
+    assert.ok('falta' in suelto && suelto.falta.clase === 'sin_identificar' && suelto.falta.datos.vehiculoId === null);
+  }
+
+  // Uno que el sistema ya reconoció y quedó por completar guarda su equipo: no hay que elegirlo.
+  const reconocido = leerMensajeDeEmpresa(
+    { trabajos: [{ equipo: 'TFO 427', tipo_trabajo: '', descripcion: 'algo' }] },
+    MAQUINARIA_DE_OCC,
+    ORIGEN_OCC,
+  ).apartados[0];
+  assert.equal(reconocido.datos.vehiculoId, 'tfo427');
+
+  // Una lectura vacía, o un valor que no es ni texto ni número, es una falta y no un error.
+  const lectura = corregir('lecturas', { escrito: 'TFO 429', valor: '74x09', unidad: 'horas', candidatos: [] }, { valor: null });
+  assert.ok('falta' in lectura && lectura.falta.motivo === 'Falta la lectura.');
+  assert.ok('falta' in corregir('trabajos', grua, { vehiculoId: 'tfo427', descripcion: 5 }));
+
+  // Las de una fecha posterior (T13): el equipo es opcional, y si lo eligen queda ligado.
+  const actividad = corregir('actividades', { escrito: '', persona: 'Pedro', descripcion: 'cambió el filtro', candidatos: [] }, {});
+  assert.ok('lectura' in actividad);
+  assert.deepEqual(actividad.lectura.actividades.map((a) => [a.persona, a.descripcion, a.equipo]), [['Pedro', 'cambió el filtro', null]]);
+  const pendiente = corregir('pendientes', { escrito: '', texto: 'comprar filtros', candidatos: [] }, { vehiculoId: 'tfo427' });
+  assert.ok('lectura' in pendiente && pendiente.lectura.lista?.pendientes[0].equipo?.vehiculoId === 'tfo427');
+
+  // Entran junto a lo del día, sin reemplazar su lista, y repetirlo no los duplica.
+  const dia = reemplazarLista(
+    BITACORA_OCC_VACIA,
+    { origen: milena('lista', '20:30'), estadoEquipos: [renglonDeLista('r1', TFO429, 'operativo')], pendientes: [], dudosa: false },
+    'x',
+  );
+  const llevar = (antes: typeof dia, como: ReturnType<typeof corregir>) => {
+    assert.ok('lectura' in como);
+    return llevarRenglonAlDia(antes, como.lectura, { origen: ORIGEN_OCC, ahora: 'x' });
+  };
+  const estado = corregir('estado_equipos', { escrito: 'Grúa XYZ', estado: 'inoperativo', motivo: 'sin frenos', candidatos: [] }, { vehiculoId: 'tfo427' });
+  const con = llevar(llevar(dia, pendiente), estado);
+  assert.deepEqual([con.lista?.mensajeId, con.estadoEquipos.length, con.pendientes.length], ['lista', 2, 1]);
+  assert.deepEqual(llevar(llevar(con, pendiente), estado), con);
+});
+
+prueba('060/RF-44 (T19): qué cambio de un equipo hace volver a leer lo pendiente', () => {
+  const antes = { placa: null, codigoInterno: 'MON-01', codigoAnterior: null, marca: 'Hyster', modelo: 'H50', tipoId: 'montacargas', nombresWhatsapp: ['Estibador', 'Cargador azul'] };
+  // Guardar igual, reordenar los nombres o cambiar solo mayúsculas y espacios no cambia a quién nombra.
+  assert.equal(cambiaComoSeReconoce(antes, { ...antes }), false);
+  assert.equal(cambiaComoSeReconoce(antes, { ...antes, nombresWhatsapp: ['cargador  azul', 'Estibador'], marca: 'HYSTER' }), false);
+  for (const cambio of [
+    { nombresWhatsapp: [...antes.nombresWhatsapp, 'Montacargas a Diesel'] },
+    { placa: 'ABC123' },
+    { codigoInterno: 'ABC123' },
+    { codigoAnterior: 'MON-01' },
+    { marca: 'Case' },
+    { modelo: 'H60' },
+    { tipoId: 'volqueta' },
+  ]) {
+    assert.equal(cambiaComoSeReconoce(antes, { ...antes, ...cambio }), true, JSON.stringify(cambio));
+  }
+});
+
+prueba('060/RF-39, RF-41, RF-44 (T18): qué renglón se corrige solo cuando se aprende un nombre', () => {
+  const conNombre: VehiculoConocido[] = MAQUINARIA_DE_OCC.map((v) => (v.id === 'tfo427' ? { ...v, nombresWhatsapp: ['Grúa XYZ'] } : v));
+  const de = (
+    mas: { seccion?: string; estado?: Parameters<typeof equipoQueAhoraSeReconoce>[0]['estado']; datos?: Record<string, unknown> } = {},
+    equipos = conNombre,
+  ) =>
+    equipoQueAhoraSeReconoce(
+      { seccion: 'trabajos', estado: 'sin_identificar', ...mas, datos: { escrito: '1 grua  xyz', candidatos: [], ...mas.datos } },
+      equipos,
+    );
+  assert.equal(de({}, MAQUINARIA_DE_OCC), null);
+  assert.equal(de(), 'tfo427');
+  assert.equal(de({ estado: 'por_completar' }), 'tfo427');
+  // Un plan, uno repetido, uno que ya tiene equipo, el anexo o uno sin nombre no se corrigen solos.
+  assert.equal(de({ estado: 'por_revisar' }), null);
+  assert.equal(de({ estado: 'repetido' }), null);
+  assert.equal(de({ estado: null }), null);
+  assert.equal(de({ datos: { vehiculoId: 'tfo429' } }), null);
+  assert.equal(de({ seccion: 'bitacora_empresa' }), null);
+  assert.equal(de({ datos: { escrito: '' } }), null);
+
+  // Podía ser de dos: por tipo y marca no se elige a un tercero; por su nombre, sí.
+  const komatsu: VehiculoConocido = { id: 'kom', codigoInterno: 'KOM-01', placa: null, obraId: null, tipoId: 'motoniveladora', marca: 'Komatsu' };
+  const dudoso = { datos: { escrito: 'motoniveladora Komatsu', candidatos: ['otra-1', 'otra-2'] } };
+  assert.equal(de(dudoso, [komatsu]), null);
+  assert.equal(de({ datos: { ...dudoso.datos, candidatos: ['kom', 'otra-1'] } }, [komatsu]), 'kom');
+  assert.equal(de(dudoso, [{ ...komatsu, nombresWhatsapp: ['motoniveladora Komatsu'] }]), 'kom');
+});
+
+prueba('060/RF-58 a RF-60 (T25): qué pendiente viejo se lleva a la bitácora y cuál se deja', () => {
+  const de = (mas: Partial<Parameters<typeof porQueSeDeja>[0]> = {}) =>
+    porQueSeDeja({ grupo: 'Maquinaria OCC', empresaId: 'occ', seccion: 'trabajos', renglon: 0, enProceso: false, dia: { cerrado: false }, ...mas });
+  assert.equal(de(), null);
+  assert.equal(de({ dia: { cerrado: true } }), 'dia_cerrado');
+  assert.equal(de({ dia: null }), 'sin_bitacora');
+  // Berrio no se toca, aunque un día pase a ser de OCC.
+  assert.equal(de({ grupo: GRUPO_QUE_NO_SE_RECUPERA }), 'berrio');
+  assert.equal(de({ empresaId: null }), 'otra_etapa');
+  // Un error técnico no es un renglón del día: sigue en «No se pudo guardar».
+  assert.equal(de({ renglon: null }), 'error_tecnico');
+  assert.equal(de({ seccion: 'mensaje' }), 'error_tecnico');
+  assert.equal(de({ enProceso: true }), 'en_proceso');
+});
+
+prueba('060/RF-58, RF-61 (T25): un renglón viejo se lee con los equipos de hoy', () => {
+  const de = (seccion: Parameters<typeof recuperarRenglon>[0]['seccion'], datos: Record<string, unknown>, motivo = 'El motivo de entonces.') =>
+    recuperarRenglon({ seccion, motivo, datos }, MAQUINARIA_DE_OCC, ORIGEN_OCC, '2026-12-14');
+  const grua = { escrito: 'Grúa XYZ', tipo: 'preventivo', descripcion: 'cambio de aceite', candidatos: [] };
+
+  // El que nadie reconoce entra sin identificar, con lo que decía.
+  const sin = de('trabajos', grua);
+  assert.deepEqual([sin.clase, sin.confirmable, sin.datos], ['sin_identificar', null, grua]);
+
+  // El de un equipo que ya se registró entra igual, y queda listo para confirmarse.
+  const con = de('trabajos', { ...grua, escrito: 'TFO 427' });
+  assert.deepEqual([con.clase, con.confirmable?.vehiculoId], ['sin_identificar', 'tfo427']);
+
+  // Al que le faltaba otra cosa se le pone el equipo, que entonces no se guardaba.
+  const incompleto = de('trabajos', { ...grua, escrito: 'TFO 427', tipo: null });
+  assert.deepEqual([incompleto.clase, incompleto.confirmable, incompleto.datos?.vehiculoId], ['por_completar', null, 'tfo427']);
+
+  // Entre cuáles estaba lo sabía el mensaje entero: ni el motivo ni los candidatos se pierden.
+  const dudoso = de('trabajos', { ...grua, candidatos: ['tfo427', 'tfo429'] }, 'Puede ser TFO427 o TFO429.');
+  assert.deepEqual([dudoso.motivo, dudoso.datos?.candidatos], ['Puede ser TFO427 o TFO429.', ['tfo427', 'tfo429']]);
+
+  // Uno dañado no detiene la recuperación.
+  assert.equal(recuperarRenglon({ seccion: 'trabajos', motivo: 'x', datos: null }, MAQUINARIA_DE_OCC, ORIGEN_OCC, '2026-12-14').confirmable, null);
+
+  // El conteo previo: dos veces el mismo cambio de aceite es un mantenimiento, y un segundo
+  // estado del mismo equipo no se confirma solo.
+  const listos = [
+    de('trabajos', { ...grua, escrito: 'TFO 427' }),
+    de('trabajos', { ...grua, escrito: 'TFO 427' }),
+    de('estado_equipos', { escrito: 'TFO 427', estado: 'operativo', motivo: '', candidatos: [] }),
+    de('estado_equipos', { escrito: 'TFO 427', estado: 'inoperativo', motivo: 'sin frenos', candidatos: [] }),
+  ].map(({ datos, confirmable }, n) => {
+    assert.ok(confirmable);
+    return { datos, lectura: confirmable.lectura, origen: { ...ORIGEN_OCC, mensajeId: `viejo-${n}` } };
+  });
+  const ensayo = ensayarElDia(BITACORA_OCC_VACIA, listos);
+  assert.deepEqual([ensayo.confirmados, ensayo.repetidos, ensayo.mantenimientos], [3, 1, [{ vehiculoId: 'tfo427', clase: 'aceite' }]]);
+});
+
+prueba('060/RF-63 (T6): una fecha posterior al envío queda en el día del envío, por revisar; la lista no', () => {
+  // «Mañana se cambia el aceite»: es un plan, no un trabajo hecho.
+  for (const clase of ['informe_mantenimiento', 'otro'] as const) {
+    assert.deepEqual(diaDeEmpresa({ clase, fechaQueDice: '2026-12-20', enviadoEn: enColombia('2026-12-14T16:00') }), {
+      fecha: '2026-12-14',
+      dudosa: true,
+      porRevisar: 'El mensaje dice el 20-dic, posterior al día en que se envió.',
+    });
+  }
+  // Con el año mal escrito se dice el año, que es donde está el error.
+  assert.equal(
+    diaDeEmpresa({ clase: 'informe_mantenimiento', fechaQueDice: '2027-12-14', enviadoEn: enColombia('2026-12-14T16:00') }).porRevisar,
+    'El mensaje dice el 14-dic de 2027, posterior al día en que se envió.',
+  );
+  // El día del envío es el de Colombia: a las 20:30 en UTC ya es el 15, y «para el 15» sigue siendo mañana.
+  assert.equal(
+    diaDeEmpresa({ clase: 'otro', fechaQueDice: '2026-12-15', enviadoEn: enColombia('2026-12-14T20:30') }).fecha,
+    '2026-12-14',
+  );
+  // El mismo día y uno que ya pasó siguen como siempre, sin marca.
+  for (const fecha of ['2026-12-14', '2026-12-12']) {
+    assert.deepEqual(
+      diaDeEmpresa({ clase: 'informe_mantenimiento', fechaQueDice: fecha, enviadoEn: enColombia('2026-12-14T16:00') }),
+      { fecha, dudosa: false },
+    );
+  }
+  // 038/RF-9a: la lista de la noche «para mañana» sigue siendo de mañana.
+  assert.deepEqual(
+    diaDeEmpresa({ clase: 'lista_equipos', fechaQueDice: '2026-12-15', enviadoEn: enColombia('2026-12-14T20:30') }),
+    { fecha: '2026-12-15', dudosa: false },
+  );
+});
+
+prueba('060/RF-4 (T7): la base admite justo las clases de la regla', () => {
+  const esquema = readFileSync('src/db/servidor/esquema.ts', 'utf8');
+  const enLaBase = /ck_whatsapp_excepcion_clase'[\s\S]*?in \(([^)]*)\)/.exec(esquema)![1];
+  assert.deepEqual(
+    enLaBase.split(',').map((c) => c.trim().replace(/'/g, '')),
+    [...CLASES_SIN_CONFIRMAR],
+  );
+});
+
+prueba('060/RF-2, RF-3, RF-51 a RF-53 (T8): qué se ve sin confirmar en un día, y qué va al anexo', () => {
+  const apartado = (id: string, mas: Partial<RenglonApartadoDelDia> = {}): RenglonApartadoDelDia => ({
+    id,
+    mensajeId: 'm-1',
+    seccion: 'estado_equipos',
+    renglon: 0,
+    clase: 'sin_identificar',
+    repetido: null,
+    motivo: 'No se reconoció el equipo «Grúa XYZ»: no está registrado.',
+    datos: { escrito: 'Grúa XYZ', candidatos: [] },
+    texto: 'Grúa XYZ operativa',
+    reportadoPor: 'Milena Ariza',
+    enviadoEn: '2026-12-10T20:00:00.000Z',
+    recibidoEn: '2026-12-10T20:00:05.000Z',
+    ...mas,
+  });
+  const ids = (r: { sinConfirmar: readonly { id: string }[]; anexo: readonly { id: string }[] }) => [
+    r.sinConfirmar.map((x) => x.id),
+    r.anexo.map((x) => x.id),
+  ];
+  const abierto = { copia: null, confirmados: [], reemplazados: [] };
+
+  // Abierto: todo se ve en el día, con su texto y quién lo reportó, y no hay anexo.
+  const dia = repartirDelDia([apartado('a'), apartado('b')], abierto);
+  assert.deepEqual(ids(dia), [['a', 'b'], []]);
+  assert.deepEqual(dia.sinConfirmar[0], {
+    id: 'a',
+    mensajeId: 'm-1',
+    seccion: 'estado_equipos',
+    renglon: 0,
+    estado: 'sin_identificar',
+    motivo: 'No se reconoció el equipo «Grúa XYZ»: no está registrado.',
+    repiteA: null,
+    datos: { escrito: 'Grúa XYZ', candidatos: [] },
+    texto: 'Grúa XYZ operativa',
+    reportadoPor: 'Milena Ariza',
+    enviadoEn: '2026-12-10T20:00:00.000Z',
+    recibidoEn: '2026-12-10T20:00:05.000Z',
+  });
+  // Contra lo confirmado del día: el posible repetido (RF-16).
+  const repetido = repartirDelDia([apartado('a', { datos: { escrito: 'Komatsu', candidatos: ['k-1', 'k-2'] } })], {
+    ...abierto,
+    confirmados: [{ id: 'r-1', seccion: 'estado_equipos', vehiculoId: 'k-2' }],
+  });
+  assert.deepEqual([repetido.sinConfirmar[0].estado, repetido.sinConfirmar[0].repiteA], ['posible_repetido', 'r-1']);
+
+  // Cerrado: el día es la copia tal cual, aunque el renglón haya cambiado; lo demás, al anexo.
+  const copia: RenglonDelDiaSinConfirmar[] = [{ ...dia.sinConfirmar[0], motivo: 'Como estaba al cerrar.' }];
+  const cerrado = repartirDelDia([apartado('a'), apartado('tarde', { mensajeId: 'm-2' })], { ...abierto, copia });
+  assert.deepEqual(ids(cerrado), [['a'], ['tarde']]);
+  assert.equal(cerrado.sinConfirmar[0].motivo, 'Como estaba al cerrar.');
+  // Y sigue ahí aunque el renglón ya no venga.
+  assert.deepEqual(ids(repartirDelDia([], { ...abierto, copia })), [['a'], []]);
+  // Lo que se reconoció todo y llegó tarde no tiene clase: solo puede estar en el anexo.
+  const todoReconocido = repartirDelDia([apartado('tarde', { clase: null })], { ...abierto, copia: [] });
+  assert.equal(todoReconocido.anexo[0].estado, null);
+
+  // Los equipos de una lista que otra reemplazó no salen, ni en el día ni en el anexo; lo demás del mensaje, sí.
+  const conLista = [apartado('vieja', { mensajeId: 'm-vieja' }), apartado('trabajo', { mensajeId: 'm-vieja', seccion: 'trabajos' })];
+  assert.deepEqual(ids(repartirDelDia(conLista, { ...abierto, reemplazados: ['m-vieja'] })), [['trabajo'], []]);
+  assert.deepEqual(ids(repartirDelDia(conLista, { ...abierto, copia: [], reemplazados: ['m-vieja'] })), [[], ['trabajo']]);
+});
+
+prueba('060/RF-1, RF-7, RF-9 (T10): en qué sección del día va cada renglón sin confirmar y cómo se lee', () => {
+  // Cada uno, en la sección donde iría confirmado; lo que no se conoce no se pierde.
+  assert.deepEqual(
+    ['estado_equipos', 'cambios', 'trabajos', 'lecturas', 'actividades', 'pendientes', 'bitacora_empresa'].map(bloqueDelApartado),
+    ['equipos', 'equipos', 'trabajos', 'lecturas', 'actividades', 'pendientes', 'otros'],
+  );
+
+  const leer = (seccion: string, datos: Record<string, unknown> | null) => {
+    const { titulo, detalle } = lecturaDelApartado(seccion, datos);
+    return [titulo, detalle];
+  };
+  assert.deepEqual(leer('estado_equipos', { escrito: 'Grúa XYZ', estado: 'operativo', motivo: '' }), ['Grúa XYZ', 'Operativo']);
+  assert.deepEqual(leer('estado_equipos', { escrito: 'Grúa XYZ', estado: 'varada', motivo: 'sin frenos' }), [
+    'Grúa XYZ',
+    'Inoperativo — sin frenos',
+  ]);
+  // Lo que no se entendió se muestra como lo escribieron.
+  assert.deepEqual(leer('estado_equipos', { escrito: 'TFO 427', estado: 'por ahí', motivo: '' }), ['TFO 427', 'por ahí']);
+  assert.deepEqual(leer('cambios', { escrito: 'Grúa', estado: 'en taller', texto: 'cambio de bomba' }), [
+    'Grúa',
+    'En mantenimiento — cambio de bomba',
+  ]);
+  // Un trabajo sin equipo lo dice (RF-7).
+  assert.deepEqual(leer('trabajos', { escrito: '', tipo: 'llantas', descripcion: '4 llantas nuevas' }), [
+    'Equipo sin indicar',
+    'Llantas — 4 llantas nuevas',
+  ]);
+  // La cifra, como llegó (RF-9), con su unidad si la dijeron.
+  assert.deepEqual(leer('lecturas', { escrito: '', valor: 74609, unidad: 'km' }), ['Equipo sin indicar', 'Lectura: 74609 km']);
+  assert.deepEqual(leer('lecturas', { escrito: 'D6', valor: '4.25O,3', unidad: null }), ['D6', 'Lectura: 4.25O,3']);
+  // En una actividad lo primero es quién la hizo; en un pendiente, el equipo si lo dice.
+  assert.deepEqual(leer('actividades', { escrito: 'TFO 427', persona: 'Pedro', descripcion: 'cambió el filtro' }), [
+    'Pedro',
+    'cambió el filtro (TFO 427)',
+  ]);
+  assert.deepEqual(leer('actividades', { escrito: '', persona: 'Pedro', descripcion: 'aseo' }), ['Pedro', 'aseo']);
+  assert.deepEqual(leer('pendientes', { escrito: '', texto: 'comprar filtros' }), ['Pendiente', 'comprar filtros']);
+  assert.deepEqual(leer('pendientes', { escrito: 'LLQ 379', texto: 'llantas' }), ['LLQ 379', 'llantas']);
+  // Sin datos no falla: queda el mensaje.
+  assert.deepEqual(leer('bitacora_empresa', null), ['Equipo sin indicar', '']);
+});
+
+prueba('060/RF-53 (T11): la fecha y la hora en que llegó un reporte del anexo', () => {
+  // La hora es la de Colombia, también cuando en UTC ya es el otro día.
+  assert.deepEqual(llegadaDelReporte('2026-12-10T02:30:00.000Z', '2026-12-10T02:30:04.000Z'), {
+    llego: '9-dic-2026, 21:30',
+    escrito: null,
+  });
+  // Escrito sin señal y entregado después: manda la llegada, y se dice cuándo lo escribieron.
+  assert.deepEqual(llegadaDelReporte('2026-12-09T21:00:00.000Z', '2026-12-10T02:30:00.000Z'), {
+    llego: '9-dic-2026, 21:30',
+    escrito: '9-dic-2026, 16:00',
+  });
+  // Unos minutos de demora no son noticia.
+  assert.equal(llegadaDelReporte('2026-12-09T21:00:00.000Z', '2026-12-09T21:04:00.000Z').escrito, null);
+});
+
+prueba('060/RF-63 (T13): con una fecha posterior a la del envío, nada del mensaje se confirma', () => {
+  const motivo = 'El mensaje dice el 20-dic, posterior al día en que se envió.';
+  const propuesta = {
+    lista: { equipos: [{ equipo: 'TFO 427', estado: 'operativo' }], notas: [{ texto: 'comprar filtros' }] },
+    cambios: [{ equipo: 'TFO 427', estado: 'varado', texto: 'sin frenos' }],
+    trabajos: [
+      { equipo: 'TFO 427', tipo_trabajo: 'preventivo', descripcion: 'cambio de aceite' },
+      { equipo: 'Grúa XYZ', tipo_trabajo: 'preventivo', descripcion: 'engrase' },
+    ],
+    informe: { persona: 'Pedro', actividades: [{ descripcion: 'cambió el filtro', equipo: 'TFO 427' }, { descripcion: ' ' }] },
+    lecturas: [
+      { equipo: 'LVY002', valor: 74609, unidad: 'km' },
+      { equipo: 'LVY002', valor: null, unidad: 'km' },
+    ],
+  };
+  const lectura = leerMensajeDeEmpresa(propuesta, MAQUINARIA_DE_OCC, ORIGEN_OCC, null, motivo);
+  assert.deepEqual(
+    lectura.apartados.map((a) => [a.seccion, a.renglon]),
+    [
+      ['estado_equipos', 0],
+      ['pendientes', 0],
+      ['cambios', 0],
+      ['trabajos', 0],
+      ['trabajos', 1],
+      ['actividades', 0],
+      ['lecturas', 0],
+    ],
+  );
+  assert.deepEqual([...new Set(lectura.apartados.map((a) => `${a.clase}|${a.motivo}`))], [`por_revisar|${motivo}`]);
+  assert.deepEqual(lectura.apartados[5].datos, { escrito: 'TFO 427', persona: 'Pedro', descripcion: 'cambió el filtro', candidatos: [] });
+  // Ni la bitácora, ni los medidores, ni Mantenimientos (RF-23, RF-24).
+  assert.deepEqual([lectura.cambios, lectura.trabajos, lectura.actividades, lectura.lecturas], [[], [], [], []]);
+  // Y no es una lista vacía: esa borraría la que ya tiene el día.
+  assert.equal(lectura.lista, null);
+  assert.deepEqual(mantenimientosDelMensaje(lectura), []);
+  // Pero el día se abre con ellos (RF-67).
+  assert.equal(lecturaVacia(lectura), false);
+  assert.equal(lecturaVacia({ ...lectura, apartados: [] }), true);
+});
+
+prueba('060/RF-66 (T16): una lista que llegó antes que la vigente no la reemplaza aunque se procese después', () => {
+  const lista = (mensajeId: string, estado: 'operativo' | 'inoperativo', recibidoEn?: string) => ({
+    origen: milena(mensajeId, '20:30'),
+    estadoEquipos: [renglonDeLista(`${mensajeId}-1`, TFO429, estado)],
+    pendientes: [],
+    dudosa: false,
+    recibidoEn,
+  });
+  // La nueva abrió la bitácora; la del anexo se procesa en el pulso siguiente.
+  const nueva = reemplazarLista(BITACORA_OCC_VACIA, lista('nueva', 'operativo', '2026-12-05T15:00:00.000Z'), 'x');
+  const conLaVieja = reemplazarLista(nueva, lista('vieja', 'inoperativo', '2026-12-05T13:00:00.000Z'), 'x');
+  assert.equal(conLaVieja.lista?.mensajeId, 'nueva');
+  assert.deepEqual(conLaVieja.estadoEquipos, nueva.estadoEquipos);
+  // No se pierde: queda en el historial, y otra vez no la repite.
+  assert.deepEqual(conLaVieja.listas.map((l) => [l.mensajeId, l.estadoEquipos[0].estado]), [['vieja', 'inoperativo']]);
+  assert.equal(reemplazarLista(conLaVieja, lista('vieja', 'inoperativo', '2026-12-05T13:00:00.000Z'), 'x'), conLaVieja);
+  // En el orden en que llegan, o sin la hora de antes de la 060, reemplaza como siempre (038/RF-9b).
+  assert.equal(reemplazarLista(nueva, lista('otra', 'inoperativo', '2026-12-05T16:00:00.000Z'), 'x').lista?.mensajeId, 'otra');
+  assert.equal(reemplazarLista(nueva, lista('sin-hora', 'inoperativo'), 'x').lista?.mensajeId, 'sin-hora');
+});
+
+prueba('060/RF-52 (T14): lo reconocido de un mensaje que llegó con el día cerrado se guarda y se lee en el anexo', () => {
+  const lectura = leerMensajeDeEmpresa(
+    {
+      lista: {
+        equipos: [
+          { equipo: 'TFO 427', estado: 'operativo' },
+          { equipo: 'LVY002', estado: 'inoperativo', motivo: 'sin frenos' },
+          { equipo: 'Grúa XYZ', estado: 'operativo' },
+        ],
+        notas: [{ texto: 'comprar filtros' }],
+      },
+      cambios: [{ equipo: 'TFO 427', estado: 'en taller', texto: 'lo entraron en la tarde' }],
+      trabajos: [
+        { equipo: 'TFO 427', tipo_trabajo: 'preventivo', descripcion: 'cambio de aceite' },
+        { equipo: 'LUY002', tipo_trabajo: 'reparacion', descripcion: 'espejo' },
+      ],
+      informe: { persona: 'Pedro', actividades: [{ descripcion: 'cambió el filtro', equipo: 'TFO 427' }] },
+      lecturas: [{ equipo: 'LVY002', valor: 74609, unidad: 'km' }],
+    },
+    MAQUINARIA_DE_OCC,
+    ORIGEN_OCC,
+  );
+  const renglones = loReconocido(lectura);
+  // Cada uno con su sección y su equipo, para los informes (RF-55). La grúa va en su propio renglón.
+  assert.deepEqual(
+    renglones.map((r) => [r.seccion, r.vehiculoId, r.posiblePlaca]),
+    [
+      ['estado_equipos', 'tfo427', null],
+      ['estado_equipos', 'lvy002', null],
+      ['pendientes', null, null],
+      ['cambios', 'tfo427', null],
+      ['trabajos', 'tfo427', null],
+      ['trabajos', null, 'LVY002'],
+      ['actividades', 'tfo427', null],
+      ['lecturas', 'lvy002', null],
+    ],
+  );
+  // Se lee igual después de pasar por la base.
+  const { titulo, detalle } = lecturaDelApartado('bitacora_empresa', JSON.parse(JSON.stringify({ renglones })));
+  assert.equal(titulo, 'Lo que se reconoció del mensaje');
+  assert.deepEqual(detalle.split('\n'), [
+    'TFO 427: Operativo',
+    'LVY002: Inoperativo — sin frenos',
+    'Pendiente: comprar filtros',
+    'TFO 427: En mantenimiento — lo entraron en la tarde',
+    'TFO 427: Mantenimiento preventivo — cambio de aceite',
+    'LUY002 (posiblemente LVY002): Reparación — espejo',
+    'Pedro: cambió el filtro (TFO 427)',
+    'LVY002: Lectura: 74609 km',
+  ]);
+  // Uno viejo de «No se pudo guardar», sin datos, no falla.
+  assert.deepEqual(lecturaDelApartado('bitacora_empresa', null).detalle, '');
+  // Sin nada reconocido no hay fila del mensaje: sus renglones ya salen uno por uno.
+  assert.deepEqual(loReconocido(leerMensajeDeEmpresa({ trabajos: [{ equipo: 'Grúa XYZ', tipo_trabajo: 'preventivo', descripcion: 'engrase' }] }, MAQUINARIA_DE_OCC, ORIGEN_OCC)), []);
 });
