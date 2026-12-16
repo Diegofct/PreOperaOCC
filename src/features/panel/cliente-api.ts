@@ -81,6 +81,8 @@ import type {
 } from '@/features/panel/almacen-importacion';
 import type { RangoDeFechas } from '@/shared/rules/rango';
 import type { Periodo } from '@/shared/rules/jornada';
+import type { ClaseSinConfirmar, EstadoSinConfirmar } from '@/shared/rules/por-confirmar';
+import type { ResumenDeOcc } from '@/shared/rules/resumen-occ';
 import type { PasoDeLaCadena, TipoDeRequisicion } from '@/shared/rules/requisiciones';
 
 import type { z } from 'zod';
@@ -89,6 +91,7 @@ import type {
   BitacoraDeEmpresaDelDia,
   EnsayoDeLasObrasFila,
   ReportesEsperadosDeLaEmpresa,
+  cierreDeBitacoraDeEmpresa,
   correccionDeBitacoraDeEmpresa,
   DiaDeBitacoraDeEmpresaFila,
   ConversacionDelAsistente,
@@ -415,10 +418,16 @@ export const api = {
       if (filtro.estado) parametros.set('estado', filtro.estado);
       return panel<BitacoraDeEmpresaDelDia>(`/empresas/${empresa}/bitacora/${fecha}?${parametros}`);
     },
+    /** Los dos totales de un periodo de hasta 3 meses (spec 060, RF-29 a RF-35). */
+    resumen: (empresa: EmpresaId, rango: RangoDeFechas) =>
+      panel<ResumenDeOcc>(`/empresas/${empresa}/resumen?${new URLSearchParams({ desde: rango.desde, hasta: rango.hasta })}`),
+    /** La dirección de la descarga en Excel del mismo resumen: se abre, no se pide por `fetch`. */
+    direccionDelExcel: (empresa: EmpresaId, rango: RangoDeFechas) =>
+      `/api/panel/empresas/${empresa}/resumen/exportar?${new URLSearchParams({ desde: rango.desde, hasta: rango.hasta })}`,
     corregir: (empresa: EmpresaId, fecha: string, correccion: z.input<typeof correccionDeBitacoraDeEmpresa>) =>
       panelEnviar<BitacoraDeEmpresaDelDia>(`/empresas/${empresa}/bitacora/${fecha}`, 'PATCH', correccion),
-    cerrar: (empresa: EmpresaId, fecha: string, version: number) =>
-      panelEnviar<BitacoraDeEmpresaDelDia>(`/empresas/${empresa}/bitacora/${fecha}/cerrar`, 'POST', { version }),
+    cerrar: (empresa: EmpresaId, fecha: string, cierre: z.input<typeof cierreDeBitacoraDeEmpresa>) =>
+      panelEnviar<BitacoraDeEmpresaDelDia>(`/empresas/${empresa}/bitacora/${fecha}/cerrar`, 'POST', cierre),
     /** La Bitácora de Geolab: el laboratorio de las bitácoras de todas las obras (RF-27). */
     laboratorio: (filtro: { obraId?: string | null } & Partial<RangoDeFechas>) => {
       const parametros = new URLSearchParams();
@@ -1177,9 +1186,16 @@ reportes: {
         );
       },
       guardar: (id: string, datos?: unknown, fecha?: string) =>
-        panelEnviar<{ guardado: string }>(`/whatsapp/excepciones/${encodeURIComponent(id)}/guardar`, 'POST', {
+        // Con `sin_confirmar`, sigue en la bitácora y dice qué le falta (spec 060, RF-43).
+        // `recordado` y `tambien`: el nombre que se aprendió y cuántos más se corrigieron (RF-39).
+        panelEnviar<{ guardado: string; clase?: ClaseSinConfirmar; motivo?: string; recordado?: string | null; tambien?: number }>(`/whatsapp/excepciones/${encodeURIComponent(id)}/guardar`, 'POST', {
           ...(datos === undefined ? {} : { datos }),
           ...(fecha ? { fecha } : {}),
+        }),
+      /** Decir si un posible repetido lo es o no; responde cómo quedó (spec 060, RF-19 a RF-22). */
+      repetido: (id: string, repetido: boolean) =>
+        panelEnviar<{ estado: EstadoSinConfirmar }>(`/whatsapp/excepciones/${encodeURIComponent(id)}/repetido`, 'POST', {
+          repetido,
         }),
       descartar: (id: string, motivo: string) =>
         panelEnviar<{ descartado: true }>(`/whatsapp/excepciones/${encodeURIComponent(id)}/descartar`, 'POST', {

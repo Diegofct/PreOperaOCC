@@ -890,11 +890,6 @@ export function cabeceraDelMenu(
 /* ── Lo que muestra cada empresa en pantallas compartidas ──────────────── */
 
 /**
- * Las pestañas de Reportes en cada empresa (RF-25, RF-27; decisión del usuario del
- * 2026-10-27: las mismas pestañas de siempre, con el selector de obra). OCC, las de los
- * equipos; Geolab, la de los ensayos. `null` es «todas»: dentro de una obra.
- */
-/**
  * Las pestañas de la Bitácora de cada empresa (spec 038, RF-22, RF-27). OCC: su bitácora
  * diaria, armada desde su grupo, y «En las obras», la sección Maquinaria de las bitácoras
  * de las obras, para compararlas (H4, D3). Geolab, una sola vista: el laboratorio de las
@@ -913,10 +908,16 @@ export function pestanasDeBitacora(
   return [];
 }
 
+/**
+ * Las pestañas de Reportes en cada empresa (RF-25, RF-27; decisión del usuario del
+ * 2026-10-27: las mismas pestañas de siempre, con el selector de obra). OCC, las de los
+ * equipos; Geolab, la de los ensayos. `null` es «todas»: dentro de una obra.
+ */
 export function pestanasDeReportes(
   empresa: EmpresaId | null,
-): readonly ('maquinas' | 'mantenimiento' | 'calidad')[] | null {
-  if (empresa === 'occ') return ['maquinas', 'mantenimiento'];
+): readonly ('maquinas' | 'mantenimiento' | 'bitacora_occ' | 'calidad')[] | null {
+  // Spec 060, RF-35: la bitácora propia de OCC, que no es de ninguna obra.
+  if (empresa === 'occ') return ['maquinas', 'mantenimiento', 'bitacora_occ'];
   if (empresa === 'geolab') return ['calidad'];
   return null;
 }

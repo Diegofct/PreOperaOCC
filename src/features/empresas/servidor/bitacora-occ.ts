@@ -2,10 +2,14 @@
  * La Bitácora diaria de una empresa en el panel: listar los días, ver uno, corregirlo,
  * cerrarlo y anularlo (spec 038, RF-18 a RF-24, RF-29). **Solo servidor.**
  *
+ * Cada día trae además lo que llegó por WhatsApp sin confirmar y lo que llegó después del
+ * cierre (spec 060). Va aparte de las secciones: no suma en los conteos de lo confirmado.
+ *
  * ── Lo mismo que la bitácora de una obra ──
  *
  *  · Cerrada no se cambia (RF-19): corregir una cerrada es 422, y lo que llega tarde por
- *    WhatsApp va a «No se pudo guardar» (`whatsapp/servidor/empresa.ts`).
+ *    WhatsApp va a su anexo (060/RF-52, `whatsapp/servidor/empresa.ts`). Lo que estaba sin
+ *    confirmar queda en una copia al cerrar o anular, y desde ahí se lee (060/RF-51).
  *  · Se anula con motivo, sin borrarla (RF-20, RF-30). Anulada deja el día libre: el
  *    siguiente mensaje de ese día abre otra.
  *  · Cada escritura lleva la versión que se leyó (casos límite): si otra persona —o un
@@ -29,8 +33,10 @@ import type { PersonaEnSesion } from '@/features/servidor/guardia';
 import { columnasParaNombrar, nombrarVehiculo } from '@/features/servidor/placas';
 import { errorDePeticion, noEncontrado } from '@/features/servidor/respuestas';
 import { empresaAlAlcance } from '@/features/whatsapp/servidor/dias-empresa';
+import { sinConfirmarDeEmpresa } from '@/features/whatsapp/servidor/por-confirmar';
 import {
   conteoDelDia,
+  equipoDelApartado,
   ESTADOS_DE_EQUIPO,
   estadoDelDiaDeEmpresa,
   faltaDeLaCorreccion,
@@ -38,6 +44,7 @@ import {
   type EstadoDeEquipo,
 } from '@/shared/rules/bitacora-occ';
 import { esFechaReal, fechaDeJornada } from '@/shared/rules/jornada';
+import { avisoDeSinConfirmar, candidatosDe } from '@/shared/rules/por-confirmar';
 
 import type { z } from 'zod';
 
@@ -46,6 +53,9 @@ const DIAS_POR_DEFECTO = 30;
 
 const MENSAJE_DE_VERSION =
   'Alguien cambió esta bitácora mientras usted la tenía abierta (otra persona o un mensaje del grupo). Recárguela y vuelva a intentarlo.';
+
+/** Al cerrar, el panel vuelve a leer el día solo: no hay que pedirle a nadie que recargue. */
+const MENSAJE_AL_CERRAR = 'Esta bitácora cambió mientras usted la tenía abierta. Revísela y vuelva a cerrar.';
 
 const COLUMNAS_DEL_DIA = {
   id: bitacorasEmpresa.id,
@@ -61,6 +71,7 @@ const COLUMNAS_DEL_DIA = {
   actividades: bitacorasEmpresa.actividades,
   pendientes: bitacorasEmpresa.pendientes,
   listas: bitacorasEmpresa.listas,
+  sinConfirmar: bitacorasEmpresa.sinConfirmar,
   armado: whatsappDiasEmpresa.estado,
 };
 
@@ -93,6 +104,12 @@ export async function listarDias(
     .where(and(eq(bitacorasEmpresa.empresaId, empresaId), between(bitacorasEmpresa.fecha, desde, hasta)))
     .orderBy(desc(bitacorasEmpresa.fecha), asc(bitacorasEmpresa.anuladoEn));
 
+  // Solo las vigentes: una anulada se queda con su copia, y lo demás es de la que siga.
+  const apartados = await sinConfirmarDeEmpresa(
+    empresaId,
+    filas.filter((f) => !f.anuladoEn),
+  );
+
   return filas.map((f) => ({
     id: f.id,
     fecha: f.fecha,
@@ -103,6 +120,8 @@ export async function listarDias(
     pendientes: f.pendientes.length,
     fechaDudosa: f.fechaDudosa,
     motivoAnulacion: f.motivoAnulacion,
+    sinConfirmar: (f.anuladoEn ? f.sinConfirmar : apartados.get(f.fecha)?.sinConfirmar)?.length ?? 0,
+    anexo: f.anuladoEn ? 0 : (apartados.get(f.fecha)?.anexo.length ?? 0),
   }));
 }
 
@@ -141,11 +160,15 @@ export async function verDia(
     ? (filtro.estado as EstadoDeEquipo)
     : null;
   const filtrado = filtrarDia(dia, { equipo: filtro.equipo, estado });
+  const { sinConfirmar, anexo } = (await sinConfirmarDeEmpresa(empresaId, [dia])).get(dia.fecha)!;
   const ligados = [
     ...new Set(
-      [...dia.estadoEquipos, ...dia.trabajos, ...dia.actividades.map((a) => a.equipo), ...dia.pendientes.map((p) => p.equipo)]
-        .map((e) => e?.vehiculoId)
-        .filter((id): id is string => !!id),
+      [
+        ...[...dia.estadoEquipos, ...dia.trabajos, ...dia.actividades.map((a) => a.equipo), ...dia.pendientes.map((p) => p.equipo)].map(
+          (e) => e?.vehiculoId,
+        ),
+        ...[...sinConfirmar, ...anexo].flatMap((r) => [...candidatosDe(r.datos), equipoDelApartado(r.datos)]),
+      ].filter((id): id is string => !!id),
     ),
   ];
   const [fotos, nombrables, anuladas] = await Promise.all([
@@ -188,6 +211,8 @@ export async function verDia(
     actividades: filtrado.actividades,
     pendientes: filtrado.pendientes,
     listas: dia.listas,
+    sinConfirmar,
+    anexo,
     fotos: fotos.map((f) => ({ id: f.id, mediaId: f.mediaId, mensajeId: f.mensajeId, quitada: !!f.quitadaEn })),
     equipos: Object.fromEntries(nombrables.map(({ id, ...nombrable }) => [id, nombrarVehiculo(nombrable)])),
     // El conteo es del día entero, no del filtro: es el resumen de arriba (RF-24).
@@ -235,7 +260,10 @@ export async function corregirDia(
   return verDia(sesion, pedida, fecha, { equipo: null, estado: null });
 }
 
-/** Cerrar el día (RF-18, RF-19): después ya no se cambia. */
+/**
+ * Cerrar el día (RF-18, RF-19): después ya no se cambia. Se puede cerrar con renglones sin
+ * confirmar (060/RF-50), pero solo si son los que vio quien cierra; quedan en la copia.
+ */
 export async function cerrarDia(
   sesion: PersonaEnSesion,
   pedida: string,
@@ -245,10 +273,17 @@ export async function cerrarDia(
   const dia = await paraEscribir(sesion, pedida, fecha, 'escribir');
   if (dia instanceof Response) return dia;
   if (dia.cerradoEn) return errorDePeticion(`La bitácora del ${fecha} ya está cerrada.`, 409);
+  const { sinConfirmar } = (await sinConfirmarDeEmpresa(dia.empresaId, [dia])).get(dia.fecha)!;
+  if (sinConfirmar.length !== pedido.sinConfirmar) {
+    const ahora = avisoDeSinConfirmar(sinConfirmar) ?? 'Ya no queda ninguno.';
+    return errorDePeticion(`Lo que está sin confirmar cambió mientras usted tenía abierto el día. ${ahora} Revíselo y vuelva a cerrar.`, 409);
+  }
+  // Después de la cuenta, que dice qué cambió. La versión la vuelve a mirar la escritura.
+  if (dia.version !== pedido.version) return errorDePeticion(MENSAJE_AL_CERRAR, 409);
 
   const [cerrada] = await baseServidor()
     .update(bitacorasEmpresa)
-    .set({ cerradoEn: new Date(), cerradoPor: sesion.id, version: sql`${bitacorasEmpresa.version} + 1` })
+    .set({ cerradoEn: new Date(), cerradoPor: sesion.id, sinConfirmar, version: sql`${bitacorasEmpresa.version} + 1` })
     .where(
       and(
         eq(bitacorasEmpresa.id, dia.id),
@@ -258,13 +293,14 @@ export async function cerrarDia(
       ),
     )
     .returning({ id: bitacorasEmpresa.id });
-  if (!cerrada) return errorDePeticion(MENSAJE_DE_VERSION, 409);
+  if (!cerrada) return errorDePeticion(MENSAJE_AL_CERRAR, 409);
   return verDia(sesion, pedida, fecha, { equipo: null, estado: null });
 }
 
 /**
  * Anular el día con motivo (RF-20), abierto o cerrado: no se borra, queda con quién,
- * cuándo y por qué, y el día queda libre para otra.
+ * cuándo y por qué, y el día queda libre para otra. Abierta, guarda la copia de lo que tenía
+ * sin confirmar; cerrada, se queda con la del cierre (060/RF-51).
  */
 export async function anularDia(
   sesion: PersonaEnSesion,
@@ -274,6 +310,7 @@ export async function anularDia(
 ): Promise<{ id: string; anuladoEn: string } | Response> {
   const dia = await paraEscribir(sesion, pedida, fecha, 'anular');
   if (dia instanceof Response) return dia;
+  const copia = dia.cerradoEn ? dia.sinConfirmar : (await sinConfirmarDeEmpresa(dia.empresaId, [dia])).get(dia.fecha)!.sinConfirmar;
 
   const [anulada] = await baseServidor()
     .update(bitacorasEmpresa)
@@ -281,6 +318,7 @@ export async function anularDia(
       anuladoEn: new Date(),
       anuladoPor: sesion.id,
       motivoAnulacion: pedido.motivo,
+      sinConfirmar: copia,
       version: sql`${bitacorasEmpresa.version} + 1`,
     })
     .where(

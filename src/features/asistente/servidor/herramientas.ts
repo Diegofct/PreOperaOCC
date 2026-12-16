@@ -67,8 +67,10 @@ import { TITULO_DE_PESTANA } from '@/features/reportes/exportar';
 import { partesDelPeriodo, vehiculosDeLaObra } from '@/features/reportes/servidor/datos';
 import type { PersonaEnSesion } from '@/features/servidor/guardia';
 
+import { cifrasDeOcc, occParaElAsistente } from '../occ-para-el-asistente';
 import { generarArchivo, guardarConsulta, type TurnoDelAsistente } from './archivos/generar';
 import { columnasParaNombrar, conNombreDelVehiculo } from '@/features/servidor/placas';
+import { leerResumenDeOcc } from '@/features/reportes/servidor/occ';
 import { reporteDe, type PestanaDeReporte, type ReporteDe } from '@/features/reportes/servidor/reportes';
 import { fichaDe } from '@/features/rrhh/servidor/fichas';
 import { personalDelLugar } from '@/features/rrhh/servidor/personal';
@@ -112,6 +114,11 @@ export interface ResultadoDeHerramienta {
   fuentes: FuenteDeRespuesta[];
   /** Para RF-49: lo que esta consulta leyó. Las empresas, desde la spec 040. */
   consulto: { obras: string[]; modulos: ModuloConsultable[]; empresas?: EmpresaId[] };
+  /**
+   * Lo que la IA sí puede leer si `datos` es demasiado grande: los totales, sin las listas (060,
+   * RF-35). Sin esto, de un periodo largo no podría dar ni el total.
+   */
+  cifras?: unknown;
   /** Spec 040, RF-27: la aclaración lista para mostrar; con ella se cierra el turno. */
   aclaracion?: AclaracionDelAsistente;
 }
@@ -413,7 +420,8 @@ const bitacoraDelDia = herramienta({
  * La Bitácora de una empresa (spec 038, RF-31; spec 040, RF-13, RF-15). Hasta la 040 era
  * `bitacora_de_occ`; ahora también la de Geolab, con los permisos de su pantalla:
  *
- *  · OCC: la bitácora de mantenimiento de un día, que OCC arma desde su grupo de WhatsApp.
+ *  · OCC: la bitácora de mantenimiento, que OCC arma desde su grupo de WhatsApp, de un día o de un
+ *    periodo (spec 060). Las cifras son las de Reportes › Bitácora de OCC, con la misma función.
  *  · Geolab: no tiene bitácora propia (038/RF-27, RF-28). Su «Bitácora» en el panel es el
  *    laboratorio de las bitácoras de todas las obras, y se lee con la misma función que esa
  *    pantalla (`laboratorioDeLasObras`), con la sesión de quien pregunta.
@@ -421,7 +429,7 @@ const bitacoraDelDia = herramienta({
  * A quien alcanza una sola, la otra ni se le nombra (RF-83).
  */
 const NOMBRE_DE_LA_BITACORA: Record<'occ' | 'geolab', string> = {
-  occ: 'OCC: la bitácora de mantenimiento de un día (pide `fecha`): qué equipos quedaron operativos o inoperativos y por qué, con sus varadas y arreglos en el día; los trabajos de mantenimiento (daños, reparaciones, preventivos, llantas, repuestos, suministros); las actividades del personal de mantenimiento; los pendientes; y si está cerrada. Las anuladas no salen.',
+  occ: 'OCC: la bitácora de mantenimiento de un día (`fecha`) o de un periodo (`desde` y `hasta`, 3 meses como máximo; para un periodo haga una sola consulta, no una por día). Trae los totales ya sumados, confirmados y reportados, de trabajos y de días de equipo operativo e inoperativo, por equipo y por tipo de trabajo; lo que quedó fuera de los totales; los trabajos de mantenimiento (daños, reparaciones, preventivos, llantas, repuestos, suministros); los renglones sin confirmar; las actividades del personal de mantenimiento; los pendientes; y qué días están cerrados. Con un solo día trae además cómo quedó cada equipo y por qué, con sus varadas y arreglos. Las anuladas no salen.',
   geolab: 'Geolab: el laboratorio de las bitácoras de todas las obras entre dos fechas (`desde` y `hasta`; sin ellas, los últimos 30 días), y opcionalmente de una obra (`obra`): cada ensayo con su obra, su día y lo que dice la bitácora. Las bitácoras anuladas no salen.',
 };
 
@@ -437,39 +445,53 @@ const bitacoraDeEmpresa = herramienta({
   seOfrece: (alcance) => alcance.bitacorasDeEmpresa.length > 0,
   entrada: z.strictObject({
     empresa: z.enum(['occ', 'geolab']),
-    fecha: FECHA_O_VACIA.describe('Para OCC: el día. Vacía para Geolab.'),
-    desde: FECHA_O_VACIA.describe('Para Geolab: desde qué día. Vacía para OCC o para los últimos 30 días.'),
-    hasta: FECHA_O_VACIA.describe('Para Geolab: hasta qué día. Vacía para OCC o para los últimos 30 días.'),
+    fecha: FECHA_O_VACIA.describe('Para OCC: el día, si es uno solo. Vacía para un periodo o para Geolab.'),
+    desde: FECHA_O_VACIA.describe('Desde qué día. Vacía si va `fecha`, o en Geolab para los últimos 30 días.'),
+    hasta: FECHA_O_VACIA.describe('Hasta qué día. Vacía si va `fecha`, o en Geolab para los últimos 30 días.'),
     obra: TEXTO_O_VACIO('Para Geolab: el id de una obra, si se pregunta por una sola.'),
   }),
   async ejecutar({ empresa, fecha, desde, hasta, obra }, alcance, sesion) {
     if (!alcance.bitacorasDeEmpresa.includes(empresa)) return { error: NO_ESTA_A_SU_ALCANCE };
     if (empresa === 'geolab') return laboratorioDeGeolab({ desde: desde || null, hasta: hasta || null, obra: obra || null }, sesion);
-    if (!fecha) return { error: 'Para la Bitácora de OCC diga el día (fecha).' };
-    return bitacoraDeOccDelDia(fecha);
+    const periodo = { desde: fecha || desde, hasta: fecha || hasta };
+    if (!periodo.desde || !periodo.hasta) return { error: 'Para la Bitácora de OCC diga el día (fecha), o desde y hasta qué día.' };
+    const falta = faltaDelPeriodo(periodo.desde, periodo.hasta);
+    return falta ? { error: falta } : bitacoraDeOcc(periodo);
   },
 });
 
-/** La Bitácora de OCC de un día (spec 038). */
-async function bitacoraDeOccDelDia(fecha: string): Promise<ResultadoDeHerramienta> {
-  const [dia] = await baseServidor()
+/**
+ * La Bitácora de OCC de un día (spec 038) o de un periodo (spec 060). Cómo quedó cada equipo va solo
+ * en el día: en un mes serían más de mil renglones, y la cuenta por equipo ya la trae el resumen.
+ */
+async function bitacoraDeOcc(periodo: { desde: string; hasta: string }): Promise<ResultadoDeHerramienta> {
+  const esUnDia = periodo.desde === periodo.hasta;
+  const enElPeriodo = esUnDia ? `el ${periodo.desde}` : `entre el ${periodo.desde} y el ${periodo.hasta}`;
+  const dias = await baseServidor()
     .select({
+      fecha: bitacorasEmpresa.fecha,
       estadoEquipos: bitacorasEmpresa.estadoEquipos,
-      trabajos: bitacorasEmpresa.trabajos,
       actividades: bitacorasEmpresa.actividades,
       pendientes: bitacorasEmpresa.pendientes,
-      cerradoEn: bitacorasEmpresa.cerradoEn,
       fechaDudosa: bitacorasEmpresa.fechaDudosa,
     })
     .from(bitacorasEmpresa)
-    .where(and(eq(bitacorasEmpresa.empresaId, 'occ'), eq(bitacorasEmpresa.fecha, fecha), isNull(bitacorasEmpresa.anuladoEn)))
-    .limit(1);
+    .where(
+      and(
+        eq(bitacorasEmpresa.empresaId, 'occ'),
+        between(bitacorasEmpresa.fecha, periodo.desde, periodo.hasta),
+        isNull(bitacorasEmpresa.anuladoEn),
+      ),
+    )
+    .orderBy(bitacorasEmpresa.fecha);
   const consulto = { obras: [], modulos: ['bitacora_empresa' as const], empresas: ['occ' as const] };
-  if (!dia) return { datos: { bitacora: null, nota: `No hay bitácora de OCC vigente el ${fecha}.` }, fuentes: [], consulto };
+  if (dias.length === 0) return { datos: { bitacora: null, nota: `No hay bitácora de OCC vigente ${enElPeriodo}.` }, fuentes: [], consulto };
+  const resumen = await leerResumenDeOcc(periodo);
 
   const ligados = [
     ...new Set(
-      [...dia.estadoEquipos, ...dia.trabajos, ...dia.actividades.map((a) => a.equipo), ...dia.pendientes.map((p) => p.equipo)]
+      dias
+        .flatMap((d) => [...(esUnDia ? d.estadoEquipos : []), ...d.actividades.map((a) => a.equipo), ...d.pendientes.map((p) => p.equipo)])
         .map((e) => e?.vehiculoId)
         .filter((id): id is string => !!id),
     ),
@@ -496,25 +518,37 @@ async function bitacoraDeOccDelDia(fecha: string): Promise<ResultadoDeHerramient
 
   return {
     datos: {
-      fecha,
-      cerrada: dia.cerradoEn !== null,
-      fechaDudosa: dia.fechaDudosa,
-      estadoDeLosEquipos: dia.estadoEquipos.map((r) => ({
-        equipo: equipo(r),
-        segunLaLista: r.estado,
-        motivo: r.motivo,
-        cambiosDelDia: r.cambios.map((c) => ({ hora: c.hora, estado: c.estado, texto: c.texto })),
-      })),
-      trabajos: dia.trabajos.map((t) => ({ equipo: equipo(t), tipo: t.tipo, descripcion: t.descripcion, hora: t.hora, reportadoPor: t.reportadoPor })),
-      actividades: dia.actividades.map((a) => ({ persona: a.persona, descripcion: a.descripcion, equipo: equipo(a.equipo) })),
-      pendientes: dia.pendientes.map((p) => ({ texto: p.texto, equipo: equipo(p.equipo) })),
+      ...occParaElAsistente(resumen),
+      diasConFechaDudosa: dias.filter((d) => d.fechaDudosa).map((d) => d.fecha),
+      ...(esUnDia
+        ? {
+            estadoDeLosEquipos: dias[0].estadoEquipos.map((r) => ({
+              equipo: equipo(r),
+              segunLaLista: r.estado,
+              motivo: r.motivo,
+              cambiosDelDia: r.cambios.map((c) => ({ hora: c.hora, estado: c.estado, texto: c.texto })),
+            })),
+          }
+        : {}),
+      actividades: dias.flatMap((d) =>
+        d.actividades.map((a) => ({ fecha: d.fecha, persona: a.persona, descripcion: a.descripcion, equipo: equipo(a.equipo) })),
+      ),
+      pendientes: dias.flatMap((d) => d.pendientes.map((p) => ({ fecha: d.fecha, texto: p.texto, equipo: equipo(p.equipo) }))),
     },
+    cifras: cifrasDeOcc(resumen),
     fuentes: [
       {
         modulo: 'bitacora_empresa',
-        etiqueta: `Bitácora de OCC del ${fecha}`,
-        fecha,
-        ruta: `${rutaDeEmpresa('occ', 'bitacora')}?${new URLSearchParams({ fecha })}`,
+        etiqueta: esUnDia ? `Bitácora de OCC del ${periodo.desde}` : `Reportes › Bitácora de OCC, del ${periodo.desde} al ${periodo.hasta}`,
+        fecha: esUnDia ? periodo.desde : null,
+        ruta: esUnDia
+          ? `${rutaDeEmpresa('occ', 'bitacora')}?${new URLSearchParams({ dia: periodo.desde })}`
+          : `${rutaDeEmpresa('occ', 'reportes')}?${new URLSearchParams({
+              pestana: 'bitacora_occ',
+              // Reportes abre una semana o un mes: lo que pasa de una semana se busca en su mes.
+              periodo: diasDe(periodo).length > 7 ? 'mes' : 'semana',
+              fecha: periodo.desde,
+            })}`,
       },
     ],
     consulto,
@@ -1781,7 +1815,7 @@ const driveDeLaObra = herramienta({
 const generarArchivoConsulta = herramienta({
   nombre: 'generar_archivo',
   descripcion:
-    'Genera un archivo PDF, Excel (xlsx) o Word (docx) con lo consultado en esta respuesta, para descargarlo desde la conversación. Primero haga las consultas; cada resultado trae su número de consulta («c1», «c2»). Cada bloque es un texto (Markdown corto: un resumen, notas) o una tabla: la tabla dice de qué `consulta` sale, qué `lista` de esos datos («solicitudes», «personas», o con punto si está anidada: «bitacora.actividades», «bitacora.personal»; vacía si los datos son una sola lista) y qué `columnas` lleva, con la `clave` del dato y el `titulo` bien escrito para el archivo («valorEstimado» → «Valor estimado»); sin columnas, van todas. Las filas salen de la consulta: no las escriba. Los datos van siempre en tablas (al menos una, con filas); el texto solo resume y anota. Si las consultas no traen datos del periodo, no genere el archivo: dígaselo a la persona. Hasta 5 000 filas. No genere un archivo si la persona no lo pidió. Cuando esté listo, dígalo en una frase: el archivo aparece en la conversación con su botón; no ponga enlaces.',
+    'Genera un archivo PDF, Excel (xlsx) o Word (docx) con lo consultado en esta respuesta, para descargarlo desde la conversación. Primero haga las consultas; cada resultado trae su número de consulta («c1», «c2»). Cada bloque es un texto (Markdown corto: un resumen, notas) o una tabla: la tabla dice de qué `consulta` sale, qué `lista` de esos datos («solicitudes», «personas», o con punto si está anidada: «bitacora.actividades», «bitacora.personal»; vacía si los datos son una sola lista) y qué `columnas` lleva, con la `clave` del dato y el `titulo` bien escrito para el archivo («valorEstimado» → «Valor estimado»); sin columnas, van todas. Las filas salen de la consulta: no las escriba. Los datos van siempre en tablas (al menos una, con filas); el texto solo resume y anota. Si la consulta trae `renglonesSinConfirmar`, el archivo lleva siempre esa lista, los `totales` y `fueraDeLosTotales`, aunque no los pida. Si las consultas no traen datos del periodo, no genere el archivo: dígaselo a la persona. Hasta 5 000 filas. No genere un archivo si la persona no lo pidió. Cuando esté listo, dígalo en una frase: el archivo aparece en la conversación con su botón; no ponga enlaces.',
   modulo: null,
   // Fuera del modo estricto (T16): con ella, la gerencia pasaba de 18 consultas estrictas y la API
   // rechazaba toda pregunta («The compiled grammar is too large»). La entrada la revisan zod y
@@ -1921,12 +1955,13 @@ export async function ejecutarHerramienta(
       datos: {
         consulta,
         demasiadoGrande: true,
+        ...(resultado.cifras ? { cifras: resultado.cifras } : {}),
         listas: Object.fromEntries(
           Object.entries(Array.isArray(resultado.datos) ? { '': resultado.datos } : ((resultado.datos ?? {}) as Record<string, unknown>))
             .filter(([, v]) => Array.isArray(v))
             .map(([k, v]) => [k || '(los datos son la lista)', (v as unknown[]).length]),
         ),
-        nota: `El resultado es demasiado grande para leerlo aquí: no responda con sus cifras. Si la persona pidió un archivo, genérelo con la consulta ${consulta}; si no, pídale un periodo más corto o algo más concreto (una máquina, una persona, una semana).`,
+        nota: `El resultado es demasiado grande para leerlo aquí: ${resultado.cifras ? 'responda solo con lo que trae `cifras`, que está completo' : 'no responda con sus cifras'}. Si la persona pidió un archivo, genérelo con la consulta ${consulta}; si no, pídale un periodo más corto o algo más concreto (una máquina, una persona, una semana).`,
       },
     };
   }
@@ -1944,8 +1979,9 @@ interface PeriodoPedido {
  * los diga tal como fueron, sin volver a consultar.
  */
 async function conObraYPeriodo(resultado: ResultadoDeHerramienta, pedido: PeriodoPedido): Promise<FuenteDeRespuesta[]> {
-  const desde = pedido.desde ?? pedido.fecha;
-  const hasta = pedido.hasta ?? pedido.fecha;
+  // Con `||`: lo que no aplica llega vacío, no ausente.
+  const desde = pedido.desde || pedido.fecha;
+  const hasta = pedido.hasta || pedido.fecha;
   const [obraId] = resultado.consulto.obras;
   const [obra] = obraId
     ? await baseServidor().select({ codigo: obras.codigo, nombre: obras.nombre }).from(obras).where(eq(obras.id, obraId)).limit(1)

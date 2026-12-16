@@ -120,10 +120,11 @@ import type {
   ActividadDeMantenimiento,
   EstadoDelEquipo,
   ListaReemplazada,
-  Origen,
+  OrigenDeLista,
   PendienteDelDia,
   TrabajoDeMantenimiento,
 } from '../../shared/rules/bitacora-occ';
+import type { ClaseSinConfirmar, RenglonDelDiaSinConfirmar } from '../../shared/rules/por-confirmar';
 import type {
   MasasDelEnsayo,
   ResultadoGranulometria,
@@ -837,6 +838,11 @@ export const partesDeObra = pgTable(
      * pueden cambiar porque después se corrija el horario de la obra.
      */
     horario: jsonb('horario').$type<HorarioDeObra>(),
+    /**
+     * Lo de WhatsApp que estaba sin confirmar al cerrar o anular (spec 060, RF-51). Nula y
+     * sin default por lo mismo que `cantera`.
+     */
+    sinConfirmar: jsonb('sin_confirmar').$type<RenglonDelDiaSinConfirmar[]>(),
     notas: text('notas'),
     /**
      * Un domingo o un paro por lluvia: el día se cierra sin máquinas ni
@@ -1626,6 +1632,10 @@ export const whatsappDias = pgTable(
  * Un renglón de un mensaje que no se pudo guardar solo (spec 024, RF-19, RF-60 a
  * RF-63). El id es fijo —mensaje, sección y renglón—, así que procesar otra vez el
  * mensaje no lo duplica. `datos` es el renglón como quedó, para completarlo.
+ *
+ * Desde la spec 060 un renglón que no coincide con lo registrado se ve en la bitácora de
+ * su día, con su clase, y sigue viviendo aquí: las secciones de la bitácora solo llevan lo
+ * confirmado, así que ninguna suma, medidor o inventario tuvo que aprender a saltárselo.
  */
 export const whatsappExcepciones = pgTable(
   'whatsapp_excepciones',
@@ -1642,6 +1652,15 @@ export const whatsappExcepciones = pgTable(
     resueltaPor: text('resuelta_por').references(() => usuarios.id),
     resueltaEn: timestamp('resuelta_en', { withTimezone: true, mode: 'date' }),
     motivoDescarte: text('motivo_descarte'),
+    /**
+     * Es un renglón de la bitácora de su día (060/RF-1). En `false` está en «No se pudo
+     * guardar»: los errores técnicos y lo apartado antes de la 060 que no se recuperó.
+     */
+    enBitacora: boolean('en_bitacora').notNull().default(false),
+    /** Por qué no está confirmado (060/RF-4). Nula en lo de antes de la 060. */
+    clase: text('clase').$type<ClaseSinConfirmar>(),
+    /** Si una persona dijo que es repetido o que no (060/RF-19 a RF-22); nula, nadie. */
+    repetido: boolean('repetido'),
     creadoEn: creadoEn(),
   },
   (t) => [
@@ -1652,6 +1671,11 @@ export const whatsappExcepciones = pgTable(
       // Descartar exige motivo (RF-63), como en la bandeja (021/RF-55).
       sql`${t.estado} <> 'descartada'
        or (${t.motivoDescarte} is not null and length(trim(${t.motivoDescarte})) > 0)`,
+    ),
+    // Las de `CLASES_SIN_CONFIRMAR` (`rules/por-confirmar`); que coincidan lo revisa `verificar`.
+    check(
+      'ck_whatsapp_excepcion_clase',
+      sql`${t.clase} in ('por_revisar', 'posible_repetido', 'sin_identificar', 'por_completar')`,
     ),
   ],
 );
@@ -1769,11 +1793,17 @@ export const bitacorasEmpresa = pgTable(
     actividades: jsonb('actividades').$type<ActividadDeMantenimiento[]>().notNull().default([]),
     pendientes: jsonb('pendientes').$type<PendienteDelDia[]>().notNull().default([]),
     /** De qué mensaje salió la lista vigente (RF-9b). */
-    lista: jsonb('lista').$type<Origen>(),
+    lista: jsonb('lista').$type<OrigenDeLista>(),
     /** Las listas reemplazadas por otra del mismo día, para el historial (RF-9b, RF-30). */
     listas: jsonb('listas').$type<ListaReemplazada[]>().notNull().default([]),
     /** La lista vigente dice un día dudoso (D12). */
     fechaDudosa: boolean('fecha_dudosa').notNull().default(false),
+    /**
+     * Lo que estaba sin confirmar al cerrar o anular (060/RF-51). Nula y sin default, como
+     * `cantera` en el parte: `null` es «nunca se fijó» —abierta, o cerrada antes de la
+     * 060— y `[]`, «se cerró sin nada pendiente».
+     */
+    sinConfirmar: jsonb('sin_confirmar').$type<RenglonDelDiaSinConfirmar[]>(),
     version: integer('version').notNull().default(0),
     cerradoEn: timestamp('cerrado_en', { withTimezone: true, mode: 'date' }),
     cerradoPor: text('cerrado_por').references(() => usuarios.id),

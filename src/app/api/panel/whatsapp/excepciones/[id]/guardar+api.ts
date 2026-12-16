@@ -10,6 +10,9 @@ import { idDeLaRuta } from '@/features/whatsapp/servidor/obra';
  * RF-61, RF-62, RF-71). Lo del mensaje entero va sin `datos` y se reintenta.
  *
  * 400 con las faltas por renglón, como la propuesta; 409 si otro ya lo resolvió.
+ *
+ * Un renglón de la bitácora al que le sigue faltando algo no es un 400: responde `{ guardado:
+ * 'sin_confirmar', clase, motivo }` (spec 060, RF-43). Con su día cerrado, 409 (RF-51).
  */
 export async function POST(peticion: Request, { id }: { id: string }) {
   return responder(async () => {

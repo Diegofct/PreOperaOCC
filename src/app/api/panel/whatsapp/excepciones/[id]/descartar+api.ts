@@ -7,7 +7,8 @@ import { idDeLaRuta } from '@/features/whatsapp/servidor/obra';
 /**
  * Descartar un renglón de «No se pudo guardar». `POST
  * /api/panel/whatsapp/excepciones/:id/descartar` con `{ motivo }` (spec 024, RF-63).
- * Sin motivo, 400; si otro ya lo resolvió, 409.
+ * Sin motivo, 400; si otro ya lo resolvió, 409. Un renglón de la bitácora (spec 060, RF-48), también
+ * 409 con su día cerrado.
  */
 export async function POST(peticion: Request, { id }: { id: string }) {
   return responder(async () => {

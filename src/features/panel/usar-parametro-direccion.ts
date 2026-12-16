@@ -23,7 +23,15 @@
  * Escribir en un buscador no debería llenar el historial de una entrada por letra
  * tecleada. Con `replace`, el botón de atrás del navegador sigue llevando a la
  * pantalla anterior y no a la letra anterior.
+ *
+ * ── Al llegar por un enlace del propio panel ──
+ *
+ * El enrutador pinta la pantalla nueva antes de cambiar la dirección del navegador: en ese
+ * momento `window.location` todavía es la página de la que se viene. Se nota en que su ruta no
+ * es la de esta pantalla, y entonces el dato se toma del enrutador. Sin esto, «Ver el día» abría
+ * la lista de días (060, T23).
  */
+import { useLocalSearchParams, usePathname } from 'expo-router';
 import { useState } from 'react';
 import { Platform } from 'react-native';
 
@@ -57,7 +65,12 @@ export function useParametroDeDireccion(
   clave: string,
   porDefecto: string,
 ): [string, (valor: string) => void] {
-  const [valor, setValor] = useState(() => leer(clave, porDefecto));
+  const ruta = usePathname();
+  const delEnlace = useLocalSearchParams()[clave];
+  const [valor, setValor] = useState(() => {
+    if (disponible() && window.location.pathname !== ruta) return typeof delEnlace === 'string' ? delEnlace : porDefecto;
+    return leer(clave, porDefecto);
+  });
 
   return [
     valor,

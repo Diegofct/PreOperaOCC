@@ -8,6 +8,11 @@
  * y las flechas para pasar al anterior o al siguiente (RF-4). Abre en la semana actual
  * y en Máquinas (RF-5). Todo queda en la dirección, para que un reporte se pueda
  * compartir o volver a abrir tal como estaba.
+ *
+ * ── La Bitácora de OCC (spec 060) ──
+ *
+ * Es la única pestaña que no es de una obra: no pide una, y la lee otra ruta. Solo sale en OCC y
+ * a quien alcanza su bitácora (060/RF-36).
  */
 import { useCallback, useEffect, useState } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
@@ -26,10 +31,15 @@ import { esTipoDePeriodo, periodoDe, periodoVecino, type TipoDePeriodo } from '@
 import { alcanza } from '@/shared/rules/permisos';
 
 import { hojasDelReporte, paginaParaImprimir, textoDelPeriodo, TITULO_DE_PESTANA } from './exportar';
+import { hojasDeLaBitacoraDeOcc, textoDelRango, TITULO_DE_LA_BITACORA_DE_OCC } from './exportar-occ';
+import { PestanaBitacoraOcc } from './pestana-bitacora-occ';
 import { PestanaMantenimiento } from './pestana-mantenimiento';
 import { PestanaMaquinas } from './pestana-maquinas';
 import { PestanaPersonal } from './pestana-personal';
 import { PestanaActividades, PestanaCalidad, PestanaCantera, PestanaClima } from './pestanas-de-obra';
+
+/** Las de una obra y, en OCC, la de su bitácora. */
+type PestanaDeLaPantalla = PestanaDeReporte | 'bitacora_occ';
 
 const PESTANAS: readonly PestanaDeReporte[] = [
   'maquinas',
@@ -43,7 +53,7 @@ const PESTANAS: readonly PestanaDeReporte[] = [
 
 /** Qué dice la pantalla en cada lugar: solo las pestañas que ahí se ven (spec 033). */
 const DESCRIPCION: Record<'occ' | 'geolab' | 'obra', string> = {
-  occ: 'Los equipos de cada obra, por día, semana o mes: horas y kilómetros de las máquinas y sus mantenimientos.',
+  occ: 'Los equipos de cada obra, por día, semana o mes: horas y kilómetros de las máquinas, sus mantenimientos y lo que dice la Bitácora de OCC.',
   geolab: 'Los ensayos de control de calidad de cada obra, por día, semana o mes: cuántos se hicieron y cuántos cumplen.',
   obra: 'Lo que guardan las bitácoras, por día, semana o mes: máquinas, mantenimiento, personal, actividades, cantera, control de calidad y clima.',
 };
@@ -86,22 +96,44 @@ export default function PantallaReportes() {
   // Spec 033, RF-25, RF-27: en OCC las de los equipos, en Geolab la de los ensayos.
   const lugar = useLugarDelPanel();
   const deLaEmpresa = pestanasDeReportes(lugar?.tipo === 'empresa' ? lugar.empresa : null);
-  const pestanas = deLaEmpresa ? PESTANAS.filter((p) => (deLaEmpresa as readonly string[]).includes(p)) : PESTANAS;
+  const pestanas: readonly PestanaDeLaPantalla[] = deLaEmpresa
+    ? deLaEmpresa.filter((p) => p !== 'bitacora_occ' || alcanza(rol, 'bitacora_empresa', 'listar'))
+    : PESTANAS;
   const [pestanaLeida, setPestana] = useParametroDeDireccion('pestana', pestanas[0]);
-  const pestana: PestanaDeReporte = (pestanas as readonly string[]).includes(pestanaLeida)
-    ? (pestanaLeida as PestanaDeReporte)
+  const pestana: PestanaDeLaPantalla = (pestanas as readonly string[]).includes(pestanaLeida)
+    ? (pestanaLeida as PestanaDeLaPantalla)
     : 'maquinas';
 
   const periodo = periodoDe(tipo, fecha);
   const consulta: ConsultaDeReporte = { obraId: esGerencia ? obraElegida || null : null, tipo, fecha };
-  const faltaObra = esGerencia && !obraElegida;
+  const esLaDeOcc = pestana === 'bitacora_occ';
+  const faltaObra = esGerencia && !obraElegida && !esLaDeOcc;
   const esElActual = periodo.desde <= hoy && hoy <= periodo.hasta;
   const [avisoDeSalida, setAvisoDeSalida] = useState<string | null>(null);
 
   /** Descarga el Excel de la pestaña y el periodo que se ven (RF-9). Lo guarda el navegador. */
   function descargarExcel() {
     if (Platform.OS !== 'web') return;
-    window.location.assign(api.reportes.direccionDelExcel(pestana, consulta));
+    window.location.assign(
+      pestana === 'bitacora_occ'
+        ? api.bitacoraDeEmpresa.direccionDelExcel('occ', periodo)
+        : api.reportes.direccionDelExcel(pestana, consulta),
+    );
+  }
+
+  /** Qué va en la página impresa: lo mismo que el Excel. */
+  async function loQueSeImprime() {
+    if (pestana === 'bitacora_occ') {
+      const resumen = await api.bitacoraDeEmpresa.resumen('occ', periodo);
+      return { titulo: TITULO_DE_LA_BITACORA_DE_OCC, periodo: textoDelRango(resumen), hojas: hojasDeLaBitacoraDeOcc(resumen) };
+    }
+    const datos = await api.reportes.de(pestana, consulta);
+    return {
+      titulo: `${TITULO_DE_PESTANA[pestana]} · ${datos.obra?.nombre ?? 'Obra'}`,
+      periodo: textoDelPeriodo(periodo),
+      // Lo mismo que el Excel: las fechas que llegan como texto no se imprimen.
+      hojas: hojasDelReporte(pestana, datos as never),
+    };
   }
 
   /**
@@ -119,13 +151,12 @@ export default function PantallaReportes() {
     setAvisoDeSalida(null);
     ventana.document.write('<p style="font-family: system-ui">Preparando el reporte…</p>');
     try {
-      const datos = await api.reportes.de(pestana, consulta);
+      const { titulo, periodo: cual, hojas } = await loQueSeImprime();
       const generado = new Date().toLocaleString('es-CO', { timeZone: 'America/Bogota', dateStyle: 'medium', timeStyle: 'short' });
       const html = paginaParaImprimir({
-        titulo: `${TITULO_DE_PESTANA[pestana]} · ${datos.obra?.nombre ?? 'Obra'}`,
-        subtitulo: `${textoDelPeriodo(periodo)} · generado el ${generado}`,
-        // Lo mismo que el Excel: las fechas que llegan como texto no se imprimen.
-        hojas: hojasDelReporte(pestana, datos as never),
+        titulo,
+        subtitulo: `${cual} · generado el ${generado}`,
+        hojas,
         esMes: tipo === 'mes',
       });
       ventana.document.open();
@@ -156,7 +187,7 @@ export default function PantallaReportes() {
       }
     >
       <View style={estilos.encabezado}>
-        {esGerencia && !obraDeLaRuta ? (
+        {esGerencia && !obraDeLaRuta && !esLaDeOcc ? (
           <Selector
             etiqueta="Obra"
             valor={obraElegida || null}
@@ -193,14 +224,16 @@ export default function PantallaReportes() {
         {pestanas.map((p) => (
           <Boton
             key={p}
-            titulo={TITULO_DE_PESTANA[p]}
+            titulo={p === 'bitacora_occ' ? TITULO_DE_LA_BITACORA_DE_OCC : TITULO_DE_PESTANA[p]}
             tono={pestana === p ? 'primario' : 'secundario'}
             onPress={() => setPestana(p)}
           />
         ))}
       </Acciones>
 
-      {faltaObra ? (
+      {pestana === 'bitacora_occ' ? (
+        <PestanaBitacoraOcc desde={periodo.desde} hasta={periodo.hasta} />
+      ) : faltaObra ? (
         <Aviso tono="info">Elija arriba la obra del reporte.</Aviso>
       ) : pestana === 'maquinas' ? (
         <PestanaMaquinas consulta={consulta} alVerMantenimiento={() => setPestana('mantenimiento')} />

@@ -11,6 +11,11 @@
  * resultado grande le llega resumido). Una consulta que no está en el turno no existe: lo que
  * no se consultó en esta respuesta, con el alcance de esta persona, no entra en un archivo.
  *
+ * ── Lo sin confirmar va siempre (060/RF-34) ──
+ *
+ * Si una consulta usada trae renglones sin confirmar, sus totales, lo que quedó fuera y esos
+ * renglones van en el archivo aunque la IA no los pida (`tablasQueFaltan`).
+ *
  * ── Dónde queda (RF-19, RF-24, D7) ──
  *
  * En el almacén privado (R2), como los adjuntos: `media` con dueño `asistente`, la conversación
@@ -30,6 +35,8 @@ import {
   faltasDelPedido,
   nombreDelArchivoDelAsistente,
   tablaDe,
+  tablaDeLaSeparacion,
+  tablasQueFaltan,
   type BloqueDelArchivo,
 } from '@/shared/rules/archivos-del-asistente';
 import type { ArchivoDelAsistente, FormatoDeArchivo, FuenteDeRespuesta } from '@/shared/rules/asistente';
@@ -101,6 +108,8 @@ export async function generarArchivo(pedido: PedidoDeGenerar, turno: TurnoDelAsi
   if (pedido.bloques.length > BLOQUES_MAXIMOS) return { error: `Un archivo lleva hasta ${BLOQUES_MAXIMOS} bloques: júntelos o haga dos archivos.` };
   const bloques: BloqueDelArchivo[] = [];
   const fuentes: FuenteDeRespuesta[] = [];
+  /** De cada consulta usada, qué listas pidió la IA. */
+  const pedidas = new Map<string, string[]>();
   for (const b of pedido.bloques) {
     if (b.tipo === 'texto') {
       if (b.texto.trim()) bloques.push({ tipo: 'texto', markdown: b.texto });
@@ -117,6 +126,14 @@ export async function generarArchivo(pedido: PedidoDeGenerar, turno: TurnoDelAsi
     if (!lista) {
       return { error: `En la consulta ${b.consulta} (${consulta.nombre}) no hay una lista «${b.lista}». Las que hay: ${listasDe(consulta.datos).join(', ') || 'ninguna'}.` };
     }
+    const suyas = pedidas.get(b.consulta.trim()) ?? [];
+    pedidas.set(b.consulta.trim(), [...suyas, b.lista.trim()]);
+    if (!suyas.length) fuentes.push(...consulta.fuentes);
+    const fija = tablaDeLaSeparacion(consulta.datos, b.lista.trim());
+    if (fija) {
+      bloques.push({ tipo: 'tabla', tabla: fija });
+      continue;
+    }
     const columnas = b.columnas.filter((c) => c.clave.trim());
     const tabla = aTabla(b.titulo_de_la_tabla.trim() || consulta.nombre, lista, columnas.map((c) => c.clave.trim()));
     // Los títulos que diga la IA («Código», «Qué se pide»); sin título, el de la clave.
@@ -124,7 +141,9 @@ export async function generarArchivo(pedido: PedidoDeGenerar, turno: TurnoDelAsi
       if (c.titulo.trim()) tabla.encabezados[i] = c.titulo.trim();
     });
     bloques.push({ tipo: 'tabla', tabla });
-    fuentes.push(...consulta.fuentes);
+  }
+  for (const [id, listas] of pedidas) {
+    bloques.push(...tablasQueFaltan(turno.consultas.get(id)?.datos, listas).map((tabla) => ({ tipo: 'tabla' as const, tabla })));
   }
 
   const faltas = faltasDelPedido({ formato: pedido.formato, titulo: pedido.titulo, bloques });

@@ -40,6 +40,9 @@ export const empresaDelMensaje: SQL<string | null> = sql<string | null>`case whe
  */
 export const diaDelMensaje: SQL<string> = sql<string>`coalesce(${whatsappMensajes.fechaHecho}, (${whatsappMensajes.enviadoEn} at time zone 'America/Bogota')::date)`;
 
+/** Después de tantos fallos, el pulso deja de reintentar un mensaje. */
+export const INTENTOS_MAXIMOS = 5;
+
 /**
  * El id de un grupo o un mensaje tal como llega en la ruta, decodificado.
  *

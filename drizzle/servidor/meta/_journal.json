@@ -393,6 +393,13 @@
       "when": 1796838229652,
       "tag": "0055_nappy_makkari",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1797355609504,
+      "tag": "0056_silent_blob",
+      "breakpoints": true
     }
   ]
 }

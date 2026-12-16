@@ -12,6 +12,7 @@
 import ExcelJS from 'exceljs';
 
 import { marcarLibro } from '@/features/servidor/marca-de-archivos';
+import type { ResumenDeOcc } from '@/shared/rules/resumen-occ';
 
 import {
   hojasDelReporte,
@@ -20,6 +21,7 @@ import {
   TITULO_DE_PESTANA,
   type HojaDeReporte,
 } from '../exportar';
+import { hojasDeLaBitacoraDeOcc, nombreDelArchivoDeOcc, textoDelRango, TITULO_DE_LA_BITACORA_DE_OCC } from '../exportar-occ';
 import type { PedidoDeReporte } from './datos';
 import { reporteDe, type PestanaDeReporte } from './reportes';
 
@@ -51,6 +53,17 @@ export function escribirHoja(libro: ExcelJS.Workbook, hoja: HojaDeReporte, titul
   // Los encabezados quedan a la vista al bajar por una hoja larga.
   nueva.views = [{ state: 'frozen', ySplit: FILAS_DEL_TITULO + 1 }];
   for (const fila of hoja.filas) nueva.addRow(fila);
+}
+
+/** El libro del resumen de la Bitácora de OCC (spec 060), con el nombre del archivo. */
+export async function libroDeLaBitacoraDeOcc(resumen: ResumenDeOcc): Promise<{ archivo: ArrayBuffer; nombre: string }> {
+  const generado = new Date().toLocaleString('es-CO', { timeZone: 'America/Bogota', dateStyle: 'medium', timeStyle: 'short' });
+  const libro = new ExcelJS.Workbook();
+  for (const hoja of hojasDeLaBitacoraDeOcc(resumen)) {
+    escribirHoja(libro, hoja, TITULO_DE_LA_BITACORA_DE_OCC, `${textoDelRango(resumen)} · generado el ${generado}`);
+  }
+  marcarLibro(libro);
+  return { archivo: (await libro.xlsx.writeBuffer()) as ArrayBuffer, nombre: nombreDelArchivoDeOcc(resumen) };
 }
 
 /** El libro de una pestaña para la obra y el periodo pedidos, con el nombre del archivo. */
