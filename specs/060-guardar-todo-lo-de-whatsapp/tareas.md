@@ -168,10 +168,10 @@ que enseñe la etapa 1.
 - [x] T39. El asistente en las obras, y la recuperación con `--etapa=obras`. (RF-28 a RF-36, RF-55, RF-58 a RF-62)
       Hecho cuando: «informe de la maquinaria de Magdalena» da las cifras de Reportes, `mensajes_de_whatsapp` ya no repite
       esos renglones, y la recuperación cumple lo de T25.
-- [ ] T40. Desplegar la etapa 2 y recuperar Magdalena y Cartagena. (RF-58 a RF-61)
+- [x] T40. Desplegar la etapa 2 y recuperar Magdalena y Cartagena. (RF-58 a RF-61)
       - **Necesita la confirmación de Diego.** Se esperan cerca de 236 recuperados, 10 de días cerrados y Berrio sin tocar.
       Hecho cuando: se cumple lo de T27 en las dos obras.
-- [ ] T41. Validación final: recorrido RF por RF de la spec + demo manual de una obra. (Todos)
+- [x] T41. Validación final: recorrido RF por RF de la spec + demo manual de una obra. (Todos)
       Hecho cuando: cada RF tiene su comprobación con resultado en `validacion.md`, los tres comandos están en verde y la
       spec queda marcada como Cumplida.
 
@@ -513,3 +513,16 @@ que enseñe la etapa 1.
 - T39: el asistente recibe cada reporte de obra con `totales`, `confirmadoYReportado`, `fueraDeLosTotales` y `renglonesSinConfirmar` (`asistente/obra-para-el-asistente.ts`), los mismos números de Reportes; un archivo lleva esas tablas siempre (RF-34). `bitacora_del_dia` y `ensayos` traen los renglones sin confirmar, y `mensajes_de_whatsapp` solo los cuenta. Mantenimiento no separa, como en Reportes (T38).
 - T39: la recuperación (`--etapa=obras`, `servidor/recuperar-obras.ts`) lleva los renglones a su día y confirma los que hoy no tienen falta; contar usa `mirarRenglonDeObra`, la misma lectura de `completarRenglonDeObra` sin escribir. Un reporte rechazado entero se vuelve a leer **solo si su día no tiene clima, máquinas ni personal** (los reemplazaría) y si el reporte guardado todavía trae todos sus renglones apartados (al releer se retiran los que falten: se perderían). Los de «fecha» van al día del envío, por revisar (RF-63).
 - T39: conteo en producción el 2026-12-16, sin escribir: Cartagena lleva 76; Magdalena lleva 154 (15 confirmados, 7 posibles repetidos), relee 11 mensajes (7 reportes enteros y 4 de otra fecha) y deja 10 de días cerrados; Berrio, 205 sin tocar. Los 7 reportes confirmarían 476 renglones. Hay que volver a contar el día del despliegue.
+- T40: desplegada el 2026-12-17 (commit `8e3f1e9`, sin migración nueva, versión anterior en `preoperaocc:anterior`). Con cookie inventada, 401;
+  LicitApp, 200. Falta la recuperación, que espera el sí de Diego. Conteo de ese día: Cartagena 76; Magdalena 154, 11 mensajes que se leen otra
+  vez (siete son reportes completos, del 30-nov al 9-dic: 476 renglones confirmados) y 10 de días cerrados; Berrio 205 sin tocar.
+- T40, por decidir en una spec aparte: un segundo reporte distinto con la misma fecha reemplaza máquinas, personal y clima del primero. Pasó con
+  dos títulos que parecen sin actualizar: Magdalena, enviado el 14-nov con fecha 13; Cartagena, enviado el 27-nov con fecha 26. La fecha escrita
+  sigue mandando (021/RF-61): Diego lo confirmó el 2026-12-17.
+- T40: recuperación aplicada el 2026-12-17, con el sí de Diego: 230 renglones (15 confirmados) y 11 mensajes leídos otra vez, sin fallos. Los siete
+  días vacíos de Magdalena (30-nov al 9-dic) ya tienen sus máquinas, personal y actividades. Comparado el antes y el después: vehículos y
+  Mantenimientos idénticos, ninguna bitácora cerrada cambió, Berrio sin tocar, y el conteo siguiente dio 0. Falta que Diego lo vea en el panel.
+- T40: Diego abrió en producción la bitácora de Magdalena del 7 de diciembre y la vio bien, el 2026-12-17.
+- T41: los 69 RF en verde y la demo de una obra pasó en sus seis pasos; el recorrido está en `validacion.md`. Vistos en Chrome por primera vez el
+  asistente en una obra, su Excel y la sesión del residente. La demo se borró entera de `neondb` y del almacén de archivos.
+- T41: quedan tres decisiones para otra spec (segundo reporte con la misma fecha, dos correctivos el mismo día, máquina sin lecturas).

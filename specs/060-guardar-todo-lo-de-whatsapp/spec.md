@@ -1,6 +1,6 @@
 # Spec 060 — Guardar en la bitácora todo lo que llega por WhatsApp
 
-> Estado: En curso (aprobada el 2026-12-15) · Fecha: 2026-12-15 · Entrevista del 15-dic: D1 a D13, abajo · Cambia la 024 (RF-15, RF-19, RF-20,
+> Estado: Cumplida (2026-12-17, validacion.md) · Aprobada el 2026-12-15 · Fecha: 2026-12-15 · Entrevista del 15-dic: D1 a D13, abajo · Cambia la 024 (RF-15, RF-19, RF-20,
 > RF-51) y la 038 (RF-11, RF-12c, RF-19) en lo que se aparta a «No se pudo guardar»
 
 ## Contexto y objetivo
