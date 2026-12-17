@@ -5,7 +5,8 @@
  * Como la pestaña «En las obras» de OCC (`maquinaria.ts`), se lee de las bitácoras y no se
  * guarda aparte: los ensayos ya están en cada una, con quién y a qué hora. Las anuladas no
  * salen: lo anulado no es lo que pasó. Los arma la misma regla que «Ensayos de obra»
- * (`ensayosDeLosPartes`), para que las dos pantallas cuenten igual.
+ * (`ensayosDeLosPartes`), para que las dos pantallas cuenten igual. Los que reportó el grupo de
+ * la obra y no están confirmados van aparte (spec 060).
  *
  * La ven gerencia y el laboratorista, que lleva el laboratorio de todas las obras
  * (`empresaAlAlcance`, RF-29); el Encargado de OCC no.
@@ -15,7 +16,9 @@ import { and, asc, between, eq, isNull, sql } from 'drizzle-orm';
 import { baseServidor } from '@/db/servidor/cliente';
 import { obras, partesDeObra } from '@/db/servidor/esquema';
 import { empresaAlAlcance } from '@/features/whatsapp/servidor/dias-empresa';
-import { ensayosDeLosPartes, type EnsayoDeObra } from '@/shared/rules/ensayos-de-obra';
+import type { LaboratorioDeLasObras } from '@/features/panel/contratos';
+import { sinConfirmarDeLasObras } from '@/features/reportes/servidor/datos';
+import { ensayosDeLosPartes } from '@/shared/rules/ensayos-de-obra';
 import { esFechaReal, fechaDeJornada } from '@/shared/rules/jornada';
 import type { PersonaEnSesion } from '@/features/servidor/guardia';
 import { errorDePeticion } from '@/features/servidor/respuestas';
@@ -23,15 +26,11 @@ import { errorDePeticion } from '@/features/servidor/respuestas';
 /** Cuántos días hacia atrás si no se pide un rango. */
 const DIAS_POR_DEFECTO = 30;
 
-export interface EnsayoDeLasObras extends EnsayoDeObra {
-  obraNombre: string;
-}
-
 export async function laboratorioDeLasObras(
   sesion: PersonaEnSesion,
   pedida: string,
   filtro: { obraId: string | null; desde: string | null; hasta: string | null },
-): Promise<EnsayoDeLasObras[] | Response> {
+): Promise<LaboratorioDeLasObras | Response> {
   const empresa = empresaAlAlcance(sesion, pedida, 'listar');
   if (empresa instanceof Response) return empresa;
   if (empresa !== 'geolab') return errorDePeticion('El laboratorio de las obras es la Bitácora de Geolab.', 400);
@@ -50,6 +49,8 @@ export async function laboratorioDeLasObras(
       fecha: partesDeObra.fecha,
       cerradoEn: partesDeObra.cerradoEn,
       laboratorio: partesDeObra.laboratorio,
+      maquinaria: partesDeObra.maquinaria,
+      sinConfirmar: partesDeObra.sinConfirmar,
     })
     .from(partesDeObra)
     .innerJoin(obras, eq(obras.id, partesDeObra.obraId))
@@ -57,14 +58,14 @@ export async function laboratorioDeLasObras(
       and(
         isNull(partesDeObra.anuladoEn),
         between(partesDeObra.fecha, desde, hasta),
+        // También los días sin ensayos: pueden tener uno sin confirmar.
         filtro.obraId ? eq(partesDeObra.obraId, filtro.obraId) : undefined,
-        sql`jsonb_array_length(${partesDeObra.laboratorio}) > 0`,
       ),
     )
     .orderBy(sql`${partesDeObra.fecha} desc`, asc(obras.nombre));
 
   const nombreDe = new Map(partes.map((p) => [p.obraId, p.obraNombre]));
-  return ensayosDeLosPartes(
+  const ensayos = ensayosDeLosPartes(
     partes.map((p) => ({
       id: p.id,
       obraId: p.obraId,
@@ -73,4 +74,5 @@ export async function laboratorioDeLasObras(
       laboratorio: p.laboratorio,
     })),
   ).map((e) => ({ ...e, obraNombre: nombreDe.get(e.obraId) ?? '' }));
+  return { ensayos, sinConfirmar: await sinConfirmarDeLasObras('ensayos', partes) };
 }

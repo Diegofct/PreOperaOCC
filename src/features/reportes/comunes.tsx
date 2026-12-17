@@ -10,6 +10,7 @@ import { Aviso, Etiqueta } from '@/features/panel/componentes';
 import { diaDeLaSemana } from '@/shared/rules/festivos';
 import { diaCorto } from '@/shared/rules/jornada';
 import { mostrarLectura } from '@/shared/rules/lecturas';
+import type { TotalesReportados } from '@/shared/rules/por-confirmar';
 import type { EstadoDeMantenimiento } from '@/shared/rules/mantenimiento';
 
 /** Una cifra como se lee en Colombia: punto de miles y coma decimal, un decimal como mucho. */
@@ -36,6 +37,22 @@ const DIAS = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
 /** «Lun 5», para el encabezado de una columna de la semana. */
 export function rotuloDelDia(fecha: string): string {
   return `${DIAS[diaDeLaSemana(fecha)]} ${Number(fecha.slice(8))}`;
+}
+
+/**
+ * Debajo de una cifra confirmada: la reportada, y de qué se compone la diferencia (060/RF-29,
+ * RF-55). «Horas» es femenino y «trabajos» no: quien llama dice cómo concuerda.
+ */
+export function pieDeLaCuenta(
+  c: Omit<TotalesReportados, 'fuera'>,
+  escribir: (n: number) => string = (n) => cifra(n, 0),
+  genero: 'os' | 'as' = 'os',
+): string {
+  const mas = [
+    ...(c.sinConfirmar > 0 ? [`${escribir(c.sinConfirmar)} sin confirmar`] : []),
+    ...(c.delAnexo > 0 ? [`${escribir(c.delAnexo)} después del cierre`] : []),
+  ];
+  return `confirmad${genero} · ${escribir(c.reportado)} reportad${genero}${mas.length > 0 ? ` (${mas.join(', ')})` : ''}`;
 }
 
 /** El botón verde «Sí», el rojo «No», o «—» si ese día no hay bitácora (RF-13 a RF-15). */

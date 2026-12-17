@@ -64,9 +64,10 @@ import { leerEnsayos } from '@/features/laboratorio/servidor/ensayos';
 import { informeParaLaPersona } from '@/features/planificacion/servidor/cumplimiento';
 import { detalleDe, listarPresupuestos } from '@/features/presupuestos/servidor/presupuestos';
 import { TITULO_DE_PESTANA } from '@/features/reportes/exportar';
-import { partesDelPeriodo, vehiculosDeLaObra } from '@/features/reportes/servidor/datos';
+import { partesDelPeriodo, sinConfirmarDelPeriodo, vehiculosDeLaObra } from '@/features/reportes/servidor/datos';
 import type { PersonaEnSesion } from '@/features/servidor/guardia';
 
+import { renglonParaElAsistente, reporteParaElAsistente } from '../obra-para-el-asistente';
 import { cifrasDeOcc, occParaElAsistente } from '../occ-para-el-asistente';
 import { generarArchivo, guardarConsulta, type TurnoDelAsistente } from './archivos/generar';
 import { columnasParaNombrar, conNombreDelVehiculo } from '@/features/servidor/placas';
@@ -84,10 +85,12 @@ import { diaDelMensaje, obraDelMensaje } from '@/features/whatsapp/servidor/obra
 import { IDS_DE_ESTADOS_DE_SOLICITUD, pasaLosFiltros } from '@/shared/rules/compras';
 import { nombreDeCargo } from '@/shared/catalogos/cargos';
 import { alcanzaLaEmpresa, alcanzaLaObraDeLaRuta, nombreDeEmpresa, rutaDeEmpresa, rutaDeObra, type EmpresaId } from '@/shared/rules/empresas';
+import { listaSinConfirmar } from '@/shared/rules/reportes-sin-confirmar';
 import { normalizar } from '@/shared/rules/texto';
 import { ensayosDeLosPartes, type FilaDeCalidadLeida } from '@/shared/rules/ensayos-de-obra';
 import {
   aclaracionDe,
+  marcaDelMensaje,
   faltaDelPeriodo,
   modulosDeAnulados,
   obraAlAlcance,
@@ -341,6 +344,7 @@ const reporte = herramienta({
     'cantera: viajes y m³ por material, origen, destino y volqueta.',
     'calidad: ensayos de control de calidad de las bitácoras y si cumplen.',
     'clima: clima y novedades por día.',
+    'Esas cifras son lo confirmado. Lo reportado por WhatsApp que falta confirmar va aparte: totales (confirmados y reportados), confirmadoYReportado (lo mismo por máquina, persona o ítem), fueraDeLosTotales y renglonesSinConfirmar. En mantenimiento no se separa: véalo en bitacora_del_dia.',
     'Periodo de 3 meses como máximo.',
   ].join(' '),
   modulo: 'reportes',
@@ -364,7 +368,10 @@ const reporte = herramienta({
       dias: diasDe({ desde, hasta }),
     });
     return {
-      datos: pestana === 'maquinas' ? sinDiasSinBitacora(reporteLeido as ReporteDe<'maquinas'>) : reporteLeido,
+      ...reporteParaElAsistente(
+        pestana,
+        pestana === 'maquinas' ? sinDiasSinBitacora(reporteLeido as ReporteDe<'maquinas'>) : reporteLeido,
+      ),
       fuentes: [
         {
           modulo: 'reportes',
@@ -381,13 +388,13 @@ const reporte = herramienta({
 const bitacoraDelDia = herramienta({
   nombre: 'bitacora_del_dia',
   descripcion:
-    'La bitácora (parte diario) de una obra en un día: maquinaria con medidores y operador, personal con horas o novedad, actividades con cantidades, clima, control de calidad, notas y si está abierta o cerrada. Las anuladas no salen.',
+    'La bitácora (parte diario) de una obra en un día: maquinaria con medidores y operador, personal con horas o novedad, actividades con cantidades, clima, control de calidad, notas y si está abierta o cerrada. En renglonesSinConfirmar va lo que está en esa bitácora pero falta confirmar, y lo que llegó después del cierre. Las anuladas no salen.',
   modulo: 'bitacoras',
   entrada: z.strictObject({ obraId: OBRA, fecha: FECHA }),
   async ejecutar({ obraId, fecha }, alcance) {
     const obra = await obraConsultada(alcance, obraId);
     if ('error' in obra) return obra;
-    const [parte] = await partesDelPeriodo({
+    const [leido] = await partesDelPeriodo({
       obraId: obra.id,
       periodo: { tipo: 'dia', desde: fecha, hasta: fecha },
       dias: [fecha],
@@ -398,7 +405,7 @@ const bitacoraDelDia = herramienta({
       fecha,
       ruta: `${rutaDeObra(obra.id, 'bitacoras')}?${new URLSearchParams({ fecha })}`,
     };
-    if (!parte) {
+    if (!leido) {
       return {
         datos: {
           bitacora: null,
@@ -408,8 +415,15 @@ const bitacoraDelDia = herramienta({
         consulto: consulta(obra.id, 'bitacoras'),
       };
     }
+    // La copia del cierre es interna: lo que falta confirmar va en su lista, como se lee en el panel.
+    const { sinConfirmar: _, ...parte } = leido;
+    const { dias, nombres } = await sinConfirmarDelPeriodo(obra.id, [leido]);
     return {
-      datos: { obra: obra.codigo, bitacora: parte },
+      datos: {
+        obra: obra.codigo,
+        bitacora: parte,
+        renglonesSinConfirmar: listaSinConfirmar(null, dias, nombres).map(renglonParaElAsistente),
+      },
       fuentes: [fuente],
       consulto: consulta(obra.id, 'bitacoras'),
     };
@@ -430,7 +444,7 @@ const bitacoraDelDia = herramienta({
  */
 const NOMBRE_DE_LA_BITACORA: Record<'occ' | 'geolab', string> = {
   occ: 'OCC: la bitácora de mantenimiento de un día (`fecha`) o de un periodo (`desde` y `hasta`, 3 meses como máximo; para un periodo haga una sola consulta, no una por día). Trae los totales ya sumados, confirmados y reportados, de trabajos y de días de equipo operativo e inoperativo, por equipo y por tipo de trabajo; lo que quedó fuera de los totales; los trabajos de mantenimiento (daños, reparaciones, preventivos, llantas, repuestos, suministros); los renglones sin confirmar; las actividades del personal de mantenimiento; los pendientes; y qué días están cerrados. Con un solo día trae además cómo quedó cada equipo y por qué, con sus varadas y arreglos. Las anuladas no salen.',
-  geolab: 'Geolab: el laboratorio de las bitácoras de todas las obras entre dos fechas (`desde` y `hasta`; sin ellas, los últimos 30 días), y opcionalmente de una obra (`obra`): cada ensayo con su obra, su día y lo que dice la bitácora. Las bitácoras anuladas no salen.',
+  geolab: 'Geolab: el laboratorio de las bitácoras de todas las obras entre dos fechas (`desde` y `hasta`; sin ellas, los últimos 30 días), y opcionalmente de una obra (`obra`): cada ensayo con su obra, su día y lo que dice la bitácora. `total` y `ensayos` son los confirmados; los que falta confirmar van en renglonesSinConfirmar. Las bitácoras anuladas no salen.',
 };
 
 const bitacoraDeEmpresa = herramienta({
@@ -564,15 +578,19 @@ async function laboratorioDeGeolab(
     const falta = faltaDelPeriodo(pedido.desde, pedido.hasta);
     if (falta) return { error: falta };
   }
-  const ensayos = await laboratorioDeLasObras(sesion, 'geolab', {
+  const laboratorio = await laboratorioDeLasObras(sesion, 'geolab', {
     obraId: pedido.obra || null,
     desde: pedido.desde ?? null,
     hasta: pedido.hasta ?? null,
   });
-  if (ensayos instanceof Response) return { error: NO_ESTA_A_SU_ALCANCE };
+  if (laboratorio instanceof Response) return { error: NO_ESTA_A_SU_ALCANCE };
   const parametros = new URLSearchParams({ ...(pedido.desde ? { desde: pedido.desde } : {}), ...(pedido.hasta ? { hasta: pedido.hasta } : {}) });
   return {
-    datos: { total: ensayos.length, ensayos },
+    datos: {
+      total: laboratorio.ensayos.length,
+      ensayos: laboratorio.ensayos,
+      renglonesSinConfirmar: laboratorio.sinConfirmar.map((r) => ({ obra: r.obraNombre, ...renglonParaElAsistente(r) })),
+    },
     fuentes: [
       {
         modulo: 'bitacora_empresa',
@@ -1215,6 +1233,7 @@ const mensajesDeWhatsapp = herramienta({
   descripcion: [
     'Lo que llegó por WhatsApp de una obra en un periodo: cada mensaje con quién lo mandó, cuándo, su texto, y si quedó registrado en un módulo o no;',
     'y lo que «No se pudo guardar» (sección, motivo y el renglón como llegó).',
+    'Lo que está en la bitácora sin confirmar no se repite aquí, solo se cuenta: se lee con reporte o bitacora_del_dia.',
     'Todo lo que no quedó registrado márquelo como «reportado por WhatsApp, sin registrar» y nunca lo sume a las cifras (RF-35, RF-36).',
     'Úsela para comparar lo reportado con lo registrado, señalando cada diferencia con la fecha del mensaje y la del registro.',
     'Con comparar en false (lo normal), de lo registrado trae solo cuántos mensajes hubo por día y por tipo, y el detalle solo de lo no registrado;',
@@ -1249,17 +1268,22 @@ const mensajesDeWhatsapp = herramienta({
       .innerJoin(whatsappGrupos, eq(whatsappGrupos.id, m.grupoId))
       .where(and(eq(obraDelMensaje, obra.id), between(diaDelMensaje, desde, hasta)));
     const ids = filas.map((f) => f.id);
-    const excepciones = ids.length
+    const pendientes = ids.length
       ? await baseServidor()
           .select({
             mensajeId: whatsappExcepciones.mensajeId,
             seccion: whatsappExcepciones.seccion,
             motivo: whatsappExcepciones.motivo,
             datos: whatsappExcepciones.datos,
+            enBitacora: whatsappExcepciones.enBitacora,
           })
           .from(whatsappExcepciones)
           .where(and(inArray(whatsappExcepciones.mensajeId, ids), isNull(whatsappExcepciones.resueltaEn)))
       : [];
+    // Lo que ya está en la bitácora no es «sin registrar»: lo traen los reportes y la bitácora del día (060).
+    const excepciones = pendientes.filter((e) => !e.enBitacora);
+    const enBitacora = new Map<string, number>();
+    for (const e of pendientes) if (e.enBitacora) enBitacora.set(e.mensajeId, (enBitacora.get(e.mensajeId) ?? 0) + 1);
     const diaDe = new Map(filas.map((f) => [f.id, f.dia]));
     const detalle = (f: (typeof filas)[number]) => ({
       dia: f.dia,
@@ -1270,9 +1294,13 @@ const mensajesDeWhatsapp = herramienta({
       texto: f.texto && f.texto.length > CARACTERES_POR_MENSAJE ? `${f.texto.slice(0, CARACTERES_POR_MENSAJE)}…` : f.texto,
       estado: f.estado,
       registrado: ESTADOS_REGISTRADOS.has(f.estado),
-      marca: ESTADOS_REGISTRADOS.has(f.estado) ? 'registrado en su módulo' : 'reportado por WhatsApp, sin registrar',
+      marca: marcaDelMensaje(ESTADOS_REGISTRADOS.has(f.estado), enBitacora.get(f.id) ?? 0),
       motivoDescarte: f.motivoDescarte,
     });
+    const enLaBitacoraSinConfirmar = {
+      renglones: pendientes.length - excepciones.length,
+      nota: 'Están en la bitácora de su día, sin confirmar. No son «sin registrar»: consúltelos con reporte o bitacora_del_dia.',
+    };
     const fuentes = [
       {
         modulo: 'whatsapp' as const,
@@ -1286,6 +1314,7 @@ const mensajesDeWhatsapp = herramienta({
         datos: {
           obra: obra.codigo,
           mensajes: filas.map(detalle),
+          enLaBitacoraSinConfirmar,
           noSePudoGuardar: excepciones.map((e) => ({
             dia: diaDe.get(e.mensajeId),
             seccion: e.seccion,
@@ -1311,6 +1340,7 @@ const mensajesDeWhatsapp = herramienta({
       datos: {
         obra: obra.codigo,
         registrados: resumenDeRegistrados(filas.filter((f) => ESTADOS_REGISTRADOS.has(f.estado))),
+        enLaBitacoraSinConfirmar,
         sinRegistrar: filas.filter((f) => !ESTADOS_REGISTRADOS.has(f.estado)).map(detalle),
         noSePudoGuardar: [...grupos.values()].sort((a, b) => (a.dia ?? '').localeCompare(b.dia ?? '')),
         marca: 'Todo lo de sinRegistrar y noSePudoGuardar es «reportado por WhatsApp, sin registrar».',

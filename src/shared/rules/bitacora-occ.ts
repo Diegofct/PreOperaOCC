@@ -21,7 +21,7 @@
  * Viven aquí, y no junto al servidor que las usa, por la constitución (3 y 5): son
  * reglas de negocio y llevan sus casos en `scripts/verificar-reglas.ts`.
  */
-import { DESFASE_COLOMBIA_MS, diaCorto, esFechaReal, faltaContraElVehiculo, fechaDeJornada, type ClaseDeMedidor } from './jornada';
+import { DESFASE_COLOMBIA_MS, diaCorto, esFechaReal, faltaContraElVehiculo, fechaDeJornada, motivoDeFechaPosterior, type ClaseDeMedidor } from './jornada';
 import { leerLectura } from './lecturas';
 import { candidatosDe, claseMasGrave, type ClaseSinConfirmar, type EstadoSinConfirmar } from './por-confirmar';
 import { normalizar } from './texto';
@@ -219,9 +219,7 @@ export function diaDeEmpresa(datos: {
   const fecha = esFechaReal(dicha) ? dicha : diaDeEnvio;
   if (datos.clase !== 'lista_equipos') {
     if (fecha <= diaDeEnvio) return { fecha, dudosa: false };
-    const ano = fecha.slice(0, 4);
-    const dia = ano === diaDeEnvio.slice(0, 4) ? diaCorto(fecha) : `${diaCorto(fecha)} de ${ano}`;
-    return { fecha: diaDeEnvio, dudosa: true, porRevisar: `El mensaje dice el ${dia}, posterior al día en que se envió.` };
+    return { fecha: diaDeEnvio, dudosa: true, porRevisar: motivoDeFechaPosterior(fecha, diaDeEnvio) };
   }
 
   const yaPaso = fecha < diaDeEnvio;

@@ -6,6 +6,9 @@
  *  · Semana: una columna por día con el botón Sí/No y las horas o los kilómetros, y
  *    el total (RF-18).
  *  · Mes: los totales; el detalle por día se abre en una ventana (RF-19).
+ *
+ * Todo eso es lo confirmado. Lo reportado por WhatsApp que falta por confirmar va en el pie de
+ * las cifras y en sus propias tablas, abajo (spec 060, RF-29).
  */
 import { useCallback, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
@@ -28,8 +31,11 @@ import type { ConsultaDeReporte, ReporteFila } from '@/features/panel/contratos'
 import { useListado } from '@/features/panel/marco';
 import { POR_PAGINA, usePaginacion } from '@/features/panel/usar-listado-filtrado';
 import { diaCorto, UNIDAD_DE_MEDIDOR } from '@/shared/rules/jornada';
+import type { MedidaDeMaquinas } from '@/shared/rules/reportes-sin-confirmar';
 
-import { AvisoDeAbiertas, EstadoDeMantenimientoEtiqueta, lectura, rotuloDelDia, TrabajoDelDia } from './comunes';
+import { AvisoDeAbiertas, EstadoDeMantenimientoEtiqueta, lectura, pieDeLaCuenta, rotuloDelDia, TrabajoDelDia } from './comunes';
+import { MEDIDAS_DE_MAQUINAS } from './exportar-sin-confirmar';
+import { SinConfirmarDeLaObra } from './sin-confirmar';
 
 type Reporte = ReporteFila<'maquinas'>;
 type Maquina = Reporte['maquinas'][number] & { id: string };
@@ -52,6 +58,13 @@ export function PestanaMaquinas({
   const [abierta, setAbierta] = useState<Maquina | null>(null);
 
   const unidad = (m: Maquina) => UNIDAD_DE_MEDIDOR[m.claseMedidor];
+  /** Con algo sin confirmar, los dos totales; si no, el pie de siempre. */
+  const delPie = (medida: MedidaDeMaquinas, normal: string) => {
+    const c = datos?.sinConfirmar.totales[medida];
+    return c && c.reportado > c.confirmado
+      ? { pie: pieDeLaCuenta(c, lectura, medida === 'horas' ? 'as' : 'os'), tono: 'atencion' as const }
+      : { pie: normal };
+  };
   const maquina: Columna<Maquina> = {
     clave: 'maquina',
     titulo: 'Máquina',
@@ -159,8 +172,8 @@ export function PestanaMaquinas({
           <Cifras>
             <Cifra titulo="Trabajaron" valor={String(datos.cifras.trabajaron)} pie="máquinas con algún día de trabajo" tono="bueno" />
             <Cifra titulo="No trabajaron" valor={String(datos.cifras.noTrabajaron)} pie="ningún día del periodo" />
-            <Cifra titulo="Horas de máquina" valor={lectura(datos.cifras.horas)} pie="las de horómetro" />
-            <Cifra titulo="Kilómetros" valor={lectura(datos.cifras.kilometros)} pie="los de odómetro" />
+            <Cifra titulo="Horas de máquina" valor={lectura(datos.cifras.horas)} {...delPie('horas', 'las de horómetro')} />
+            <Cifra titulo="Kilómetros" valor={lectura(datos.cifras.kilometros)} {...delPie('kilometros', 'los de odómetro')} />
             <Cifra
               titulo="Mantenimiento vencido"
               valor={String(datos.cifras.mantenimientosVencidos)}
@@ -177,6 +190,16 @@ export function PestanaMaquinas({
         vacio={reporte.cargando ? 'Cargando el reporte…' : 'La obra no tiene máquinas ni bitácoras en este periodo.'}
       />
       <Paginacion pagina={pagina.paginaActual} porPagina={POR_PAGINA} total={pagina.total} onCambiar={pagina.irAPagina} />
+      {datos ? (
+        <SinConfirmarDeLaObra
+          datos={datos.sinConfirmar}
+          medidas={MEDIDAS_DE_MAQUINAS}
+          quien="Máquina"
+          obraId={datos.obraId}
+          periodo={`${tipo}|${fecha}`}
+          escribir={lectura}
+        />
+      ) : null}
 
       {abierta ? (
         <Modal titulo={`${abierta.codigo} · por día`} onCerrar={() => setAbierta(null)}>

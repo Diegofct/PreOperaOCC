@@ -30,6 +30,7 @@
 import { MENSAJES_DE_VIAJE, validarAbscisa } from './cantera';
 import { mensajeDePersona, minutosDeHora, validarPersonaDelParte, type PersonaConHoras } from './horas';
 import { mensajeDeAvance, validarAvance, type ClaseDeMedidor } from './jornada';
+import type { EstadoSinConfirmar } from './por-confirmar';
 
 /* ------------------------------------------------------------------------ */
 /* Lo que se exige a una fila al guardar (cambio del 2026-09-16)             */
@@ -130,6 +131,8 @@ export type CampoDeEnsayo =
 export interface FaltaDeEnsayo {
   campo: CampoDeEnsayo;
   mensaje: string;
+  /** El dato está, pero no puede ser; sin esto, falta (spec 060, RF-9). Como en `FaltaDeViaje`. */
+  imposible?: true;
 }
 
 /**
@@ -169,6 +172,7 @@ function faltasDeAbscisaDeEnsayo(abscisa: AbscisaPorValidar): FaltaDeEnsayo[] {
   const faltas: FaltaDeEnsayo[] = [];
   for (const falta of validarAbscisa(abscisa.pr, 0)) {
     faltas.push({
+      ...falta,
       campo: 'pr',
       mensaje: falta.mensaje === MENSAJES_DE_VIAJE.sinPr ? MENSAJES_DE_ENSAYO.sinPr : falta.mensaje,
     });
@@ -177,7 +181,7 @@ function faltasDeAbscisaDeEnsayo(abscisa: AbscisaPorValidar): FaltaDeEnsayo[] {
   if (metros === null) {
     faltas.push({ campo: 'metros', mensaje: MENSAJES_DE_ENSAYO.sinMetros });
   } else if (!Number.isInteger(metros) || metros < 0 || metros > METROS_MAXIMOS_DEL_ENSAYO) {
-    faltas.push({ campo: 'metros', mensaje: MENSAJES_DE_ENSAYO.metrosDelEnsayo });
+    faltas.push({ campo: 'metros', mensaje: MENSAJES_DE_ENSAYO.metrosDelEnsayo, imposible: true });
   }
   return faltas;
 }
@@ -208,7 +212,7 @@ export function faltasDelEnsayo(ensayo: EnsayoEvaluable): FaltaDeEnsayo[] {
   if (inicio === null) faltas.push({ campo: 'horaInicio', mensaje: MENSAJES_DE_ENSAYO.sinInicio });
   if (fin !== null && inicio !== null && fin <= inicio) {
     // Sin cruzar la medianoche: un ensayo que la pasa se registra en dos filas.
-    faltas.push({ campo: 'horaFin', mensaje: MENSAJES_DE_ENSAYO.finNoPosterior });
+    faltas.push({ campo: 'horaFin', mensaje: MENSAJES_DE_ENSAYO.finNoPosterior, imposible: true });
   }
 
   if (!ensayo.responsable?.trim()) {
@@ -226,7 +230,7 @@ export function faltasDelEnsayo(ensayo: EnsayoEvaluable): FaltaDeEnsayo[] {
     // Un tramo, en el orden en que se escribió (RF-31, RF-33).
     for (const [extremo, abscisa] of [['Inicio', ubicacion.desde], ['Fin', ubicacion.hasta]] as const) {
       for (const falta of faltasDeAbscisaDeEnsayo(abscisa)) {
-        faltas.push({ campo: 'tramo', mensaje: `${extremo} del tramo: ${falta.mensaje}` });
+        faltas.push({ ...falta, campo: 'tramo', mensaje: `${extremo} del tramo: ${falta.mensaje}` });
       }
     }
   } else {
@@ -335,6 +339,10 @@ export interface ConteosDelParte {
    * no tenerla.
    */
   cantera?: number | null;
+  /** Lo de WhatsApp sin confirmar (spec 060): llena su sección. Ausente es nada. */
+  sinConfirmar?: readonly ApartadoDeSeccion[];
+  /** Cuántos reportes llegaron después del cierre (060/RF-52). Ausente es ninguno. */
+  anexo?: number;
 }
 
 /**
@@ -353,17 +361,38 @@ export const IDS_DE_SECCION = [
   'clima',
   'laboratorio',
   'cantera',
+  // Spec 060: lo de WhatsApp sin confirmar que no es de ninguna de las otras.
+  'almacen',
+  'mantenimientos',
+  'otros',
   'notas',
   'fotografia',
   'cierre',
+  'anexo',
   'historico',
 ] as const;
 
-/** El id de una sección de la bitácora. Cerrado: no hay más que estas diez. */
+/** El id de una sección de la bitácora. Cerrado: no hay más que estos. */
 export type IdDeSeccion = (typeof IDS_DE_SECCION)[number];
 
 function porCuantos(id: string, titulo: string, cuantos: number): SeccionDelParte {
   return { id, titulo, estado: cuantos > 0 ? 'lleno' : 'vacio', cuantos };
+}
+
+/** De un renglón de WhatsApp sin confirmar, lo que hace falta para saber si llena su sección. */
+export interface ApartadoDeSeccion {
+  /** La del reporte: `ensayos` es Control Calidad de Obra. */
+  seccion: string;
+  estado: EstadoSinConfirmar | null;
+}
+
+/**
+ * Cuántos renglones sin confirmar llenan una sección (spec 060): la sección no está vacía, hay
+ * algo reportado en ella. El que una persona dijo que es repetido no cuenta: no es un registro
+ * más del día (060/RF-22).
+ */
+function queLlenan(apartados: readonly ApartadoDeSeccion[] | undefined, seccion: string): number {
+  return (apartados ?? []).filter((r) => r.seccion === seccion && r.estado !== null && r.estado !== 'repetido').length;
 }
 
 /** Algo escrito de verdad: los espacios y saltos que quedan al borrar no cuentan. */
@@ -372,15 +401,53 @@ function hayTexto(texto: string | null | undefined): boolean {
 }
 
 /**
+ * En qué sección de la bitácora de una obra se muestra un renglón sin confirmar (060/RF-1). El
+ * almacén y los mantenimientos no tienen sección propia: llevan una que solo sale si hay
+ * renglones. Lo que no se conoce va a «otros» y no se pierde.
+ */
+export function seccionDelApartadoDeObra(seccion: string): IdDeSeccion {
+  switch (seccion) {
+    case 'maquinaria':
+    case 'personal':
+    case 'actividades':
+    case 'clima':
+    case 'notas':
+    case 'almacen':
+    case 'mantenimientos':
+      return seccion;
+    case 'ensayos':
+      return 'laboratorio';
+    case 'viajes':
+      return 'cantera';
+    default:
+      return 'otros';
+  }
+}
+
+/** Las secciones que existen solo por sus renglones sin confirmar, y cómo se titulan. */
+export const SECCIONES_SOLO_SIN_CONFIRMAR = {
+  almacen: 'Almacén',
+  mantenimientos: 'Mantenimientos',
+  otros: 'Otros reportes de WhatsApp',
+} as const;
+
+/** El anexo, que no es parte de la bitácora cerrada (060/RF-52, RF-54). */
+export const TITULO_DEL_ANEXO = 'Llegó después del cierre';
+
+/**
  * Control Cantera en el índice (010/RF-28), o nada si la pantalla no la pide.
  *
  * **No es exigible** (RF-36): los viajes no se llenan en la bitácora sino en su
  * módulo, y un día sin viajes es un día normal. Con cero, «–» y «sin viajes», que
  * no invitan a registrar nada; nunca «○ sin registrar».
  */
-function seccionDeCantera(cuantos: number | null | undefined): SeccionDelParte[] {
-  if (cuantos === undefined) return [];
+function seccionDeCantera(cuantos: number | null | undefined, porConfirmar: number): SeccionDelParte[] {
   const titulo = TITULO_DE_SECCION.cantera;
+  // Con viajes sin confirmar sale aunque la obra no lleve el módulo (060/RF-10).
+  if (!cuantos && cuantos !== null && porConfirmar > 0) {
+    return [{ id: 'cantera', titulo, estado: 'lleno', cuantos: 0, detalle: `${porConfirmar} sin confirmar` }];
+  }
+  if (cuantos === undefined) return [];
   if (cuantos === null) return [{ id: 'cantera', titulo, estado: 'desconocido', cuantos: null }];
   if (cuantos === 0) {
     return [{ id: 'cantera', titulo, estado: 'no_aplica', cuantos: 0, detalle: 'sin viajes' }];
@@ -403,29 +470,54 @@ export function seccionesDelParte(conteos: ConteosDelParte): SeccionDelParte[] {
    * algo, se enseña lo que tiene — la bitácora no esconde datos por una marca, y es
    * el cierre quien rechaza la contradicción (004/RF-55).
    */
-  const exigible = (id: string, titulo: string, cuantos: number, noAplica = false): SeccionDelParte =>
-    (conteos.sinTrabajo || noAplica) && cuantos === 0
+  const exigible = (id: string, titulo: string, cuantos: number, noAplica = false, apartados = id): SeccionDelParte => {
+    const porConfirmar = queLlenan(conteos.sinConfirmar, apartados);
+    // Solo con renglones sin confirmar: llena, y se dice que falta confirmarlos (060/RF-50).
+    if (cuantos === 0 && porConfirmar > 0) {
+      return { id, titulo, estado: 'lleno', cuantos: 0, detalle: `${porConfirmar} sin confirmar` };
+    }
+    return (conteos.sinTrabajo || noAplica) && cuantos === 0
       ? { id, titulo, estado: 'no_aplica', cuantos: null }
       : porCuantos(id, titulo, cuantos);
+  };
+  const notasPorConfirmar = queLlenan(conteos.sinConfirmar, 'notas');
+  // Estas cuentan todo lo que muestran, también el repetido: sin la entrada no se llegaría a él.
+  const cuantosEn = (id: IdDeSeccion) =>
+    (conteos.sinConfirmar ?? []).filter((r) => seccionDelApartadoDeObra(r.seccion) === id).length;
 
   const secciones: SeccionDelParte[] = [
     exigible('maquinaria', TITULO_DE_SECCION.maquinaria, conteos.maquinaria, conteos.noAplican?.maquinaria),
     exigible('personal', TITULO_DE_SECCION.personal, conteos.personal, conteos.noAplican?.personal),
     exigible('actividades', TITULO_DE_SECCION.actividades, conteos.actividades, conteos.actividadesNoAplican),
-    porCuantos('clima', TITULO_DE_SECCION.clima, conteos.clima),
+    // El clima se exige siempre, también el día sin trabajo.
+    conteos.clima === 0 && queLlenan(conteos.sinConfirmar, 'clima') === 0
+      ? porCuantos('clima', TITULO_DE_SECCION.clima, 0)
+      : exigible('clima', TITULO_DE_SECCION.clima, conteos.clima),
     exigible(
       'laboratorio',
       TITULO_DE_SECCION.laboratorio,
       conteos.laboratorio + (conteos.ensayosDelModulo ?? 0),
       conteos.ensayosNoAplican,
+      'ensayos',
     ),
-    ...seccionDeCantera(conteos.cantera),
+    ...seccionDeCantera(conteos.cantera, cuantosEn('cantera')),
+    ...(['almacen', 'mantenimientos', 'otros'] as const)
+      .filter((id) => cuantosEn(id) > 0)
+      .map((id): SeccionDelParte => ({
+        id,
+        titulo: SECCIONES_SOLO_SIN_CONFIRMAR[id],
+        estado: 'lleno',
+        cuantos: 0,
+        detalle: `${cuantosEn(id)} sin confirmar`,
+      })),
     {
       id: 'notas',
       titulo: TITULO_DE_SECCION.notas,
       // Tres espacios es lo que queda cuando alguien escribió algo y lo borró.
-      estado: hayTexto(conteos.notas) ? 'lleno' : conteos.noAplican?.notas ? 'no_aplica' : 'vacio',
+      estado:
+        hayTexto(conteos.notas) || notasPorConfirmar > 0 ? 'lleno' : conteos.noAplican?.notas ? 'no_aplica' : 'vacio',
       cuantos: null,
+      ...(!hayTexto(conteos.notas) && notasPorConfirmar > 0 ? { detalle: `${notasPorConfirmar} sin confirmar` } : {}),
     },
     conteos.fotos === 0 && conteos.noAplican?.fotografia
       ? { id: 'fotografia', titulo: TITULO_DE_SECCION.fotografia, estado: 'no_aplica', cuantos: null }
@@ -446,6 +538,9 @@ export function seccionesDelParte(conteos: ConteosDelParte): SeccionDelParte[] {
       cuantos: null,
     },
   ];
+
+  // Después del cierre, porque no es parte de lo que se cerró (060/RF-54).
+  if (conteos.anexo) secciones.push(porCuantos('anexo', TITULO_DEL_ANEXO, conteos.anexo));
 
   // Va al final y solo si hay algo que enseñar: es un documento de otro formato,
   // no una sección que se pueda llenar.
@@ -516,6 +611,8 @@ export interface ParteEvaluable {
   motivoSinEnsayos?: string | null;
   /** «No aplica» de maquinaria, personal, notas y fotografía (spec 039). Ausente es ninguna. */
   seccionesSinRegistro?: SeccionesSinRegistro | null;
+  /** Lo de WhatsApp sin confirmar (spec 060). Ausente es nada. */
+  sinConfirmar?: readonly ApartadoDeSeccion[];
 }
 
 /**
@@ -845,19 +942,24 @@ function faltaLlenar(titulos: readonly string[]): string {
  * renglones de «falta X» taparían los que de verdad nombran algo concreto. Luego
  * máquinas, personas y fotos, cada grupo en el orden en que está registrado.
  *
+ * Una sección que solo tiene renglones de WhatsApp sin confirmar cuenta como llena (spec 060,
+ * RF-50): pedir que se llene obligaría a escribir otra vez lo que ya está reportado. Quien
+ * cierra los ve contados en el aviso de antes de cerrar (RF-49).
+ *
  * Los partes **ya cerrados** antes del cambio no se vuelven a evaluar (RF-56):
  * esta regla solo corre al cerrar, y una bitácora cerrada no se vuelve a cerrar.
  */
 export function bloqueosDelCierre(parte: ParteEvaluable, fotos: FotosDelParte): string[] {
   const bloqueos: string[] = [];
+  const porConfirmar = (seccion: string) => queLlenan(parte.sinConfirmar, seccion);
 
   if (parte.sinTrabajo) {
     const error = validarDiaSinTrabajo(parte);
     if (error) bloqueos.push(mensajeDeDiaSinTrabajo(error));
 
     const faltan: string[] = [];
-    if (parte.clima.length === 0) faltan.push(TITULO_DE_SECCION.clima);
-    if (!hayTexto(parte.notas)) faltan.push(TITULO_DE_SECCION.notas);
+    if (parte.clima.length + porConfirmar('clima') === 0) faltan.push(TITULO_DE_SECCION.clima);
+    if (!hayTexto(parte.notas) && porConfirmar('notas') === 0) faltan.push(TITULO_DE_SECCION.notas);
     if (fotos.delDia === 0) faltan.push(TITULO_DE_SECCION.fotografia);
     if (faltan.length > 0) bloqueos.push(faltaLlenar(faltan));
 
@@ -886,17 +988,18 @@ export function bloqueosDelCierre(parte: ParteEvaluable, fotos: FotosDelParte): 
     vaciaSinMarca(seccion, filas, marcas[seccion] !== undefined, marcas[seccion]?.motivo);
 
   const faltan: string[] = [];
-  if (vaciaSinSuMarca('maquinaria', parte.maquinaria.length)) faltan.push(TITULO_DE_SECCION.maquinaria);
-  if (vaciaSinSuMarca('personal', parte.personal.length)) faltan.push(TITULO_DE_SECCION.personal);
-  if (vaciaSinMarca('actividades', parte.actividades.length, parte.sinActividades, parte.motivoSinActividades)) {
+  if (vaciaSinSuMarca('maquinaria', parte.maquinaria.length + porConfirmar('maquinaria'))) faltan.push(TITULO_DE_SECCION.maquinaria);
+  if (vaciaSinSuMarca('personal', parte.personal.length + porConfirmar('personal'))) faltan.push(TITULO_DE_SECCION.personal);
+  const actividades = parte.actividades.length + porConfirmar('actividades');
+  if (vaciaSinMarca('actividades', actividades, parte.sinActividades, parte.motivoSinActividades)) {
     faltan.push(TITULO_DE_SECCION.actividades);
   }
-  if (parte.clima.length === 0) faltan.push(TITULO_DE_SECCION.clima);
-  const ensayos = parte.laboratorio.length + (parte.ensayosDelModulo ?? 0);
+  if (parte.clima.length + porConfirmar('clima') === 0) faltan.push(TITULO_DE_SECCION.clima);
+  const ensayos = parte.laboratorio.length + (parte.ensayosDelModulo ?? 0) + porConfirmar('ensayos');
   if (vaciaSinMarca('ensayos', ensayos, parte.sinEnsayos, parte.motivoSinEnsayos)) {
     faltan.push(TITULO_DE_SECCION.laboratorio);
   }
-  if (vaciaSinSuMarca('notas', hayTexto(parte.notas) ? 1 : 0)) faltan.push(TITULO_DE_SECCION.notas);
+  if (vaciaSinSuMarca('notas', (hayTexto(parte.notas) ? 1 : 0) + porConfirmar('notas'))) faltan.push(TITULO_DE_SECCION.notas);
   if (vaciaSinSuMarca('fotografia', fotos.delDia)) faltan.push(TITULO_DE_SECCION.fotografia);
   if (faltan.length > 0) bloqueos.push(faltaLlenar(faltan));
   bloqueos.push(...sinMotivo);

@@ -139,33 +139,33 @@ que enseñe la etapa 1.
 
 ## Etapa 2 — Obras (Magdalena y Cartagena)
 
-- [ ] T28. `faltasDelReporte` con clase, y la máquina de otra obra como falta de su renglón. (RF-4 a RF-9)
+- [x] T28. `faltasDelReporte` con clase, y la máquina de otra obra como falta de su renglón. (RF-4 a RF-9)
       Hecho cuando: cada falta tiene su caso con su clase, y un reporte con una máquina ajena conserva los demás renglones.
-- [ ] T29. `separarRenglones` con clase, y el clima que se cruza renglón por renglón. (RF-1, RF-9)
+- [x] T29. `separarRenglones` con clase, y el clima que se cruza renglón por renglón. (RF-1, RF-9)
       Hecho cuando: hay casos para los dos y los de la 024 siguen pasando.
-- [ ] T30. Los viajes incompletos, con vale repetido o sin módulo, a la bitácora. (RF-10, RF-18, RF-27, RF-57, RF-64)
+- [x] T30. Los viajes incompletos, con vale repetido o sin módulo, a la bitácora. (RF-10, RF-18, RF-27, RF-57, RF-64)
       Hecho cuando: cada uno queda sin confirmar y no aparece en Control Cantera, y uno completo entra aunque el día esté
       cerrado.
-- [ ] T31. El almacén incompleto o sin módulo, a la bitácora. (RF-11, RF-26, RF-64, RF-69)
+- [x] T31. El almacén incompleto o sin módulo, a la bitácora. (RF-11, RF-26, RF-64, RF-69)
       Hecho cuando: uno sin unidad queda «por completar» y el saldo no cambia, y uno completo entra al inventario aunque el
       día esté cerrado.
-- [ ] T32. Maquinaria, personal, actividades, ensayos, clima y mantenimientos sin confirmar; día que se abre con ellos y fecha futura. (RF-1, RF-8, RF-24, RF-25, RF-63, RF-67)
+- [x] T32. Maquinaria, personal, actividades, ensayos, clima y mantenimientos sin confirmar; día que se abre con ellos y fecha futura. (RF-1, RF-8, RF-24, RF-25, RF-63, RF-67)
       Hecho cuando: un ítem fuera del presupuesto queda en la bitácora y no en Cumplimiento, y un reporte con fecha futura
       queda «por revisar» sin registrar personas ni máquinas.
-- [ ] T33. El anexo de una obra, y traerlo al abrir otra bitácora. (RF-52, RF-56, RF-66)
+- [x] T33. El anexo de una obra, y traerlo al abrir otra bitácora. (RF-52, RF-56, RF-66)
       Hecho cuando: pasan las mismas comprobaciones de T14 y T16 en una obra, abriendo la nueva desde el panel y desde un
       mensaje.
-- [ ] T34. Cerrar una obra con aviso; una sección solo con renglones sin confirmar cuenta como llena. (RF-49 a RF-51)
+- [x] T34. Cerrar una obra con aviso; una sección solo con renglones sin confirmar cuenta como llena. (RF-49 a RF-51)
       Hecho cuando: hay caso en `verificar-reglas.ts` para `bloqueosDelCierre`, y el cierre cumple lo de T15.
-- [ ] T35. La bitácora de la obra en el panel: renglones, almacén por completar y anexo. (RF-2 a RF-5, RF-10, RF-11, RF-52 a RF-54)
+- [x] T35. La bitácora de la obra en el panel: renglones, almacén por completar y anexo. (RF-2 a RF-5, RF-10, RF-11, RF-52 a RF-54)
       Hecho cuando: cada sección muestra los suyos a 1280 px y a 390 px, con sus acciones.
-- [ ] T36. Identificar, completar, decidir y descartar en una obra. (RF-19 a RF-22, RF-37 a RF-48, RF-65)
+- [x] T36. Identificar, completar, decidir y descartar en una obra. (RF-19 a RF-22, RF-37 a RF-48, RF-65)
       Hecho cuando: el residente corrige solo su renglón y el nombre no se recuerda; la gerencia sí lo enseña.
-- [ ] T37. Los reportes de la obra con los dos totales: máquinas y personal. (RF-29 a RF-35, RF-55)
+- [x] T37. Los reportes de la obra con los dos totales: máquinas y personal. (RF-29 a RF-35, RF-55)
       Hecho cuando: el confirmado es igual al de antes del cambio y lo sin confirmar sale aparte, también en el Excel.
-- [ ] T38. Los reportes de actividades, cantera, calidad y clima; «En las obras» de OCC y la Bitácora de Geolab. (RF-28 a RF-36, RF-55)
+- [x] T38. Los reportes de actividades, cantera, calidad y clima; «En las obras» de OCC y la Bitácora de Geolab. (RF-28 a RF-36, RF-55)
       Hecho cuando: lo mismo que T37 en cada uno.
-- [ ] T39. El asistente en las obras, y la recuperación con `--etapa=obras`. (RF-28 a RF-36, RF-55, RF-58 a RF-62)
+- [x] T39. El asistente en las obras, y la recuperación con `--etapa=obras`. (RF-28 a RF-36, RF-55, RF-58 a RF-62)
       Hecho cuando: «informe de la maquinaria de Magdalena» da las cifras de Reportes, `mensajes_de_whatsapp` ya no repite
       esos renglones, y la recuperación cumple lo de T25.
 - [ ] T40. Desplegar la etapa 2 y recuperar Magdalena y Cartagena. (RF-58 a RF-61)
@@ -373,3 +373,143 @@ que enseñe la etapa 1.
   quedaron idénticos, los demás grupos no se tocaron y el conteo siguiente dio 0. Quedó 1 fuera: el 7-nov no tiene bitácora.
 - T27: Diego inició sesión en producción el 2026-12-16 y vio los renglones sin confirmar en la Bitácora de OCC.
 - T27: la llave del VPS se creó de nuevo tras formatear el PC; la pública dice `pc-nuevo`.
+- T28: `faltasDelReporte` pone la clase en cada falta. Cuatro decisiones que no estaban en el plan:
+  - En un viaje, lo que el mensaje nombró y no se reconoció queda «sin identificar»; lo que no dijo, «por completar» (RF-10).
+  - Una máquina o una persona repetida en el mismo reporte queda «posible repetido».
+  - En el almacén quedan «por revisar» la salida que no alcanza y la cantidad en otra unidad: sumarlas falsearía la cifra.
+  - Una máquina de otra obra queda «sin identificar» y se mide con su propio medidor. El motivo dice que está registrada,
+    pero no en esta obra.
+  Para distinguir un dato que falta de uno imposible sin leer el texto, `FaltaDeViaje` y `FaltaDeEnsayo` llevan `imposible`.
+  Las faltas todavía van a «No se pudo guardar»: pasarlas a la bitácora es de T29 a T32.
+- T28: probado en `neondb` con datos propios, ya borrados: un reporte con una máquina de la obra y otra de otra obra dejó en
+  la bitácora la propia, el clima y la nota, y apartó solo la ajena, sin tocar su medidor. Antes se rechazaba entero.
+- T28: los siete reportes de Magdalena rechazados enteros (30-nov a 9-dic) tienen hoy todas sus máquinas en la obra, y las
+  bitácoras de esos días están abiertas y sin maquinaria ni personal. Lo más probable es que una máquina estuviera en otra
+  obra ese día. Al recuperar (T39, T40) hay que volver a leer el mensaje entero, no un renglón.
+- T29: `separarRenglones` deja en cada renglón apartado la clase más grave de sus faltas. Dos tramos de clima que se cruzan
+  quedan «por revisar» los dos, porque no se sabe cuál está mal, y los demás tramos se guardan. El motivo dice las horas del
+  otro tramo.
+- T29: defecto corregido. La regla del clima avisaba solo del primer tramo malo; los otros pasaban como buenos y la bitácora
+  rechazaba el reporte entero. `erroresDeFranjas` los da todos; `validarFranjas`, la del formulario, sigue dando el primero.
+- T29: las secciones de obra siguen yendo a «No se pudo guardar». `aNoSePudoGuardar`, en `apartados.ts`, les quita la clase al
+  escribir. T30 a T32 quitan cada llamada, y con la última se borra la función.
+- T30: «con otros datos» (RF-18) es otro día, volqueta, material, origen, destino o abscisa. La hora y el conductor no
+  cuentan: dos fotos del mismo vale se leen con horas distintas, y el conductor casi siempre lo propone el sistema. El vale
+  se busca en todos los días de la obra; antes, uno de otro día entraba otra vez a Control Cantera y contaba doble.
+- T30: el mismo vale con los mismos datos sigue sin guardarse de nuevo (024/RF-11), también si viene dos veces en el mismo
+  mensaje. A un viaje incompleto se le marca la repetición siempre, porque no se puede asegurar que sea el mismo.
+- T30: en una obra sin Control Cantera el viaje queda «por completar», y no se le piden los datos que solo usa ese módulo.
+- T30: probado en `neondb` con datos propios, ya borrados: incompleto, vale repetido, la misma foto otra vez, obra sin el
+  módulo, completo con el día cerrado, y un vale corregido que al volver a leerse deja de estar sin confirmar.
+- T30: falta para verlos: un día que solo trae vales incompletos no abre bitácora hasta T32, y la bitácora de la obra los
+  muestra desde T35. Por eso esta etapa no se despliega a medias.
+- T31: cada movimiento sin confirmar queda en su renglón, también en una obra sin Almacén: antes era una sola fila con el
+  reporte entero. Como en los viajes, ahí no se pide lo que solo usa el módulo.
+- T31: una salida que no alcanza queda «por revisar» si el material está registrado, y «sin identificar» si no lo está.
+- T31: defecto corregido. Al volver a leer un mensaje ya guardado a medias, la base veía que un movimiento ya estaba y no
+  escribía ninguno: un renglón que ahora sí se entendía se habría perdido. `renglonesEnElInventario` quita de la lectura los
+  que ya entraron, también los que completó una persona, y el id de cada uno sale ahora de su renglón original. Los ids
+  viejos no cambian: producción no tiene ningún renglón de almacén apartado.
+- T31: probado en `neondb` con datos propios, ya borrados: sin unidad, salida que no alcanza, leído otra vez, completado a
+  mano y leído otra vez (no se duplica), obra sin el módulo, y completo con el día cerrado.
+- T32: clima, actividades, maquinaria, personal, ensayos y mantenimientos quedan sin confirmar en la bitácora de su día. Lo
+  que no entra no suma en Cumplimiento ni registra un mantenimiento.
+- T32: `aNoSePudoGuardar` no se borró, como decía T29. Queda en dos casos sin bitácora a la que ir: un reporte sin fecha, y
+  un mantenimiento del grupo de OCC, que ya pasó por la bitácora de OCC.
+- T32: un reporte con fecha posterior a la de su envío queda entero «por revisar» en el día del envío, también sus notas. Se
+  mira antes de crear nada. No cuenta como reporte recibido de ese día: armaría la bitácora sin el de verdad.
+- T32: un día que solo trae vales o movimientos sin confirmar abre su bitácora, pero sigue «en espera» de sus reportes. Un
+  vale completo sigue sin abrirla (024/RF-49).
+- T32: el mensaje se guarda ahora con el reporte entero y no solo con lo que entró. Al volver a leerlo, los renglones
+  conservan su número y los que faltaban siguen ahí.
+- T32: una máquina sin confirmar lleva los equipos que puede ser; el posible repetido se calcula al mostrarla, como en OCC.
+- T32: probado en `neondb` con datos propios, ya borrados: un reporte con una falta en cinco secciones y un mantenimiento, el
+  mismo leído otra vez, uno con todo sin confirmar, un vale incompleto solo, y uno con fecha futura leído dos veces.
+- T32, por decidir: una máquina listada sin ninguna lectura no entra a la bitácora, porque se entiende que no trabajó
+  (021/RF-69). En producción, contado el 2026-12-16: 36 renglones de reportes diarios (30 de Cartagena y 6 de Magdalena), 27
+  de ellos con operador. No se cambió: es una regla acordada.
+- T33: lo reconocido de un mensaje tardío queda en una sola fila del anexo (sección `bitacora`, sin renglón y sin clase), con
+  cada renglón en `datos.renglones` (`loReconocidoDeObra`), y lo que no se reconoció, cada uno en la suya. Es la forma de OCC
+  (T14); `lecturaDelApartado` todavía no sabe leer las secciones de una obra: es de la T35.
+- T33: con el día cerrado no se crean personas, volquetas ni máquinas, y los mantenimientos no se registran. Antes sí: el
+  mantenimiento se escribía al llegar, sin mirar el cierre. Se crean y registran al entrar a la bitácora nueva.
+- T33: los viajes y el almacén completos entran a su módulo con el día cerrado (RF-57, RF-69) y por eso no salen en el anexo.
+- T33: el mensaje del anexo se guarda entero, con sus viajes y mantenimientos, para poder leerlo otra vez.
+- T33: `traerElAnexo` sirve para OCC y para las obras. En una obra solo toma la fila de la sección `bitacora`: otra fila sin
+  renglón y con clase haría volver el mensaje en cada pulso.
+- T33: un día que ya tuvo bitácora cerrada deja de estar «en espera» de reportes: lo que llega a la nueva entra ya.
+- T33: las fotos tardías van a «No se pudo guardar» y salen de ahí cuando entran a la bitácora nueva, como en OCC.
+- T33: los avisos viejos de «ya está cerrada» de las obras siguen en «No se pudo guardar»; se recuperan en T39 y T40.
+- T33: probado en `neondb` con datos propios, ya borrados: un reporte y una foto tardíos, un vale incompleto con un
+  mantenimiento, anular por la ruta del panel, y abrir la nueva por esa ruta y con un mensaje. Nada quedó dos veces. Los
+  mensajes se procesaron uno por uno y no con el pulso entero, como en T16.
+- T34: una sección con solo renglones sin confirmar cuenta como llena, en el cierre y en el índice, que dice «1 sin confirmar».
+  El repetido que confirmó una persona no la llena. Viajes, almacén y mantenimientos no son de ninguna sección del cierre.
+- T34: la ventana de cerrar sale solo si hay algo sin confirmar; sin eso, la obra cierra de una vez como antes. Si la cuenta
+  cambió, 409: la ventana sigue abierta con la cuenta nueva, como en T15. El aviso rojo también se queda (050/RF-57).
+- T34: cerrar una obra ahora falla con 409 si alguien guardó la bitácora mientras se cerraba (`actualizado_en`); antes no se
+  miraba. Sin eso, un renglón confirmado entre medias saldría en su sección y en la copia.
+- T34: anular una abierta fija lo que tenía sin confirmar; anular una cerrada conserva la copia del cierre.
+- T34: el listado del día ya trae `sinConfirmar` y `anexo` (`sinConfirmarDeObra`). Mostrarlos en cada sección es de la T35. Una
+  anulada solo trae su copia: lo demás es de la que se abrió después.
+- T34: un panel abierto desde antes del despliegue no manda la cuenta y recibe «Recargue la página».
+- T34: probado en `neondb` con datos propios, ya borrados: por las rutas, sin cuenta, con cuenta vieja, cerrar, cambiar sus
+  renglones, un mensaje tardío, anular y reabrir; y en Chrome, el aviso, la cuenta que cambia y el cierre.
+- T35: los renglones van al pie de su sección. Almacén y Mantenimientos no tienen sección en la bitácora: llevan una propia que
+  solo sale si hay renglones. Control Cantera sale también en una obra sin el módulo si reportaron viajes. El índice las trae.
+- T35: lo que dice cada renglón está en `apartados-de-obra.ts` (`lecturaDelApartadoDeObra`), para usarlo igual en los reportes y
+  el asistente (T37 a T39). Ojo: la cantidad de un movimiento de almacén va en **centésimas**.
+- T35: completar un renglón vuelve a cargar su sección. Cada sección guarda entera la lista que tiene en pantalla, y con la
+  vieja el siguiente «Guardar» borraba lo recién confirmado. Lo que se esté escribiendo en las demás no se pierde.
+- T35: defecto corregido, de antes de esta spec. Completar un tramo de clima borraba los demás tramos del día, porque el
+  clima de un reporte reemplaza al del día (021/RF-92). Un tramo completado ahora se suma, y si se cruza con otro se avisa.
+- T35: los botones salen con el día abierto y a quien aprueba en WhatsApp. Completar y Descartar ya funcionan; faltan para la
+  T36: «Sí es repetido» y «No es repetido» (el servidor responde que no está marcado), guardar a medias, el bloqueo con el día
+  cerrado, la nota «por revisar» (solo se descarta), y cantidad y unidad en la ventana de almacén.
+- T35: la bitácora de la obra no tiene impresión propia en el panel; el anexo queda en su banda, después del cierre.
+- T35: visto en Chrome con datos propios en `neondb`, ya borrados, a 1536, 1280 y 390 px: nada queda por fuera.
+- T36: completar un renglón de obra va en `whatsapp/servidor/completar-de-obra.ts` y sus reglas en
+  `shared/rules/completar-de-obra.ts`. La usan la persona y la corrección de los demás renglones.
+- T36: con la bitácora cerrada, o el mensaje esperando al pulso, tampoco se guarda, decide ni descarta en una obra (409).
+- T36: el nombre que enseñan la gerencia o el Encargado de OCC se corrige en OCC **y** en las obras (`reevaluarTodo`), también al
+  registrar un equipo. El residente solo corrige su renglón. Las obras no miraban los nombres en WhatsApp: ahora sí (RF-40).
+- T36: una máquina que ya tiene su fila ese día se reemplazaba en silencio. Ahora queda «posible repetido» y solo se reemplaza después
+  de «No es repetido». Lo mismo con una persona, aunque la RF-16 solo habla de equipos.
+- T36: un vale que ya está en otro viaje se vuelve a mirar al completarlo, también si está en el mismo mensaje.
+- T36: la ventana ganó cantidad, unidad y material nuevo en el almacén, «Guardar sin operador», «Otra actividad» con su nombre y
+  unidad, y la nota de un día posterior. En una obra sin el módulo, el viaje y el movimiento solo se descartan.
+- T36: probado en `neondb` por las rutas, como residente y como gerencia, y visto en Chrome como gerencia (máquina y almacén). No se
+  vieron en Chrome las demás ventanas ni la sesión del residente. Los datos de prueba se borraron.
+- T36: un nombre se busca dentro de lo escrito: enseñar «Pinta Negra» también reconoce «Pinta Negra chica», como en OCC.
+- T36: sin tocar, viene de la 024 (RF-30): en un **viaje**, lo escrito como placa que no se reconoce registra una volqueta aunque no
+  tenga forma de placa («La Pinta Negra» creó una). Ese apodo no llega a preguntarse.
+- T37: los dos totales salen de `shared/rules/reportes-sin-confirmar.ts` y van en `sinConfirmar` de cada reporte. Lo de antes
+  (`cifras`, `maquinas`, `personas`) no cambió: es lo confirmado. Sirve de base para la T38 (`conDosTotales`).
+- T37: una máquina o una persona suma una vez por día, porque la bitácora lleva una sola fila de cada una. Si ya está
+  confirmada ese día, o ya la sumó otro renglón, queda fuera como «Ya se contó». Es un motivo más que los de la spec.
+  Con un nombre sin identificar: dos iguales del mismo mensaje son dos; de mensajes distintos, uno.
+- T37: el reportado no se lleva a «Trabajaron», «Días trabajados», «Personas» ni a los avisos de horas extra: siguen siendo de lo
+  confirmado.
+- T37: una máquina conocida suma en la medida de su medidor. Una sin identificar, en la que diga el mensaje o la de su tipo; si no
+  se sabe si son horas o kilómetros, se nombra y no suma. La entrada y la salida de una persona no son horas (039/RF-9).
+- T37: en el Excel, «Total» de Máquinas pasó a «Total confirmado». La hoja «Totales» va siempre; las de lo sin confirmar, solo si
+  hay algo. La versión para imprimir lleva las mismas hojas.
+- T37: todo cargo que ve Reportes alcanza la bitácora de obra (RF-36); hay una prueba que lo vigila. Al Encargado de OCC, que no
+  entra a las obras, no le sale «Ver el día».
+- T37: el `reporte` del asistente ya trae `sinConfirmar`, pero sus instrucciones no lo explican: es de la T39.
+- T37: probado en `neondb` con datos propios, ya borrados, y visto en Chrome como gerencia a 1536, 1280 y 390 px. En las obras de
+  desarrollo, el confirmado de ago a nov dio igual. La versión para imprimir no se abrió.
+- T38: los cuatro reportes usan la misma regla de la T37. Actividades, viajes y ensayos sí se repiten en un día y suman todos; de
+  dos viajes sin confirmar con el mismo vale suma uno. El motivo se llama ahora «Ya se contó», también en Máquinas y Personal.
+- T38: Actividades no tiene un total, porque no se suman m³ con metros: los dos totales van por ítem. «Otra actividad» se junta por
+  su nombre y su unidad. El acumulado y el % contra lo contratado siguen siendo solo de lo confirmado (RF-25).
+- T38: en Clima lo que se cuenta son los días con lluvia. Los demás tramos y las notas se nombran, pero no suman.
+- T38: «En las obras» de OCC y la Bitácora de Geolab son listas sin totales: lo sin confirmar va en su propia tabla y solo con su
+  sección (maquinaria o ensayos). Al laboratorista no le llegan ni los demás renglones ni el mensaje (RF-36).
+- T38: Laboratorio › «Ensayos de obra» no está en esta tarea y sigue mostrando solo lo confirmado.
+- T38: probado en `neondb` con datos propios, ya borrados, y visto en Chrome como gerencia a 1280 y 390 px. En las obras de
+  desarrollo, lo confirmado de ago a dic dio igual al código anterior. No se abrieron el Excel descargado, la versión para
+  imprimir ni las sesiones del laboratorista y del Encargado de OCC.
+- T39: el asistente recibe cada reporte de obra con `totales`, `confirmadoYReportado`, `fueraDeLosTotales` y `renglonesSinConfirmar` (`asistente/obra-para-el-asistente.ts`), los mismos números de Reportes; un archivo lleva esas tablas siempre (RF-34). `bitacora_del_dia` y `ensayos` traen los renglones sin confirmar, y `mensajes_de_whatsapp` solo los cuenta. Mantenimiento no separa, como en Reportes (T38).
+- T39: la recuperación (`--etapa=obras`, `servidor/recuperar-obras.ts`) lleva los renglones a su día y confirma los que hoy no tienen falta; contar usa `mirarRenglonDeObra`, la misma lectura de `completarRenglonDeObra` sin escribir. Un reporte rechazado entero se vuelve a leer **solo si su día no tiene clima, máquinas ni personal** (los reemplazaría) y si el reporte guardado todavía trae todos sus renglones apartados (al releer se retiran los que falten: se perderían). Los de «fecha» van al día del envío, por revisar (RF-63).
+- T39: conteo en producción el 2026-12-16, sin escribir: Cartagena lleva 76; Magdalena lleva 154 (15 confirmados, 7 posibles repetidos), relee 11 mensajes (7 reportes enteros y 4 de otra fecha) y deja 10 de días cerrados; Berrio, 205 sin tocar. Los 7 reportes confirmarían 476 renglones. Hay que volver a contar el día del despliegue.

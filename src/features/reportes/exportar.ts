@@ -18,6 +18,15 @@ import { UNIDAD_DE_MEDIDOR, diaCorto } from '@/shared/rules/jornada';
 import { mostrarLectura, redondearLectura } from '@/shared/rules/lecturas';
 import { sinHorasEnElPeriodo } from '@/shared/rules/reportes';
 
+import {
+  hojasSinConfirmar,
+  MEDIDAS_DE_ACTIVIDADES,
+  MEDIDAS_DE_CALIDAD,
+  MEDIDAS_DE_CANTERA,
+  MEDIDAS_DE_CLIMA,
+  MEDIDAS_DE_MAQUINAS,
+  MEDIDAS_DE_PERSONAL,
+} from './exportar-sin-confirmar';
 import type { PestanaDeReporte, ReporteDe } from './servidor/reportes';
 
 export type CeldaDeReporte = string | number | null;
@@ -95,8 +104,8 @@ function hojasDeMaquinas(datos: ReporteDe<'maquinas'>): HojaDeReporte[] {
   return [
     {
       nombre: 'Máquinas',
-      encabezados: ['Máquina', 'Tipo', 'Unidad', 'Total', 'Días trabajados', 'Días sin trabajar', 'Promedio por día', 'Mantenimiento'],
-      formatos: { Total: 'lectura', 'Días trabajados': 'entero', 'Días sin trabajar': 'entero', 'Promedio por día': 'lectura' },
+      encabezados: ['Máquina', 'Tipo', 'Unidad', 'Total confirmado', 'Días trabajados', 'Días sin trabajar', 'Promedio por día', 'Mantenimiento'],
+      formatos: { 'Total confirmado': 'lectura', 'Días trabajados': 'entero', 'Días sin trabajar': 'entero', 'Promedio por día': 'lectura' },
       filas: datos.maquinas.map((m) => [
         m.codigo,
         m.tipo,
@@ -116,6 +125,7 @@ function hojasDeMaquinas(datos: ReporteDe<'maquinas'>): HojaDeReporte[] {
         m.dias.map((d) => [d.fecha, m.codigo, TRABAJO[d.trabajo], d.operador, lectura(d.inicial), lectura(d.final), lectura(d.avance)]),
       ),
     },
+    ...hojasSinConfirmar(datos.sinConfirmar, MEDIDAS_DE_MAQUINAS, MEDIDAS_DE_MAQUINAS, 'Máquina'),
   ];
 }
 
@@ -195,6 +205,7 @@ function hojasDePersonal(datos: ReporteDe<'personal'>): HojaDeReporte[] {
         ]),
       ),
     },
+    ...hojasSinConfirmar(datos.sinConfirmar, MEDIDAS_DE_PERSONAL, MEDIDAS_DE_PERSONAL, 'Persona'),
   ];
 }
 
@@ -232,6 +243,7 @@ function hojasDeActividades(datos: ReporteDe<'actividades'>): HojaDeReporte[] {
       formatos: { Cantidad: 'numero' },
       filas: datos.otras.map((o) => [o.fecha, o.nombre, o.descripcion, o.unidad, o.cantidad]),
     },
+    ...hojasSinConfirmar(datos.sinConfirmar, [], MEDIDAS_DE_ACTIVIDADES, 'Actividad'),
   ];
 }
 
@@ -247,6 +259,7 @@ function hojasDeCantera(datos: ReporteDe<'cantera'>): HojaDeReporte[] {
     hoja('Por material', 'Material', datos.porMaterial),
     hoja('Por origen', 'Origen', datos.porOrigen),
     hoja('Por destino', 'Destino', datos.porDestino),
+    ...hojasSinConfirmar(datos.sinConfirmar, MEDIDAS_DE_CANTERA, MEDIDAS_DE_CANTERA, 'Volqueta'),
   ];
 }
 
@@ -264,6 +277,7 @@ function hojasDeCalidad(datos: ReporteDe<'calidad'>): HojaDeReporte[] {
       formatos: { 'Edad (días)': 'entero', Resultado: 'numero' },
       filas: datos.noCumplen.map((e) => [e.fecha, e.nombre, e.responsable, e.ubicacion, e.edadDias, e.resultado, e.unidad, e.observacion || null]),
     },
+    ...hojasSinConfirmar(datos.sinConfirmar, MEDIDAS_DE_CALIDAD, MEDIDAS_DE_CALIDAD, 'Ensayo'),
   ];
 }
 
@@ -283,6 +297,7 @@ function hojasDeClima(datos: ReporteDe<'clima'>): HojaDeReporte[] {
         d.notas || null,
       ]),
     },
+    ...hojasSinConfirmar(datos.sinConfirmar, MEDIDAS_DE_CLIMA, [], 'Qué es'),
   ];
 }
 

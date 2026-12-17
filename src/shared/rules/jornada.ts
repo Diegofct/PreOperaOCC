@@ -401,3 +401,13 @@ export function avisoDeLecturaInicial(
 export function medidorDeClase(claseDelTipo: string | null | undefined): ClaseDeMedidor {
   return claseDelTipo === 'odometro' ? 'odometro' : 'horometro';
 }
+
+/**
+ * Por qué queda por revisar un mensaje que habla de un día posterior al de su envío (spec 060,
+ * RF-63). La misma frase en la bitácora de OCC y en la de una obra.
+ */
+export function motivoDeFechaPosterior(fecha: string, diaDeEnvio: string): string {
+  const ano = fecha.slice(0, 4);
+  const dia = ano === diaDeEnvio.slice(0, 4) ? diaCorto(fecha) : `${diaCorto(fecha)} de ${ano}`;
+  return `El mensaje dice el ${dia}, posterior al día en que se envió.`;
+}

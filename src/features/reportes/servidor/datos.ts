@@ -6,7 +6,7 @@
  * anuladas del periodo (con las horas tal como se reportaron, spec 039), los vehículos de
  * la obra y quién hizo el preoperacional de cada máquina cada día.
  */
-import { and, between, eq, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, between, eq, inArray, isNull, lte, or, sql } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
 import { alias } from 'drizzle-orm/pg-core';
@@ -23,13 +23,18 @@ import {
   usuarios,
   vehiculos,
 } from '@/db/servidor/esquema';
+import type { RenglonDeLasObrasFila } from '@/features/panel/contratos';
 import { veTodasLasObras } from '@/features/servidor/alcance';
 import type { PersonaEnSesion } from '@/features/servidor/guardia';
-import { columnasParaNombrar, conNombreDelVehiculo } from '@/features/servidor/placas';
+import { columnasParaNombrar, conNombreDelVehiculo, nombrarVehiculo } from '@/features/servidor/placas';
 import { errorDePeticion } from '@/features/servidor/respuestas';
+import { sinConfirmarDeLosPartes } from '@/features/whatsapp/servidor/por-confirmar';
+import type { NombresDeLaObra } from '@/shared/rules/apartados-de-obra';
 import { fechaDeJornada, medidorDeClase } from '@/shared/rules/jornada';
 import { diasDe, esTipoDePeriodo, periodoDe, type PeriodoDeReporte } from '@/shared/rules/periodos';
+import { listaSinConfirmar } from '@/shared/rules/reportes-sin-confirmar';
 import { identificacionDelVehiculo } from '@/shared/rules/vehiculos';
+import type { RenglonReconocidoDeObra } from '@/shared/rules/whatsapp-automatico';
 
 const FECHA = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -83,6 +88,8 @@ export async function partesDelPeriodo(pedido: PedidoDeReporte) {
       sinEnsayos: partesDeObra.sinEnsayos,
       motivoSinEnsayos: partesDeObra.motivoSinEnsayos,
       notas: partesDeObra.notas,
+      // La copia del cierre (spec 060): de ahí sale qué llegó después.
+      sinConfirmar: partesDeObra.sinConfirmar,
     })
     .from(partesDeObra)
     .innerJoin(obras, eq(obras.id, partesDeObra.obraId))
@@ -97,6 +104,66 @@ export async function partesDelPeriodo(pedido: PedidoDeReporte) {
 }
 
 export type ParteLeido = Awaited<ReturnType<typeof partesDelPeriodo>>[number];
+
+/** Los campos de un renglón de WhatsApp que traen el id de un equipo o de una persona. */
+const DE_EQUIPO = ['vehiculoId'] as const;
+const DE_PERSONA = ['usuarioId', 'operadorId', 'conductorId'] as const;
+
+/**
+ * Lo que esas bitácoras tienen sin confirmar y lo que les llegó después del cierre (spec 060,
+ * RF-28, RF-55), con cómo se llama cada equipo y cada persona que nombran. Puede ser un equipo de
+ * otra obra o alguien que ya no está: por eso se buscan por id y no en las listas de la obra.
+ */
+export async function sinConfirmarDelPeriodo(obraId: string, partes: Parameters<typeof sinConfirmarDeLosPartes>[1]) {
+  const dias = await sinConfirmarDeLosPartes(obraId, partes);
+  const renglones = dias.flatMap((d) => [...d.sinConfirmar, ...d.anexo]).flatMap(({ datos }) => [
+    datos,
+    ...(Array.isArray(datos?.renglones) ? (datos.renglones as RenglonReconocidoDeObra[]).map((r) => r.datos) : []),
+  ]);
+  const ids = (campos: readonly string[]) => [
+    ...new Set(renglones.flatMap((d) => campos.map((c) => d?.[c])).filter((id): id is string => typeof id === 'string')),
+  ];
+  const [deEquipos, dePersonas] = [ids(DE_EQUIPO), ids(DE_PERSONA)];
+  const db = baseServidor();
+  const [equipos, personas] = await Promise.all([
+    deEquipos.length > 0
+      ? db
+          .select({ id: vehiculos.id, clase: tiposVehiculo.claseMedidor, ...columnasParaNombrar })
+          .from(vehiculos)
+          .innerJoin(tiposVehiculo, eq(tiposVehiculo.id, vehiculos.tipoVehiculoId))
+          .where(inArray(vehiculos.id, deEquipos))
+      : [],
+    dePersonas.length > 0
+      ? db.select({ id: usuarios.id, nombre: usuarios.nombreCompleto }).from(usuarios).where(inArray(usuarios.id, dePersonas))
+      : [],
+  ]);
+  const equipo = new Map(equipos.map(({ id, clase, ...v }) => [id, { nombre: nombrarVehiculo(v), clase: medidorDeClase(clase) }]));
+  const persona = new Map(personas.map((p) => [p.id, p.nombre]));
+  return {
+    dias,
+    nombres: { equipo: (id: string) => equipo.get(id)?.nombre, persona: (id: string) => persona.get(id) } satisfies NombresDeLaObra,
+    claseDelEquipo: (id: string) => equipo.get(id)?.clase,
+  };
+}
+
+/**
+ * Lo sin confirmar de una sección en las bitácoras de varias obras, lo más reciente primero: «En las
+ * obras» de OCC y la Bitácora de Geolab (spec 060, RF-28). Quien llama ya filtró las obras que
+ * alcanza quien pregunta (RF-36).
+ */
+export async function sinConfirmarDeLasObras(
+  seccion: string,
+  partes: readonly (Parameters<typeof sinConfirmarDeLosPartes>[1][number] & { obraId: string; obraNombre: string })[],
+): Promise<RenglonDeLasObrasFila[]> {
+  const deCadaObra = new Map(partes.map((p) => [p.obraId, p.obraNombre]));
+  const listas = await Promise.all(
+    [...deCadaObra].map(async ([obraId, obraNombre]) => {
+      const { dias, nombres } = await sinConfirmarDelPeriodo(obraId, partes.filter((p) => p.obraId === obraId));
+      return listaSinConfirmar(seccion, dias, nombres).map((r) => ({ ...r, obraId, obraNombre }));
+    }),
+  );
+  return listas.flat().sort((a, b) => b.fecha.localeCompare(a.fecha) || a.obraNombre.localeCompare(b.obraNombre, 'es'));
+}
 
 /**
  * Las actividades de todas las bitácoras no anuladas de la obra hasta una fecha (spec 031,
@@ -192,6 +259,7 @@ export async function viajesDelPeriodo(pedido: PedidoDeReporte) {
   const filas = await baseServidor()
     .select({
       fecha: canteraViajes.fecha,
+      vehiculoId: canteraViajes.vehiculoId,
       nombrable: columnasParaNombrar,
       material: canteraMateriales.nombre,
       origen: origen.nombre,
@@ -212,6 +280,7 @@ export async function viajesDelPeriodo(pedido: PedidoDeReporte) {
     );
   return conNombreDelVehiculo(filas, 'volqueta').map((v) => ({
     fecha: v.fecha,
+    vehiculoId: v.vehiculoId,
     volqueta: v.volqueta,
     material: v.material,
     origen: v.origen,

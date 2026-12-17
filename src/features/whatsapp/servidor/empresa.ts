@@ -72,7 +72,7 @@ import {
 } from '@/shared/rules/whatsapp';
 import { tipoDeReporteDeEmpresa } from '@/shared/rules/whatsapp-automatico';
 
-import { apartar, retirarLosReconocidos } from './apartados';
+import { apartar, MOTIVO_DEL_ANEXO, retirarLosReconocidos } from './apartados';
 import { actualizarMedidores } from './aprobacion';
 import { actualizarDiaDeEmpresa } from './dias-empresa';
 import { sincronizarFotosDeEmpresa } from './fotos-del-dia';
@@ -81,9 +81,6 @@ import { traerElAnexo } from './por-confirmar';
 
 /** Cuántas veces se vuelve a leer el día si otro mensaje escribió en medio. */
 const REINTENTOS_DEL_DIA = 5;
-
-/** Por qué lo reconocido de un mensaje está en el anexo (060/RF-52). */
-const MOTIVO_DEL_ANEXO = 'La bitácora de ese día ya estaba cerrada.';
 
 /** El mensaje como lo lee `procesarMensaje`, con lo que hace falta aquí. */
 export interface MensajeDeEmpresa {

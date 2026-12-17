@@ -43,10 +43,11 @@ import {
 } from './almacen';
 import { DESTINO_OBRA, valeLimpio, validarViaje } from './cantera';
 import {
+  erroresDeFranjas,
   mensajeDeFranja,
   mensajeDePersona,
-  validarFranjas,
   validarPersonaDelParte,
+  type ErrorPersona,
 } from './horas';
 import {
   faltaContraElVehiculo,
@@ -57,6 +58,8 @@ import {
 } from './jornada';
 import { leerLectura } from './lecturas';
 import { faltasDeActividad, faltasDelEnsayo, type UbicacionPorValidar } from './parte';
+// Solo el tipo: `por-confirmar` importa de aquí, y un import de verdad cerraría el círculo.
+import type { ClaseSinConfirmar } from './por-confirmar';
 import type { EmpresaId } from './empresas';
 import { esClaseDeMantenimiento, type ClaseDeMantenimiento } from './mantenimiento';
 import { normalizar } from './texto';
@@ -249,6 +252,24 @@ export function reconocerVehiculo(
 }
 
 /**
+ * La volqueta que nombra un viaje: por su placa o su código, y si nada se le parece, por uno de
+ * sus nombres en WhatsApp (060/RF-40). Con dos placas parecidas no decide un nombre.
+ */
+export function reconocerVolqueta(
+  texto: string | null | undefined,
+  vehiculos: readonly VehiculoConocido[],
+  obraId: string,
+): string | null {
+  const porPlaca = candidatosDeVehiculo(texto, vehiculos, obraId);
+  if (porPlaca.length > 0 || !texto?.trim()) return porPlaca.length === 1 ? porPlaca[0] : null;
+  const porNombre = candidatosPorNombreEnWhatsapp(
+    texto,
+    vehiculos.filter((v) => v.obraId === null || v.obraId === obraId),
+  );
+  return porNombre.length === 1 ? porNombre[0] : null;
+}
+
+/**
  * Los equipos de la obra que pueden ser lo escrito, del primer paso de
  * `reconocerVehiculo` que encuentra alguno. Vacío es «no se parece a ninguno», y
  * solo entonces se puede registrar una volqueta nueva (spec 024, RF-30); dos o más es
@@ -438,7 +459,7 @@ export interface MaquinaReconocidaPorNombre {
   /** El equipo, o `null` si no hay uno solo. */
   id: string | null;
   /** Por dónde se reconoció; `tipo_marca` es el que puede chocar entre renglones (RF-6). */
-  como: 'placa' | 'modelo' | 'tipo_marca' | null;
+  como: 'placa' | 'nombre_whatsapp' | 'modelo' | 'tipo_marca' | null;
   /** Los equipos que pueden ser, si son dos o más (RF-5). */
   candidatos: string[];
   /** El tipo reconocido en lo escrito, aunque no haya equipo: con él se registra (RF-8). */
@@ -450,9 +471,11 @@ export interface MaquinaReconocidaPorNombre {
  * RF-14), en este orden:
  *
  *  1. por placa o código, como siempre (`candidatosDeVehiculo`, RF-7);
- *  2. por el modelo, cuando es exactamente lo escrito: es como queda registrada una
+ *  2. por uno de sus nombres en WhatsApp: el que alguien identificó una vez ya no se
+ *     vuelve a preguntar (060/RF-40);
+ *  3. por el modelo, cuando es exactamente lo escrito: es como queda registrada una
  *     máquina que creó el sistema, para reconocerla en el reporte siguiente (RF-14);
- *  3. por tipo y marca (RF-1 a RF-4). La IA puede traer el tipo y la marca aparte;
+ *  4. por tipo y marca (RF-1 a RF-4). La IA puede traer el tipo y la marca aparte;
  *     si no, salen de lo escrito.
  *
  * Dos o más candidatos en un paso son ninguno, y se dicen (RF-5).
@@ -475,6 +498,10 @@ export function reconocerMaquina(
 
   const escrito = compacto(texto);
   const deLaObra = vehiculos.filter((v) => v.obraId === null || v.obraId === obraId);
+  const porNombre = candidatosPorNombreEnWhatsapp(texto, deLaObra);
+  if (porNombre.length === 1) return { id: porNombre[0], como: 'nombre_whatsapp', candidatos: [], tipoId };
+  if (porNombre.length > 1) return { ...ninguno, candidatos: porNombre };
+
   const porModelo = deLaObra.filter((v) => v.modelo && compacto(v.modelo) === escrito);
   if (porModelo.length === 1) return { id: porModelo[0].id, como: 'modelo', candidatos: [], tipoId };
 
@@ -1113,6 +1140,11 @@ export interface ContextoDelReporte {
    */
   lecturaDe?: (vehiculoId: string, clase: ClaseDeMedidor) => LecturaRegistrada;
   /**
+   * Las máquinas del reporte que no son de esta obra, con su medidor (spec 060): la falta
+   * es de su renglón y no del reporte entero. Ausente, ninguna.
+   */
+  deOtraObra?: ReadonlyMap<string, ClaseDeMedidor>;
+  /**
    * Las actividades de la obra (spec 031). Con presupuesto vigente, cada actividad
    * necesita su capítulo (RF-65 a RF-67). Ausente, la lista fija de siempre.
    */
@@ -1140,13 +1172,21 @@ export type SeccionDelReporte =
 
 /**
  * Una falta, con dónde se pinta: la sección y el renglón (desde 0; `null` cuando
- * es de la sección entera, como dos franjas que se pisan).
+ * es de todo el reporte, como la fecha).
  */
 export interface FaltaDelReporte {
   seccion: SeccionDelReporte;
   renglon: number | null;
   mensaje: string;
+  /**
+   * Con qué marca queda el renglón si llega a la bitácora así (spec 060, RF-4). La pone la
+   * regla que encuentra la falta; nadie la deduce del texto.
+   */
+  clase: ClaseSinConfirmar;
 }
+
+/** Lo que le falta a la persona, contra lo que trae y no puede ser (spec 060, RF-9). */
+const HORAS_QUE_FALTAN: readonly ErrorPersona[] = ['sin_horas', 'extra_sin_laboradas', 'falta_entrada', 'falta_salida'];
 
 const IDS_DE_ENSAYO: readonly string[] = ENSAYOS_DE_CALIDAD.map((e) => e.id);
 
@@ -1158,7 +1198,7 @@ const IDS_DE_ENSAYO: readonly string[] = ENSAYOS_DE_CALIDAD.map((e) => e.id);
  * residente las corrija en una pasada y no de una en una.
  *
  * Las comprobaciones de cada sección son **las de la bitácora y Control Cantera**
- * (RF-59) —`validarAvance`, `validarHorario`, `validarFranjas`, `faltasDelEnsayo`,
+ * (RF-59) —`validarAvance`, `validarHorario`, `erroresDeFranjas`, `faltasDelEnsayo`,
  * `validarViaje`—, no unas parecidas: lo que se aprueba desde WhatsApp tiene que
  * poder guardarse igual que lo escrito a mano. Lo propio de esta regla es lo que
  * solo pasa con un reporte: lo que no se reconoció y lo que viene repetido.
@@ -1171,26 +1211,39 @@ export function faltasDelReporte(
   contexto: ContextoDelReporte,
 ): FaltaDelReporte[] {
   const faltas: FaltaDelReporte[] = [];
-  const falta = (seccion: SeccionDelReporte, renglon: number | null, mensaje: string) =>
-    faltas.push({ seccion, renglon, mensaje });
+  const falta = (seccion: SeccionDelReporte, renglon: number | null, clase: ClaseSinConfirmar, mensaje: string) =>
+    faltas.push({ seccion, renglon, mensaje, clase });
 
   // El día del hecho (RF-44, RF-61, RF-62).
   if (!reporte.fecha || !/^\d{4}-\d{2}-\d{2}$/.test(reporte.fecha)) {
-    falta('fecha', null, 'Falta el día del reporte.');
+    falta('fecha', null, 'por_completar', 'Falta el día del reporte.');
   } else if (reporte.fecha > contexto.hoy) {
-    falta('fecha', null, 'El día del reporte no puede ser posterior a hoy.');
+    falta('fecha', null, 'por_revisar', 'El día del reporte no puede ser posterior a hoy.');
   }
 
   // Clima (RF-66, RF-67).
   reporte.clima.forEach((franja, i) => {
     if (!franja.condicion || !IDS_CLIMA.includes(franja.condicion as CondicionClima)) {
-      falta('clima', i, 'Elija cómo estuvo el clima en este tramo.');
+      falta('clima', i, 'por_completar', 'Elija cómo estuvo el clima en este tramo.');
     }
   });
-  const errorDeFranjas = validarFranjas(reporte.clima);
-  if (errorDeFranjas) {
-    const renglon = 'indice' in errorDeFranjas ? errorDeFranjas.indice : null;
-    falta('clima', renglon, mensajeDeFranja(errorDeFranjas));
+  // Dos tramos que se cruzan son una falta de cada uno y no de la sección: los demás valen
+  // (060/RF-1, RF-9). No se sabe cuál de los dos está mal, así que no se elige ninguno. El
+  // motivo dice las horas del otro: apartado, «los tramos 1 y 2» ya no señala a nadie.
+  for (const error of erroresDeFranjas(reporte.clima)) {
+    if (error.tipo === 'solape') {
+      for (const [uno, otro] of [[error.primera, error.segunda], [error.segunda, error.primera]]) {
+        const { desde, hasta } = reporte.clima[otro];
+        falta(
+          'clima',
+          uno,
+          'por_revisar',
+          `Este tramo se cruza con el de ${desde} a ${hasta}: a la misma hora no pudo hacer dos climas.`,
+        );
+      }
+    } else {
+      falta('clima', error.indice, error.tipo === 'horario' ? 'por_completar' : 'por_revisar', mensajeDeFranja(error));
+    }
   }
 
   // Actividades (RF-32, RF-33).
@@ -1200,6 +1253,7 @@ export function faltasDelReporte(
       falta(
         'actividades',
         i,
+        'sin_identificar',
         actividad.itemEscrito
           ? `El ítem ${actividad.itemEscrito} no está en el presupuesto de la obra: elija otra actividad o «Otra actividad».`
           : 'Elija la actividad.',
@@ -1210,7 +1264,7 @@ export function faltasDelReporte(
     if (!otra && contexto.actividades?.origen === 'presupuesto') {
       const posibles = capitulosDelItem(contexto.actividades, actividad.clave);
       if (posibles.length === 0) {
-        falta('actividades', i, `El ítem ${actividad.clave} no está en el presupuesto vigente de la obra.`);
+        falta('actividades', i, 'sin_identificar', `El ítem ${actividad.clave} no está en el presupuesto vigente de la obra.`);
         return;
       }
       if (!actividad.capituloId) {
@@ -1218,20 +1272,21 @@ export function faltasDelReporte(
         falta(
           'actividades',
           i,
+          'sin_identificar',
           `El ítem ${actividad.clave} está en varios capítulos del presupuesto y el mensaje no dice cuál: elija el capítulo (${cuales}).`,
         );
         return;
       }
       if (!actividadDelCatalogo(contexto.actividades, actividad.clave, actividad.capituloId)) {
-        falta('actividades', i, `El ítem ${actividad.clave} no está en ese capítulo del presupuesto vigente.`);
+        falta('actividades', i, 'sin_identificar', `El ítem ${actividad.clave} no está en ese capítulo del presupuesto vigente.`);
         return;
       }
     } else if (!otra && !actividadPorItem(actividad.clave)) {
-      falta('actividades', i, `El ítem ${actividad.clave} no está en el presupuesto de la obra.`);
+      falta('actividades', i, 'sin_identificar', `El ítem ${actividad.clave} no está en el presupuesto de la obra.`);
       return;
     }
     for (const f of faltasDeActividad({ otra, texto: actividad.texto, unidad: actividad.unidad })) {
-      falta('actividades', i, f.mensaje);
+      falta('actividades', i, 'por_completar', f.mensaje);
     }
   });
 
@@ -1239,19 +1294,32 @@ export function faltasDelReporte(
   const maquinasVistas = new Set<string>();
   reporte.maquinaria.forEach((maquina, i) => {
     if (!maquina.vehiculoId && maquina.conflicto) {
-      falta('maquinaria', i, `Dos renglones del reporte pueden ser el mismo equipo («${maquina.escrito}»): elija cuál es.`);
+      falta('maquinaria', i, 'sin_identificar', `Dos renglones del reporte pueden ser el mismo equipo («${maquina.escrito}»): elija cuál es.`);
     } else if (!maquina.vehiculoId) {
-      falta('maquinaria', i, `No se reconoció «${maquina.escrito}»: elija el equipo de la lista.`);
+      falta('maquinaria', i, 'sin_identificar', `No se reconoció «${maquina.escrito}»: elija el equipo de la lista.`);
     } else {
       if (maquinasVistas.has(maquina.vehiculoId)) {
-        falta('maquinaria', i, 'Esta máquina ya está en otro renglón del reporte.');
+        falta('maquinaria', i, 'posible_repetido', 'Esta máquina ya está en otro renglón del reporte.');
       }
       maquinasVistas.add(maquina.vehiculoId);
       // El medidor que dice el reporte manda sobre el del tipo (026/RF-16, RF-17).
-      const clase = maquina.unidad ?? contexto.claseDeMedidor(maquina.vehiculoId);
+      const ajena = contexto.deOtraObra?.get(maquina.vehiculoId);
+      const clase = maquina.unidad ?? ajena ?? contexto.claseDeMedidor(maquina.vehiculoId);
+      // Sus horas no se pueden apuntar a esta obra, pero el renglón se conserva con su marca.
+      if (ajena) {
+        falta(
+          'maquinaria',
+          i,
+          'sin_identificar',
+          `«${maquina.escrito}» está registrada, pero no en esta obra: elija otro equipo o trasládela en Vehículos.`,
+        );
+      }
       const error = validarAvance(clase, maquina.medidorInicial, maquina.medidorFinal);
       // El punto siempre es decimal (spec 039, RF-15): ya no se sugiere quitarlo.
-      if (error) falta('maquinaria', i, mensajeDeAvance(clase, error, maquina.medidorInicial));
+      if (error) {
+        const marca = error === 'falta_inicial' || error === 'falta_final' ? 'por_completar' : 'por_revisar';
+        falta('maquinaria', i, marca, mensajeDeAvance(clase, error, maquina.medidorInicial));
+      }
       // Contra lo registrado en Vehículos: ni hacia atrás ni más de lo posible (026/RF-18, RF-19).
       const contraElVehiculo =
         !error && contexto.lecturaDe
@@ -1262,12 +1330,13 @@ export function faltasDelReporte(
               reporte.fecha ?? contexto.hoy,
             )
           : null;
-      if (contraElVehiculo) falta('maquinaria', i, contraElVehiculo);
+      if (contraElVehiculo) falta('maquinaria', i, 'por_revisar', contraElVehiculo);
     }
     if (maquina.operadorEscrito?.trim() && !maquina.operadorId) {
       falta(
         'maquinaria',
         i,
+        'sin_identificar',
         `No se reconoció al operador «${maquina.operadorEscrito.trim()}»: elíjalo de la lista, regístrelo o déjelo vacío.`,
       );
     }
@@ -1280,13 +1349,14 @@ export function faltasDelReporte(
       falta(
         'mantenimientos',
         i,
+        'sin_identificar',
         m.conflicto
           ? `«${m.escrito}» puede ser más de una máquina de la obra: elija cuál es.`
           : `No se reconoció la máquina «${m.escrito}»: elíjala de la lista.`,
       );
     }
     if (!m.clase && !m.resuelto) {
-      falta('mantenimientos', i, 'No se entendió qué mantenimiento fue: elija cambio de aceite, preventivo o correctivo.');
+      falta('mantenimientos', i, 'por_completar', 'No se entendió qué mantenimiento fue: elija cambio de aceite, preventivo o correctivo.');
     }
   });
 
@@ -1297,26 +1367,31 @@ export function faltasDelReporte(
       falta(
         'personal',
         i,
+        'sin_identificar',
         // Spec 023, RF-57: además de elegirla o quitarla, se puede registrar.
         `No se reconoció a «${persona.escrito}»: elíjalo de la lista, regístrelo o quítelo del reporte.`,
       );
     } else {
       if (personasVistas.has(persona.usuarioId)) {
-        falta('personal', i, 'Esta persona ya está en otro renglón del reporte.');
+        falta('personal', i, 'posible_repetido', 'Esta persona ya está en otro renglón del reporte.');
       }
       personasVistas.add(persona.usuarioId);
     }
     // Horas laboradas, entrada y salida, o novedad (spec 025, RF-26, RF-28).
     const error = validarPersonaDelParte(persona);
-    if (error) falta('personal', i, mensajeDePersona(error));
+    if (error) {
+      falta('personal', i, HORAS_QUE_FALTAN.includes(error) ? 'por_completar' : 'por_revisar', mensajeDePersona(error));
+    }
   });
 
   // Control calidad de obra (RF-36, RF-81).
   reporte.ensayos.forEach((ensayo, i) => {
     if (!ensayo.ensayo || !IDS_DE_ENSAYO.includes(ensayo.ensayo)) {
-      falta('ensayos', i, `Elija el ensayo de la lista de OCC («${ensayo.escrito}»).`);
+      falta('ensayos', i, 'sin_identificar', `Elija el ensayo de la lista de OCC («${ensayo.escrito}»).`);
     }
-    for (const f of faltasDelEnsayo(ensayo)) falta('ensayos', i, f.mensaje);
+    for (const f of faltasDelEnsayo(ensayo)) {
+      falta('ensayos', i, f.imposible ? 'por_revisar' : 'por_completar', f.mensaje);
+    }
   });
 
   // Viajes de cantera (RF-82, RF-83, RF-86, RF-95). La fecha del viaje es la del
@@ -1326,15 +1401,25 @@ export function faltasDelReporte(
       { ...viaje, fecha: reporte.fecha ?? contexto.hoy, hora: viaje.hora ?? '' },
       contexto.hoy,
     );
+    // Lo que el mensaje sí nombró y no se reconoció está sin identificar; lo que no dijo,
+    // falta (060/RF-6, RF-10).
+    const escritoDe: Partial<Record<string, string | null>> = {
+      vehiculoId: viaje.placaEscrita,
+      materialId: viaje.materialEscrito,
+      origenId: viaje.origenEscrito,
+      destino: viaje.destinoEscrito,
+      conductorId: viaje.conductorEscrito,
+    };
     for (const f of faltasDelViaje) {
       if (f.campo === 'fecha') continue;
       // Sin hora, «va como HH:MM» confunde: no se escribió mal, no se escribió.
-      if (f.campo === 'hora' && !viaje.hora) falta('viajes', i, 'Falta la hora del viaje.');
-      else falta('viajes', i, f.mensaje);
+      if (f.campo === 'hora' && !viaje.hora) falta('viajes', i, 'por_completar', 'Falta la hora del viaje.');
+      else if (f.imposible) falta('viajes', i, 'por_revisar', f.mensaje);
+      else falta('viajes', i, escritoDe[f.campo]?.trim() ? 'sin_identificar' : 'por_completar', f.mensaje);
     }
   });
 
-  for (const f of faltasDelAlmacen(reporte, contexto)) falta('almacen', f.renglon, f.mensaje);
+  for (const f of faltasDelAlmacen(reporte, contexto)) falta('almacen', f.renglon, f.clase, f.mensaje);
 
   return faltas;
 }
@@ -1364,38 +1449,38 @@ export function claveDeMaterialNuevo(nombre: string): string {
 function faltasDelAlmacen(
   reporte: ReporteDelDia,
   contexto: ContextoDelReporte,
-): { renglon: number; mensaje: string }[] {
+): { renglon: number; clase: ClaseSinConfirmar; mensaje: string }[] {
   const materiales = contexto.almacen?.materiales ?? [];
   const porId = new Map(materiales.map((m) => [m.id, m]));
   const vigentePorNombre = new Map(materiales.map((m) => [palabras(m.nombre).join(' '), m]));
   const unidadDeNuevo = new Map<string, string>();
 
-  const faltas: { renglon: number; mensaje: string }[] = [];
+  const faltas: { renglon: number; clase: ClaseSinConfirmar; mensaje: string }[] = [];
   const paraElSaldo: { renglon: number; material: string; unidad: string }[] = [];
 
   reporte.almacen.forEach((m, renglon) => {
-    const falta = (mensaje: string) => faltas.push({ renglon, mensaje });
+    const falta = (clase: ClaseSinConfirmar, mensaje: string) => faltas.push({ renglon, clase, mensaje });
 
     // El material: uno del almacén, uno nuevo bien dicho, o nada (RF-26 a RF-29).
     let material: { clave: string; nombre: string; unidad: string | null } | null = null;
     if (m.materialId) {
       const delAlmacen = porId.get(m.materialId);
-      if (!delAlmacen) falta('Ese material ya no está en el almacén de la obra: elija otro.');
+      if (!delAlmacen) falta('sin_identificar', 'Ese material ya no está en el almacén de la obra: elija otro.');
       else material = { clave: delAlmacen.id, nombre: delAlmacen.nombre, unidad: delAlmacen.unidad };
     } else if (m.materialNuevo) {
       const nombre = m.materialNuevo.nombre.trim();
       const yaEsta = vigentePorNombre.get(palabras(nombre).join(' '));
       if (nombre === '') {
-        falta('Escriba el nombre del material nuevo.');
+        falta('por_completar', 'Escriba el nombre del material nuevo.');
       } else if (yaEsta) {
-        falta(`Ya hay un material «${yaEsta.nombre}» en el almacén: elíjalo de la lista en vez de registrarlo de nuevo.`);
+        falta('sin_identificar', `Ya hay un material «${yaEsta.nombre}» en el almacén: elíjalo de la lista en vez de registrarlo de nuevo.`);
       } else if (!m.materialNuevo.unidad) {
-        falta('Elija la unidad del material nuevo.');
+        falta('por_completar', 'Elija la unidad del material nuevo.');
       } else {
         const clave = claveDeMaterialNuevo(nombre);
         const otraUnidad = unidadDeNuevo.get(clave);
         if (otraUnidad && otraUnidad !== m.materialNuevo.unidad) {
-          falta('Este material nuevo tiene otra unidad en otro renglón del reporte: use la misma.');
+          falta('por_revisar', 'Este material nuevo tiene otra unidad en otro renglón del reporte: use la misma.');
         } else {
           unidadDeNuevo.set(clave, m.materialNuevo.unidad);
           material = { clave, nombre, unidad: m.materialNuevo.unidad };
@@ -1403,6 +1488,7 @@ function faltasDelAlmacen(
       }
     } else {
       falta(
+        'sin_identificar',
         `No se reconoció «${m.escrito}» en el almacén de la obra: elíjalo de la lista, regístrelo como material nuevo o quite el renglón.`,
       );
     }
@@ -1413,12 +1499,14 @@ function faltasDelAlmacen(
       const enQueSeLleva = abreviaturaDeUnidad(material.unidad);
       if (m.unidad === null) {
         falta(
+          'por_completar',
           m.unidadEscrita
             ? `No se reconoció la unidad «${m.unidadEscrita}»: escriba la cantidad en ${enQueSeLleva}.`
             : `Falta la unidad: escriba la cantidad en ${enQueSeLleva}.`,
         );
       } else if (m.unidad !== material.unidad) {
         falta(
+          'por_revisar',
           `«${material.nombre}» se lleva en ${enQueSeLleva} y el renglón dice ${abreviaturaDeUnidad(m.unidad)}: corrija la cantidad o la unidad.`,
         );
       } else {
@@ -1437,7 +1525,10 @@ function faltasDelAlmacen(
       },
       contexto.hoy,
     )) {
-      if (f.campo !== 'fecha') falta(f.mensaje);
+      if (f.campo === 'fecha') continue;
+      // Una cantidad ilegible falta; una de cero o menos está, pero no puede ser.
+      const imposible = f.campo === 'cantidad' && m.cantidad !== null;
+      falta(imposible ? 'por_revisar' : 'por_completar', f.mensaje);
     }
 
     if (material && unidadBien) {
@@ -1455,13 +1546,19 @@ function faltasDelAlmacen(
     (material) => porId.get(material)?.stock ?? 0,
     (material) => unidadPorMaterial.get(material) ?? '',
   );
-  for (const f of saldo) faltas.push({ renglon: paraElSaldo[f.renglon].renglon, mensaje: f.mensaje });
+  for (const f of saldo) {
+    const { renglon, material } = paraElSaldo[f.renglon];
+    // De un material registrado, la cifra no cuadra con el inventario. De uno que no lo está, la
+    // cifra puede ser buena: lo que falta es saber qué material es (060, «sin identificar»).
+    const clase = porId.has(material) ? 'por_revisar' : 'sin_identificar';
+    faltas.push({ renglon, clase, mensaje: f.mensaje });
+  }
 
   // Por renglón, y dentro de cada renglón en el orden en que se detectaron.
   return faltas
     .map((f, orden) => ({ ...f, orden }))
     .sort((a, b) => a.renglon - b.renglon || a.orden - b.orden)
-    .map(({ renglon, mensaje }) => ({ renglon, mensaje }));
+    .map(({ renglon, clase, mensaje }) => ({ renglon, clase, mensaje }));
 }
 
 /* ── De la propuesta de la IA al reporte que revisa el residente ───────── */
@@ -1702,7 +1799,7 @@ export interface CatalogosDeLaObra {
  * cantera, no se busca uno parecido: «Cemento» no es «Cemento gris», y un ingreso
  * apuntado al material equivocado deja mal el stock de dos.
  */
-function reconocerMaterialDeAlmacen(
+export function reconocerMaterialDeAlmacen(
   texto: string | null | undefined,
   materiales: readonly OpcionConNombre[],
 ): string | null {
@@ -1984,7 +2081,7 @@ export function resolverPropuesta(
   }));
 
   const viajes: ViajeDelReporte[] = (propuesta.viajes ?? []).flatMap((v) => {
-    const vehiculoId = reconocerVehiculo(v.placa, catalogos.vehiculos, catalogos.obraId);
+    const vehiculoId = reconocerVolqueta(v.placa, catalogos.vehiculos, catalogos.obraId);
     const destinoEscrito = textoLimpio(v.destino);
     const llegada = abscisaDeTexto(v.abscisa_llegada) ?? abscisaDeTexto(destinoEscrito);
     const vaALaObra =
@@ -2371,7 +2468,8 @@ export interface SeccionesParaFusionar<
  *    final que ya tenía si el reporte no las trae (spec 039, RF-22).
  *  · El clima del reporte **reemplaza** todas las franjas: sumadas, las de dos
  *    reportes se pisarían y la bitácora las rechazaría. Un reporte sin clima deja
- *    el que había.
+ *    el que había. Con `deUnRenglon` no es un reporte sino un solo tramo que completó una
+ *    persona: se suma en su orden, o los demás tramos del día se perderían (spec 060).
  *  · Actividades, ensayos y notas **se suman**: es normal que lleguen por partes.
  *
  * **Aplicarla dos veces da lo mismo que una.** Las filas del reporte llegan con
@@ -2383,11 +2481,12 @@ export function fusionarReporteEnParte<
   M extends { id: string; vehiculoId: string; medidorInicial?: number | null; medidorFinal?: number | null },
   P extends { id: string; usuarioId: string },
   A extends { id: string },
-  F extends { id: string },
+  F extends { id: string; desde: string },
   E extends { id: string },
 >(
   parte: SeccionesParaFusionar<M, P, A, F, E>,
   reporte: SeccionesParaFusionar<M, P, A, F, E>,
+  deUnRenglon = false,
 ): SeccionesParaFusionar<M, P, A, F, E> {
   const reemplazarOAnadir = <T>(
     filas: T[],
@@ -2431,7 +2530,12 @@ export function fusionarReporteEnParte<
       conservarLecturas,
     ),
     personal: reemplazarOAnadir(parte.personal, reporte.personal, (a, b) => a.usuarioId === b.usuarioId),
-    clima: reporte.clima.length > 0 ? reporte.clima : parte.clima,
+    clima:
+      reporte.clima.length === 0
+        ? parte.clima
+        : deUnRenglon
+          ? anadirLasQueFaltan(parte.clima, reporte.clima).sort((a, b) => a.desde.localeCompare(b.desde))
+          : reporte.clima,
     actividades: anadirLasQueFaltan(parte.actividades, reporte.actividades),
     laboratorio: anadirLasQueFaltan(parte.laboratorio, reporte.laboratorio),
     notas,

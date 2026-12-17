@@ -8,11 +8,15 @@
  *
  * Lo usan la consulta (`GET /api/panel/reportes/:pestana`) y la descarga en Excel, para
  * que el archivo diga lo mismo que la pantalla.
+ *
+ * `cifras` es siempre lo **confirmado**. Lo reportado por WhatsApp que no lo está va aparte, en
+ * `sinConfirmar`, con los dos totales (spec 060, RF-29).
  */
 import { eq } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
 import { obras } from '@/db/servidor/esquema';
+import { catalogoDeLaObra } from '@/features/presupuestos/servidor/catalogo';
 import { nombreDeCargo } from '@/shared/catalogos/cargos';
 import { ensayosDeLosPartes, type FilaDeCalidadLeida } from '@/shared/rules/ensayos-de-obra';
 import {
@@ -25,12 +29,21 @@ import {
   usoDeMaquinas,
   viajesAgrupados,
 } from '@/shared/rules/reportes';
+import {
+  actividadesSinConfirmar,
+  climaSinConfirmar,
+  ensayosSinConfirmar,
+  maquinasSinConfirmar,
+  personalSinConfirmar,
+  viajesSinConfirmar,
+} from '@/shared/rules/reportes-sin-confirmar';
 
 import {
   actividadesHasta,
   contratadoDeLaObra,
   partesDelPeriodo,
   preoperacionalesDelPeriodo,
+  sinConfirmarDelPeriodo,
   vehiculosDeLaObra,
   viajesDelPeriodo,
   type PedidoDeReporte,
@@ -100,12 +113,14 @@ async function reporteDeMaquinas(pedido: PedidoDeReporte) {
     vehiculos: vehiculos.map((v) => ({ id: v.id, codigo: v.codigo, tipo: v.tipo, claseMedidor: v.claseMedidor })),
     preoperacionales,
   });
+  const { dias, nombres, claseDelEquipo } = await sinConfirmarDelPeriodo(pedido.obraId, partes);
   return {
     ...encabezado(pedido, partes),
     // Las alertas vencidas, con las demás cifras (RF-21).
     cifras: { ...cifras, mantenimientosVencidos: mantenimiento.vencidas },
     // El estado de mantenimiento junto a cada máquina (RF-20). Las de otra obra no lo llevan.
     maquinas: maquinas.map((m) => ({ ...m, mantenimiento: mantenimiento.porVehiculo.get(m.vehiculoId) ?? null })),
+    sinConfirmar: maquinasSinConfirmar({ dias, partes, maquinas, cifras, nombres, claseDelEquipo }),
   };
 }
 
@@ -133,26 +148,30 @@ async function reporteDePersonal(pedido: PedidoDeReporte) {
     dias: pedido.dias,
     partes: partes.map((p) => ({ fecha: p.fecha, abierta: p.abierta, personal: p.personal })),
   });
+  const { dias, nombres } = await sinConfirmarDelPeriodo(pedido.obraId, partes);
   return {
     ...encabezado(pedido, partes),
     cifras,
     // El cargo con su nombre, como en la bitácora: «residente_1» no se lee (004/RF-20).
     personas: personas.map((p) => ({ ...p, cargo: p.cargo ? nombreDeCargo(p.cargo) : null })),
+    sinConfirmar: personalSinConfirmar({ dias, partes, personas, cifras, nombres }),
   };
 }
 
 /** Actividades (RF-51, RF-52). */
 async function reporteDeActividades(pedido: PedidoDeReporte) {
-  const [partes, todas, contratado] = await Promise.all([
+  const [partes, todas, contratado, catalogo] = await Promise.all([
     partesDelPeriodo(pedido),
     actividadesHasta(pedido.obraId, pedido.periodo.hasta),
     contratadoDeLaObra(pedido.obraId),
+    catalogoDeLaObra(pedido.obraId),
   ]);
   const delPeriodo = cantidadesPorItem(partes.map((p) => ({ fecha: p.fecha, actividades: p.actividades })));
   // Spec 031, RF-68: lo acumulado desde el primer día y lo contratado del vigente.
   const acumulado = new Map(cantidadesPorItem(todas).items.map((i) => [claveDeCantidad(i), i.cantidad]));
   const items = conContratado(delPeriodo.items, contratado, acumulado);
   const otras = delPeriodo.otras;
+  const { dias, nombres } = await sinConfirmarDelPeriodo(pedido.obraId, partes);
   return {
     ...encabezado(pedido, partes),
     cifras: {
@@ -162,12 +181,17 @@ async function reporteDeActividades(pedido: PedidoDeReporte) {
     },
     items,
     otras,
+    sinConfirmar: actividadesSinConfirmar({ dias, items, otras, nombres, catalogo }),
   };
 }
 
-/** Cantera (RF-53). Los viajes no son de la bitácora: las abiertas no aplican. */
+/**
+ * Cantera (RF-53). Los viajes confirmados no son de la bitácora: las abiertas no aplican. Los que
+ * están sin confirmar sí, y en una obra sin Control Cantera son los únicos que hay (060/RF-64).
+ */
 async function reporteDeCantera(pedido: PedidoDeReporte) {
-  const viajes = await viajesDelPeriodo(pedido);
+  const [viajes, partes] = await Promise.all([viajesDelPeriodo(pedido), partesDelPeriodo(pedido)]);
+  const { dias, nombres } = await sinConfirmarDelPeriodo(pedido.obraId, partes);
   const agrupados = viajesAgrupados(viajes);
   return {
     ...encabezado(pedido, []),
@@ -178,6 +202,7 @@ async function reporteDeCantera(pedido: PedidoDeReporte) {
       dias: new Set(viajes.map((v) => v.fecha)).size,
     },
     ...agrupados,
+    sinConfirmar: viajesSinConfirmar({ dias, viajes, nombres }),
   };
 }
 
@@ -194,16 +219,19 @@ async function reporteDeCalidad(pedido: PedidoDeReporte) {
     })),
   );
   const { porEnsayo, noCumplen } = calidadPorEnsayo(ensayos);
+  const { dias, nombres } = await sinConfirmarDelPeriodo(pedido.obraId, partes);
+  const cifras = {
+    ensayos: ensayos.length,
+    cumplen: ensayos.filter((e) => e.cumple === 'si').length,
+    noCumplen: noCumplen.length,
+    sinDato: ensayos.filter((e) => e.cumple === null).length,
+  };
   return {
     ...encabezado(pedido, partes),
-    cifras: {
-      ensayos: ensayos.length,
-      cumplen: ensayos.filter((e) => e.cumple === 'si').length,
-      noCumplen: noCumplen.length,
-      sinDato: ensayos.filter((e) => e.cumple === null).length,
-    },
+    cifras,
     porEnsayo,
     noCumplen,
+    sinConfirmar: ensayosSinConfirmar({ dias, cifras, porEnsayo, nombres }),
   };
 }
 
@@ -225,5 +253,11 @@ async function reporteDeClima(pedido: PedidoDeReporte) {
       notas: p.notas,
     })),
   });
-  return { ...encabezado(pedido, partes), cifras: { diasConBitacora, diasConLluvia, diasSinTrabajo }, dias };
+  const pendiente = await sinConfirmarDelPeriodo(pedido.obraId, partes);
+  return {
+    ...encabezado(pedido, partes),
+    cifras: { diasConBitacora, diasConLluvia, diasSinTrabajo },
+    dias,
+    sinConfirmar: climaSinConfirmar({ dias: pendiente.dias, delPeriodo: dias, nombres: pendiente.nombres }),
+  };
 }

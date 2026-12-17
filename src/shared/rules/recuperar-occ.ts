@@ -23,16 +23,26 @@ import type { VehiculoConocido } from './whatsapp';
 /** El grupo de una obra cuyos pendientes se quedan como están, por decisión de la gerencia (RF-60). */
 export const GRUPO_QUE_NO_SE_RECUPERA = 'Berrio_Consorcio Magdalena Medio';
 
-/** Por qué un pendiente se queda en «No se pudo guardar». */
-export type MotivoDeDejar = 'berrio' | 'otra_etapa' | 'error_tecnico' | 'en_proceso' | 'dia_cerrado' | 'sin_bitacora';
+/** Por qué un pendiente se queda en «No se pudo guardar», en OCC o en una obra (`recuperar-obras.ts`). */
+export type MotivoDeDejar =
+  | 'berrio'
+  | 'otra_etapa'
+  | 'error_tecnico'
+  | 'en_proceso'
+  | 'dia_cerrado'
+  | 'sin_bitacora'
+  | 'dia_con_datos'
+  | 'no_coincide';
 
 export const NOMBRE_DEL_MOTIVO_DE_DEJAR: Record<MotivoDeDejar, string> = {
   berrio: 'grupo Berrio, no se toca',
-  otra_etapa: 'de una obra, van en la etapa 2',
+  otra_etapa: 'son de la otra etapa',
   error_tecnico: 'no son un renglón (error técnico)',
   en_proceso: 'su mensaje se está procesando',
   dia_cerrado: 'su día está cerrado',
   sin_bitacora: 'su día no tiene bitácora',
+  dia_con_datos: 'reporte entero cuyo día ya tiene datos de otro: se reintenta a mano',
+  no_coincide: 'reporte entero que ya no trae alguno de sus renglones apartados: se reintenta a mano',
 };
 
 /** Por qué se queda, o `null` si se lleva a la bitácora de su día (RF-58 a RF-60). */

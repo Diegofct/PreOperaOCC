@@ -204,7 +204,7 @@ export function aTabla(titulo: string, lista: readonly unknown[], columnas: read
 
 /**
  * Las listas que separan lo confirmado de lo reportado (060/RF-34), con sus títulos y todas sus
- * columnas. Las trae la Bitácora de OCC. Un archivo con datos de una consulta que tenga renglones
+ * columnas. Las traen la Bitácora de OCC, los reportes de una obra y la bitácora de un día. Un archivo con datos de una consulta que tenga renglones
  * sin confirmar las lleva siempre, las pida o no la IA: de lo contrario, el archivo reenviado
  * mostraría un total sin decir qué le falta.
  */
@@ -219,6 +219,19 @@ const TABLAS_DE_LA_SEPARACION: Record<string, { titulo: string; columnas: Record
       reportados: 'Reportados',
     },
   },
+  // Solo en las obras: los dos totales de cada máquina, persona o ítem.
+  confirmadoYReportado: {
+    titulo: 'Confirmado y reportado',
+    columnas: {
+      nombre: 'Máquina, persona o ítem',
+      identificado: 'Identificado',
+      queSeCuenta: 'Qué se cuenta',
+      confirmados: 'Confirmados',
+      sinConfirmar: 'Sin confirmar',
+      despuesDelCierre: 'Después del cierre',
+      reportados: 'Reportados',
+    },
+  },
   fueraDeLosTotales: { titulo: 'Fuera de los totales', columnas: { motivo: 'Por qué', renglones: 'Renglones' } },
   renglonesSinConfirmar: {
     titulo: 'Renglones sin confirmar',
@@ -226,6 +239,7 @@ const TABLAS_DE_LA_SEPARACION: Record<string, { titulo: string; columnas: Record
       fecha: 'Fecha',
       estado: 'Estado',
       queEs: 'Qué es',
+      obra: 'Obra',
       equipoOPersona: 'Equipo o persona',
       queDice: 'Qué dice',
       motivo: 'Motivo',
@@ -244,7 +258,9 @@ export function tablaDeLaSeparacion(datos: unknown, lista: string): TablaDelArch
   const fija = Object.hasOwn(TABLAS_DE_LA_SEPARACION, lista) ? TABLAS_DE_LA_SEPARACION[lista] : null;
   const filas = fija && tablaDe(datos, 'renglonesSinConfirmar')?.length ? tablaDe(datos, lista) : null;
   if (!fija || !filas?.length) return null;
-  return { ...aTabla(fija.titulo, filas, Object.keys(fija.columnas)), encabezados: Object.values(fija.columnas) };
+  // Una columna que esa consulta no trae no sale en blanco: la obra solo la dicen las de varias.
+  const columnas = Object.entries(fija.columnas).filter(([clave]) => filas.some((f) => Object.hasOwn(f as object, clave)));
+  return { ...aTabla(fija.titulo, filas, columnas.map(([clave]) => clave)), encabezados: columnas.map(([, titulo]) => titulo) };
 }
 
 /** Las de esa consulta que el archivo debe llevar y no se pidieron. */

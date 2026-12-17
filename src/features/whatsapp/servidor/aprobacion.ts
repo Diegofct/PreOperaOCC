@@ -79,6 +79,8 @@ import {
   type ClaseDeMedidor,
 } from '@/shared/rules/jornada';
 import { lecturasAnteriores, propagarFinales } from '@/features/bitacoras/servidor/lecturas';
+import type { FilasDelParte } from '@/shared/rules/completar-de-obra';
+import { mensajeDeFranja, validarFranjas } from '@/shared/rules/horas';
 import { resolverSeccionSinRegistro } from '@/shared/rules/parte';
 import { completarIniciales, respetarInicialesEscritas } from '@/shared/rules/whatsapp-automatico';
 import {
@@ -93,8 +95,10 @@ import {
 import type { Actor } from './actor';
 import { aprobarReporteDeAlmacen } from './almacen';
 import { catalogoDeLaObra } from '@/features/presupuestos/servidor/catalogo';
+import { equiposDeOtraObra } from './catalogos';
 import { idDeterminista } from './ids';
 import { obraDelMensaje } from './obra';
+import { traerElAnexo } from './por-confirmar';
 
 /** «HH:MM» en Colombia, para el encabezado de la nota. */
 function horaEnColombia(fecha: Date): string {
@@ -222,6 +226,23 @@ export async function fotosElegidas(
  * condicionado; y pone las fotos elegidas. Con la bitácora cerrada no escribe nada y
  * responde el 409 que la pantalla sabe leer.
  */
+/**
+ * Abre la bitácora de ese día si no hay una vigente, a nombre del actor (RF-40). Si ya está
+ * —abierta o cerrada— no cambia nada. Si ese día se había anulado, lo que tenía en el anexo entra a
+ * esta (060/RF-66).
+ */
+export async function abrirBitacora(obraId: string, fecha: string, actor: Actor): Promise<void> {
+  const abierta = await baseServidor()
+    .insert(partesDeObra)
+    .values({ id: uuidv7(), obraId, usuarioId: actor.id, fecha })
+    .onConflictDoNothing({
+      target: [partesDeObra.obraId, partesDeObra.fecha],
+      where: isNull(partesDeObra.anuladoEn),
+    })
+    .returning({ id: partesDeObra.id });
+  if (abierta.length > 0) await traerElAnexo({ obraId, fecha });
+}
+
 /** Cuántas veces se intenta escribir la bitácora antes de rendirse por choque de versión. */
 const INTENTOS_DE_ESCRITURA = 4;
 
@@ -247,6 +268,12 @@ export async function guardarEnBitacora(datos: {
    * lista filtrada, para que reprocesar no los corra.
    */
   renglonesOriginales?: { actividades: number[]; ensayos: number[] };
+  /**
+   * Lo último que se mira, con la bitácora que se va a escribir: si responde algo, no se escribe
+   * nada. Un renglón que se completa a mano pregunta aquí si ya hay una fila de esa máquina (060),
+   * porque otra persona pudo ponerla un momento antes.
+   */
+  revisar?: (parte: FilasDelParte) => Response | null;
 }): Promise<{ parteId: string } | Response> {
   const db = baseServidor();
   const { mensajeId, reporte, obraId, actor, autorNombre, enviadoEn, fotos, viajesPendientes } = datos;
@@ -370,13 +397,7 @@ export async function guardarEnBitacora(datos: {
     // Cuatro intentos, releyendo cada vez: el pulso y la entrega pueden llevar a la vez
     // mensajes del mismo día (defecto visto el 8-oct, spec 025).
     for (let intento = 0; intento < INTENTOS_DE_ESCRITURA && !parteId; intento++) {
-      await db
-        .insert(partesDeObra)
-        .values({ id: uuidv7(), obraId, usuarioId: actor.id, fecha })
-        .onConflictDoNothing({
-          target: [partesDeObra.obraId, partesDeObra.fecha],
-          where: isNull(partesDeObra.anuladoEn),
-        });
+      await abrirBitacora(obraId, fecha, actor);
 
       const [parte] = await db
         .select({
@@ -419,7 +440,13 @@ export async function guardarEnBitacora(datos: {
         );
       }
 
-      const fusion = fusionarReporteEnParte(parte, delReporte);
+      const reparo = datos.revisar?.(parte);
+      if (reparo) return reparo;
+      const deUnRenglon = datos.claveDeIds !== undefined;
+      const fusion = fusionarReporteEnParte(parte, delReporte, deUnRenglon);
+      // Un tramo completado a mano se suma a los del día: no puede cruzarse con ellos.
+      const cruce = deUnRenglon && delReporte.clima.length > 0 ? validarFranjas(fusion.clima) : null;
+      if (cruce) return errorDePeticion(`Con los tramos que ya tiene el día: ${mensajeDeFranja(cruce)}`, 400);
       // La inicial que puso `completarIniciales` no pisa una ya escrita (039/RF-22).
       fusion.maquinaria = respetarInicialesEscritas(parte.maquinaria, fusion.maquinaria, completadas);
       // Spec 032 (RF-27, RF-34): una actividad o un ensayo que llega a una sección
@@ -692,6 +719,7 @@ export async function aprobarPropuesta(
   const todas = faltasDelReporte(reporte, {
     hoy: fechaDeJornada(),
     claseDeMedidor: (vehiculoId) => claseDe.get(vehiculoId) ?? 'horometro',
+    deOtraObra: await equiposDeOtraObra(obraId, idsDeEquipo),
   });
   // Aprobando solo los viajes, lo demás del reporte espera a la otra bitácora (RF-96).
   const faltas = soloViajes ? todas.filter((f) => f.seccion === 'viajes' || f.seccion === 'fecha') : todas;

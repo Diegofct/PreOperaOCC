@@ -177,7 +177,7 @@ export const OPCIONES_DE_ACTIVIDAD = [
   { valor: CLAVE_OTRA_ACTIVIDAD, etiqueta: 'Otra actividad' },
   ...ACTIVIDADES_DEL_PRESUPUESTO.map((a) => ({ valor: a.item, etiqueta: etiquetaDeActividad(a) })),
 ];
-const OPCIONES_DE_UNIDAD = UNIDADES_DE_ACTIVIDAD.map((u) => ({ valor: u.id, etiqueta: u.etiqueta }));
+export const OPCIONES_DE_UNIDAD = UNIDADES_DE_ACTIVIDAD.map((u) => ({ valor: u.id, etiqueta: u.etiqueta }));
 export const OPCIONES_DE_CLIMA = CONDICIONES_CLIMA.map((c) => ({ valor: c.id, etiqueta: c.nombre }));
 export const OPCIONES_DE_ENSAYO = ENSAYOS_DE_CALIDAD.map((e) => ({ valor: e.id, etiqueta: e.nombre }));
 const OPCIONES_DE_UBICACION = [
@@ -1255,9 +1255,9 @@ function VentanaRegistrarPersonas({
 }
 
 /** El valor del selector de material que pide registrarlo nuevo (RF-27). */
-const MATERIAL_NUEVO = '__nuevo__';
+export const MATERIAL_NUEVO = '__nuevo__';
 
-const OPCIONES_DE_UNIDAD_DE_ALMACEN = UNIDADES_ALMACEN.map((u) => ({ valor: u.id, etiqueta: u.nombre }));
+export const OPCIONES_DE_UNIDAD_DE_ALMACEN = UNIDADES_ALMACEN.map((u) => ({ valor: u.id, etiqueta: u.nombre }));
 const OPCIONES_DE_NOMBRE_DE_OCC = [
   { valor: CLAVE_OTRO_MATERIAL, etiqueta: 'Otro (escribir el nombre)' },
   ...MATERIALES_DE_OCC.map((m) => ({ valor: m, etiqueta: m })),

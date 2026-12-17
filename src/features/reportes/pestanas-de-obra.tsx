@@ -4,6 +4,9 @@
  *
  * Van juntas porque son tablas de lectura sin más: ninguna escribe nada ni tiene
  * ventanas propias, salvo el detalle por día de un ítem.
+ *
+ * Todo eso es lo confirmado. Lo reportado por WhatsApp que falta por confirmar va en el pie de las
+ * cifras y en sus propias tablas, abajo (spec 060, RF-29).
  */
 import { router, type Href } from 'expo-router';
 import { useCallback, useState } from 'react';
@@ -31,7 +34,11 @@ import { POR_PAGINA, usePaginacion } from '@/features/panel/usar-listado-filtrad
 import { rutaDeObra } from '@/shared/rules/empresas';
 import { diaCorto } from '@/shared/rules/jornada';
 
-import { AvisoDeAbiertas, BarraDeProporcion, cifra } from './comunes';
+import type { CuentaDeObra } from '@/shared/rules/reportes-sin-confirmar';
+
+import { AvisoDeAbiertas, BarraDeProporcion, cifra, pieDeLaCuenta } from './comunes';
+import { MEDIDAS_DE_ACTIVIDADES, MEDIDAS_DE_CALIDAD, MEDIDAS_DE_CANTERA } from './exportar-sin-confirmar';
+import { SinConfirmarDeLaObra } from './sin-confirmar';
 
 /** El reporte de una pestaña, con su carga y su error. */
 function useReporte<P extends PestanaDeReporte>(pestana: P, { obraId, tipo, fecha }: ConsultaDeReporte) {
@@ -42,6 +49,12 @@ function useReporte<P extends PestanaDeReporte>(pestana: P, { obraId, tipo, fech
 }
 
 const conId = <T,>(filas: readonly T[], id: (f: T, i: number) => string) => filas.map((f, i) => ({ ...f, id: id(f, i) }));
+
+const periodoDe = ({ tipo, fecha }: ConsultaDeReporte) => `${tipo}|${fecha}`;
+const entero = (n: number) => cifra(n, 0);
+
+/** Debajo de una cifra: los dos totales si algo no está confirmado; si no, el pie de siempre. */
+const delPie = (c: CuentaDeObra, normal: string) => (c.reportado > c.confirmado ? pieDeLaCuenta(c) : normal);
 
 /* ── Actividades (RF-51, RF-52) ───────────────────────────────────────── */
 
@@ -122,6 +135,12 @@ export function PestanaActividades({ consulta }: { consulta: ConsultaDeReporte }
             <Cifra titulo="Días con actividades" valor={String(datos.cifras.diasConActividades)} pie="bitácoras con algo hecho" />
           </Cifras>
           <AvisoDeAbiertas abiertas={datos.abiertas} />
+          {/* Aquí no hay un total en el pie que lo diga: cada ítem se mide en lo suyo. */}
+          {datos.sinConfirmar.lista.length > 0 ? (
+            <Aviso tono="info">
+              {`Sin confirmar: ${datos.sinConfirmar.lista.length}. Sus cantidades no están en la primera tabla: van abajo, en «Confirmado y reportado».`}
+            </Aviso>
+          ) : null}
         </>
       ) : null}
       <Tabla
@@ -134,6 +153,16 @@ export function PestanaActividades({ consulta }: { consulta: ConsultaDeReporte }
         <Seccion titulo="Fuera del presupuesto">
           <Tabla columnas={columnasDeOtras} filas={otras} vacio="" variante="desnuda" />
         </Seccion>
+      ) : null}
+      {datos ? (
+        <SinConfirmarDeLaObra
+          datos={datos.sinConfirmar}
+          medidas={MEDIDAS_DE_ACTIVIDADES}
+          quien="Actividad"
+          obraId={datos.obraId}
+          periodo={periodoDe(consulta)}
+          escribir={(n) => cifra(n, 2)}
+        />
       ) : null}
       {abierto ? (
         <Modal titulo={`${abierto.item} · por día`} onCerrar={() => setAbierto(null)}>
@@ -181,7 +210,7 @@ export function PestanaCantera({ consulta }: { consulta: ConsultaDeReporte }) {
       {error ? <Aviso tono="error">{error}</Aviso> : null}
       {datos ? (
         <Cifras>
-          <Cifra titulo="Viajes" valor={String(datos.cifras.viajes)} pie="vigentes, sin los anulados" />
+          <Cifra titulo="Viajes" valor={String(datos.cifras.viajes)} pie={delPie(datos.sinConfirmar.totales.viajes, 'vigentes, sin los anulados')} />
           <Cifra titulo="Volquetas" valor={String(datos.cifras.volquetas)} pie="que hicieron viajes" />
           <Cifra titulo="Materiales" valor={String(datos.cifras.materiales)} pie="distintos" />
           <Cifra titulo="Días con viajes" valor={String(datos.cifras.dias)} pie="en el periodo" />
@@ -196,11 +225,24 @@ export function PestanaCantera({ consulta }: { consulta: ConsultaDeReporte }) {
           {grupo('Por destino', 'Destino', datos.porDestino)}
         </View>
       ) : null}
+      {datos ? (
+        <SinConfirmarDeLaObra
+          datos={datos.sinConfirmar}
+          medidas={MEDIDAS_DE_CANTERA}
+          quien="Volqueta"
+          obraId={datos.obraId}
+          periodo={periodoDe(consulta)}
+          escribir={entero}
+        />
+      ) : null}
     </>
   );
 }
 
 /* ── Control de calidad (RF-54) ───────────────────────────────────────── */
+
+/** «Sin dato» va en la cifra y en el Excel: con ocho columnas la tabla no cabría. */
+const MEDIDAS_DE_LA_FILA_DE_CALIDAD = MEDIDAS_DE_CALIDAD.filter((m) => m.clave !== 'sinDato');
 
 type PorEnsayo = ReporteFila<'calidad'>['porEnsayo'][number] & { id: string };
 type NoCumple = ReporteFila<'calidad'>['noCumplen'][number];
@@ -267,10 +309,10 @@ export function PestanaCalidad({ consulta }: { consulta: ConsultaDeReporte }) {
       {datos ? (
         <>
           <Cifras>
-            <Cifra titulo="Ensayos" valor={String(datos.cifras.ensayos)} pie="anotados en las bitácoras" />
-            <Cifra titulo="Cumplen" valor={String(datos.cifras.cumplen)} pie="ensayos" tono="bueno" />
-            <Cifra titulo="No cumplen" valor={String(datos.cifras.noCumplen)} pie="ensayos" tono={datos.cifras.noCumplen > 0 ? 'malo' : 'neutro'} />
-            <Cifra titulo="Sin dato" valor={String(datos.cifras.sinDato)} pie="no dicen si cumplen" />
+            <Cifra titulo="Ensayos" valor={String(datos.cifras.ensayos)} pie={delPie(datos.sinConfirmar.totales.ensayos, 'anotados en las bitácoras')} />
+            <Cifra titulo="Cumplen" valor={String(datos.cifras.cumplen)} pie={delPie(datos.sinConfirmar.totales.cumplen, 'ensayos')} tono="bueno" />
+            <Cifra titulo="No cumplen" valor={String(datos.cifras.noCumplen)} pie={delPie(datos.sinConfirmar.totales.noCumplen, 'ensayos')} tono={datos.cifras.noCumplen > 0 ? 'malo' : 'neutro'} />
+            <Cifra titulo="Sin dato" valor={String(datos.cifras.sinDato)} pie={delPie(datos.sinConfirmar.totales.sinDato, 'no dicen si cumplen')} />
           </Cifras>
           <AvisoDeAbiertas abiertas={datos.abiertas} />
         </>
@@ -280,6 +322,16 @@ export function PestanaCalidad({ consulta }: { consulta: ConsultaDeReporte }) {
         <Seccion titulo="Los que no cumplen">
           <Tabla columnas={columnasNoCumplen} filas={noCumplen} vacio="" variante="desnuda" />
         </Seccion>
+      ) : null}
+      {datos ? (
+        <SinConfirmarDeLaObra
+          datos={datos.sinConfirmar}
+          medidas={MEDIDAS_DE_LA_FILA_DE_CALIDAD}
+          quien="Ensayo"
+          obraId={datos.obraId}
+          periodo={periodoDe(consulta)}
+          escribir={entero}
+        />
       ) : null}
     </>
   );
@@ -357,7 +409,7 @@ export function PestanaClima({ consulta }: { consulta: ConsultaDeReporte }) {
         <>
           <Cifras>
             <Cifra titulo="Días con bitácora" valor={String(datos.cifras.diasConBitacora)} pie={`de ${dias.length} del periodo`} />
-            <Cifra titulo="Días con lluvia" valor={String(datos.cifras.diasConLluvia)} pie="alguna franja «Lloviendo»" tono={datos.cifras.diasConLluvia > 0 ? 'atencion' : 'neutro'} />
+            <Cifra titulo="Días con lluvia" valor={String(datos.cifras.diasConLluvia)} pie={delPie(datos.sinConfirmar.totales.diasConLluvia, 'alguna franja «Lloviendo»')} tono={datos.cifras.diasConLluvia > 0 ? 'atencion' : 'neutro'} />
             <Cifra titulo="Días sin trabajo" valor={String(datos.cifras.diasSinTrabajo)} pie="marcados en la bitácora" tono={datos.cifras.diasSinTrabajo > 0 ? 'malo' : 'neutro'} />
           </Cifras>
           <AvisoDeAbiertas abiertas={datos.abiertas} />
@@ -365,6 +417,16 @@ export function PestanaClima({ consulta }: { consulta: ConsultaDeReporte }) {
       ) : null}
       <Tabla columnas={columnas} filas={pagina.pagina} vacio={cargando ? 'Cargando el reporte…' : 'Sin días en este periodo.'} />
       <Paginacion pagina={pagina.paginaActual} porPagina={POR_PAGINA} total={pagina.total} onCambiar={pagina.irAPagina} />
+      {datos ? (
+        <SinConfirmarDeLaObra
+          datos={datos.sinConfirmar}
+          medidas={[]}
+          quien="Qué es"
+          obraId={datos.obraId}
+          periodo={periodoDe(consulta)}
+          escribir={entero}
+        />
+      ) : null}
     </>
   );
 }

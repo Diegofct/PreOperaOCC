@@ -30,10 +30,10 @@
  * falló fue marcar el mensaje, el reintento encuentra los movimientos por su id,
  * no inserta nada y termina de marcarlo.
  */
-import { and, eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 
 import { baseServidor, baseServidorSerializable } from '@/db/servidor/cliente';
-import { almacenMateriales, whatsappMensajes } from '@/db/servidor/esquema';
+import { almacenMateriales, almacenMovimientos, whatsappMensajes } from '@/db/servidor/esquema';
 import { materialesConStock } from '@/features/almacen-obra/servidor/materiales';
 import { conReintentoSiChoca, errorDePeticion } from '@/features/servidor/respuestas';
 import { aDecimal } from '@/shared/rules/almacen';
@@ -47,7 +47,7 @@ import {
 } from '@/shared/rules/whatsapp';
 
 import type { Actor } from './actor';
-import { idDeterminista } from './ids';
+import { claveDeRenglonCompletado, idDeterminista } from './ids';
 
 export interface AlmacenAprobado {
   movimientos: number;
@@ -77,6 +77,30 @@ export async function faltasDelAlmacen(reporte: ReporteDelDia, obraId: string) {
   }).filter((f) => f.seccion === 'fecha' || f.seccion === 'almacen');
 }
 
+/**
+ * Qué renglones de un reporte ya están en el inventario, por el propio mensaje o porque una
+ * persona los completó (060/RF-13). Al volver a leer el mensaje no se revisan ni se escriben: su
+ * salida ya está descontada, y juzgarla otra vez diría que no alcanza. Los anulados también
+ * cuentan: anularlos fue decisión de alguien.
+ */
+export async function renglonesEnElInventario(mensajeId: string, cuantos: number): Promise<Set<number>> {
+  const idsDe = await Promise.all(
+    Array.from({ length: cuantos }, (_, renglon) =>
+      Promise.all([
+        idDeterminista(mensajeId, 'almacen', renglon),
+        idDeterminista(claveDeRenglonCompletado(mensajeId, 'almacen', renglon), 'almacen', 0),
+      ]),
+    ),
+  );
+  if (cuantos === 0) return new Set();
+  const filas = await baseServidor()
+    .select({ id: almacenMovimientos.id })
+    .from(almacenMovimientos)
+    .where(inArray(almacenMovimientos.id, idsDe.flat()));
+  const estan = new Set(filas.map((f) => f.id));
+  return new Set(idsDe.flatMap((ids, renglon) => (ids.some((id) => estan.has(id)) ? [renglon] : [])));
+}
+
 /** El texto de un error de Postgres, venga como venga del driver. */
 function textoDelError(fallo: unknown): string {
   return fallo instanceof Error ? `${fallo.message} ${String((fallo as { cause?: unknown }).cause ?? '')}` : '';
@@ -100,6 +124,11 @@ export async function escribirReporteDeAlmacen(datos: {
   reporte: ReporteDelDia;
   /** De dónde salen los ids, si no del mensaje (spec 024: un renglón completado aparte). */
   claveDeIds?: string;
+  /**
+   * El renglón de cada movimiento en el reporte original, si se guardan solo algunos: el id
+   * sale de él, para que volver a leer el mensaje no corra los de los demás (060/RF-13).
+   */
+  renglones?: readonly number[];
 }): Promise<{ resultado: ResultadoDeEscribir; movimientos: number; materialesNuevos: number }> {
   const { mensajeId, obraId, aprobadoPor, reporte } = datos;
   const clave = datos.claveDeIds ?? mensajeId;
@@ -120,8 +149,8 @@ export async function escribirReporteDeAlmacen(datos: {
 
   // Los movimientos, con su material ya resuelto y su id fijo.
   const movimientos = await Promise.all(
-    reporte.almacen.map(async (m, renglon) => ({
-      id: await idDeterminista(clave, 'almacen', renglon),
+    reporte.almacen.map(async (m, i) => ({
+      id: await idDeterminista(clave, 'almacen', datos.renglones?.[i] ?? i),
       materialId: m.materialId ?? nuevos.get(claveDeMaterialNuevo(m.materialNuevo!.nombre))!.id,
       tipo: m.tipo,
       cantidad: aDecimal(m.cantidad!),

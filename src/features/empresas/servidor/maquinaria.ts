@@ -4,14 +4,15 @@
  *
  * Se lee de las bitácoras y no se guarda aparte: la máquina, sus lecturas y su operador
  * ya están en cada bitácora, congelados al cerrarla. Las anuladas no salen: lo anulado no
- * es lo que pasó.
+ * es lo que pasó. Lo que el grupo de la obra reportó y no está confirmado va aparte (spec 060).
  */
 
 import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
 import { obras, partesDeObra } from '@/db/servidor/esquema';
-import type { MaquinaDeLasObrasFila } from '@/features/panel/contratos';
+import type { MaquinariaDeLasObras } from '@/features/panel/contratos';
+import { sinConfirmarDeLasObras } from '@/features/reportes/servidor/datos';
 import { filtroDeObraEstricto, veTodasLasObras } from '@/features/servidor/alcance';
 import type { PersonaEnSesion } from '@/features/servidor/guardia';
 import { avanceDeMedidor } from '@/shared/rules/jornada';
@@ -19,7 +20,7 @@ import { avanceDeMedidor } from '@/shared/rules/jornada';
 export async function maquinariaDeLasObras(
   sesion: PersonaEnSesion,
   filtro: { obraId: string | null; desde: string; hasta: string },
-): Promise<MaquinaDeLasObrasFila[]> {
+): Promise<MaquinariaDeLasObras> {
   const partes = await baseServidor()
     .select({
       id: partesDeObra.id,
@@ -28,6 +29,7 @@ export async function maquinariaDeLasObras(
       obraNombre: obras.nombre,
       cerradoEn: partesDeObra.cerradoEn,
       maquinaria: partesDeObra.maquinaria,
+      sinConfirmar: partesDeObra.sinConfirmar,
     })
     .from(partesDeObra)
     .innerJoin(obras, eq(obras.id, partesDeObra.obraId))
@@ -43,7 +45,7 @@ export async function maquinariaDeLasObras(
     // Lo más reciente arriba; en un mismo día, por obra.
     .orderBy(sql`${partesDeObra.fecha} desc`, asc(obras.nombre));
 
-  return partes.flatMap((parte) =>
+  const maquinas = partes.flatMap((parte) =>
     [...parte.maquinaria]
       .sort((a, b) => a.codigo.localeCompare(b.codigo, 'es'))
       .map((m) => ({
@@ -64,4 +66,5 @@ export async function maquinariaDeLasObras(
         observaciones: m.observaciones ?? '',
       })),
   );
+  return { maquinas, sinConfirmar: await sinConfirmarDeLasObras('maquinaria', partes) };
 }

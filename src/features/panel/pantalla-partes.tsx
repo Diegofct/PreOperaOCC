@@ -33,7 +33,7 @@
  * panel puede estar en otra ciudad y la bitácora es de la jornada de la obra.
  */
 import { router, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 
 import { FuentePanel, Panel, Spacing, TextoPanel } from "@/constants/theme";
@@ -92,6 +92,9 @@ import {
 import { identificacionDeFila } from "@/shared/rules/vehiculos";
 import { leerLectura, mostrarLectura } from "@/shared/rules/lecturas";
 import { alcanza } from "@/shared/rules/permisos";
+import { lecturaDelApartadoDeObra, NOMBRE_DE_SECCION_DE_OBRA } from "@/shared/rules/apartados-de-obra";
+import { avisoDeFilaRepetida } from "@/shared/rules/completar-de-obra";
+import { avisoDeSinConfirmar, type RenglonDelDiaSinConfirmar } from "@/shared/rules/por-confirmar";
 import { seOfreceEnSelectores } from "@/shared/rules/ficha";
 import {
   bloqueosDelCierre,
@@ -100,9 +103,13 @@ import {
   LARGO_DEL_MOTIVO_SIN_REGISTRO,
   rotuloSinRegistro,
   SECCIONES_CON_MARCA,
+  SECCIONES_SOLO_SIN_CONFIRMAR,
+  seccionDelApartadoDeObra,
   seccionesDelParte,
   textoSinRegistro,
   TITULO_DE_SECCION,
+  TITULO_DEL_ANEXO,
+  type IdDeSeccion,
   type CampoDeActividad,
   type SeccionSinRegistro,
   type CampoDeEnsayo,
@@ -112,7 +119,9 @@ import {
 import { useObraDeLaRuta } from "@/features/empresas/contexto-empresa";
 
 import { useAvisos } from './avisos';
-import { api, mensajeDe } from "./cliente-api";
+import { AccionesPorConfirmar } from "./whatsapp/acciones-por-confirmar";
+import { RenglonesPorConfirmar, type LecturaDeRenglon } from "./whatsapp/renglon-por-confirmar";
+import { api, ErrorApi, mensajeDe } from "./cliente-api";
 import {
   Acciones,
   Ayuda,
@@ -124,6 +133,7 @@ import {
   Boton,
   Campo,
   CampoObservacion,
+  Confirmacion,
   Casilla,
   Celda,
   Etiqueta,
@@ -458,6 +468,9 @@ export default function PantallaPartes() {
   const llevaCantera = esGerencia
     ? (obraDelParte?.canteraActivo ?? true)
     : (persona?.modulosDeObra.cantera ?? true);
+  const llevaAlmacen = esGerencia
+    ? (obraDelParte?.almacenActivo ?? true)
+    : (persona?.modulosDeObra.almacen ?? true);
   const muestraCantera = Boolean(parte) && (llevaCantera || cerrado || anulado);
 
   /** Para que el índice pueda llevar la vista a una sección. */
@@ -553,6 +566,9 @@ export default function PantallaPartes() {
     historicoCerradas,
     cerrado,
     anulado,
+    // Spec 060: una sección con solo renglones sin confirmar no está vacía.
+    sinConfirmar: parte?.sinConfirmar,
+    anexo: parte?.anexo.length,
     // Solo hay sección de cantera con una bitácora en pantalla, y solo si la obra la
     // lleva o si la bitácora ya fijó sus viajes (spec 017, RF-12).
     cantera: muestraCantera ? conteoCantera : undefined,
@@ -575,6 +591,84 @@ export default function PantallaPartes() {
           delDia: fotosDelDia.length,
         })
       : [];
+
+  /* ── Lo de WhatsApp sin confirmar, en su sección (spec 060) ── */
+
+  const puedeAtender = editable && alcanza(rol, "whatsapp", "aprobar");
+  const nombres = {
+    equipo: (id: string) => {
+      const equipo = vehiculos.datos.find((v) => v.id === id);
+      const guardado = parte?.maquinaria.find((m) => m.vehiculoId === id)?.codigo;
+      return equipo || guardado ? nombreDeLaMaquina(equipo, guardado, editable) : undefined;
+    },
+    persona: (id: string) => personas.datos.find((p) => p.id === id)?.nombreCompleto,
+  };
+  const leerApartado = (r: RenglonDelDiaSinConfirmar): LecturaDeRenglon => {
+    const otra = r.repiteA ? parte?.maquinaria.find((m) => (m.id ?? m.vehiculoId) === r.repiteA) : null;
+    return {
+      ...lecturaDelApartadoDeObra(r.seccion, r.datos, nombres),
+      seccion: NOMBRE_DE_SECCION_DE_OBRA[r.seccion],
+      repiteA: otra ? `${nombres.equipo(otra.vehiculoId) ?? otra.codigo}, que ya está en «${TITULO_DE_SECCION.maquinaria}».` : null,
+    };
+  };
+
+  /**
+   * Completar un renglón le añade una fila a su sección **en el servidor**, y cada sección guarda
+   * entera la lista que tiene en pantalla: sin volver a montarla, el siguiente «Guardar» borraría lo
+   * recién confirmado. Se monta cuando llega el día con esa fila, y solo esa sección, para no
+   * perder lo que se esté escribiendo en las demás.
+   */
+  const [vueltas, setVueltas] = useState<Partial<Record<IdDeSeccion, number>>>({});
+  const [porMontar, setPorMontar] = useState<{ id: IdDeSeccion; antes: ParteFila } | null>(null);
+  if (porMontar && parte && parte !== porMontar.antes) {
+    setPorMontar(null);
+    setVueltas((v) => ({ ...v, [porMontar.id]: (v[porMontar.id] ?? 0) + 1 }));
+  }
+
+  const apartadosDe = (id: IdDeSeccion) =>
+    (parte?.sinConfirmar ?? []).filter((r) => seccionDelApartadoDeObra(r.seccion) === id);
+  const porConfirmar = (id: IdDeSeccion, nota?: string) =>
+    parte ? (
+      <RenglonesPorConfirmar
+        renglones={apartadosDe(id)}
+        fecha={parte.fecha}
+        leer={leerApartado}
+        nota={
+          nota ??
+          (puedeAtender && SECCIONES_QUE_SE_MONTAN.includes(id)
+            ? "Si tiene cambios sin guardar en esta sección, guárdelos antes de completar un renglón."
+            : null)
+        }
+        acciones={
+          puedeAtender
+            ? (r, lectura) => (
+                <AccionesPorConfirmar
+                  deObra
+                  sinModulo={
+                    (r.seccion === "viajes" && !llevaCantera) || (r.seccion === "almacen" && !llevaAlmacen)
+                  }
+                  avisoDelEquipo={(elegido) => avisoDeFilaRepetida(parte, r.seccion, elegido, r)}
+                  renglon={r}
+                  titulo={lectura.titulo}
+                  fecha={parte.fecha}
+                  alCambiar={(guardado) => {
+                    if (guardado) setPorMontar({ id, antes: parte });
+                    if (guardado && id === "cantera") cantera.recargar();
+                    dia.recargar();
+                  }}
+                />
+              )
+            : undefined
+        }
+      />
+    ) : null;
+  /** Una banda que solo existe por sus renglones sin confirmar. */
+  const bandaSinConfirmar = (id: IdDeSeccion, titulo: string, nota?: string) =>
+    apartadosDe(id).length > 0 ? (
+      <SeccionEnMarco id={id} titulo={titulo} alMedir={salto.alMedirBanda}>
+        {porConfirmar(id, nota)}
+      </SeccionEnMarco>
+    ) : null;
 
   async function abrir() {
     await dia.ejecutar(() => api.partes.abrir(fecha, obraMirada ?? undefined));
@@ -700,7 +794,8 @@ export default function PantallaPartes() {
         >
           <MarcoDeSecciones>
           <SeccionMaquinaria
-            key={`maquinaria-${parte.id}`}
+            key={`maquinaria-${parte.id}-${vueltas.maquinaria ?? 0}`}
+            sinConfirmar={porConfirmar('maquinaria')}
             parte={parte}
             vehiculos={vehiculos.datos.filter(
               (v) => v.obraId === parte.obraId || v.obraId === null,
@@ -711,7 +806,8 @@ export default function PantallaPartes() {
             alMedir={salto.alMedirBanda}
           />
           <SeccionPersonal
-            key={`personal-${parte.id}`}
+            key={`personal-${parte.id}-${vueltas.personal ?? 0}`}
+            sinConfirmar={porConfirmar('personal')}
             parte={parte}
             personas={personas.datos}
             editable={editable}
@@ -719,21 +815,24 @@ export default function PantallaPartes() {
             alMedir={salto.alMedirBanda}
           />
           <SeccionActividades
-            key={`actividades-${parte.id}`}
+            key={`actividades-${parte.id}-${vueltas.actividades ?? 0}`}
+            sinConfirmar={porConfirmar('actividades')}
             parte={parte}
             editable={editable}
             alGuardar={dia.recargar}
             alMedir={salto.alMedirBanda}
           />
           <SeccionClima
-            key={`clima-${parte.id}`}
+            key={`clima-${parte.id}-${vueltas.clima ?? 0}`}
+            sinConfirmar={porConfirmar('clima')}
             parte={parte}
             editable={editable}
             alGuardar={dia.recargar}
             alMedir={salto.alMedirBanda}
           />
           <SeccionLaboratorio
-            key={`laboratorio-${parte.id}`}
+            key={`laboratorio-${parte.id}-${vueltas.laboratorio ?? 0}`}
+            sinConfirmar={porConfirmar('laboratorio')}
             parte={parte}
             editable={editable}
             alGuardar={dia.recargar}
@@ -746,10 +845,18 @@ export default function PantallaPartes() {
               cargando={cantera.cargando}
               error={cantera.error}
               alMedir={salto.alMedirBanda}
+              sinConfirmar={porConfirmar('cantera')}
             />
-          ) : null}
+          ) : (
+            // La obra no lleva el módulo, pero reportaron viajes (060/RF-10).
+            bandaSinConfirmar('cantera', TITULO_DE_SECCION.cantera)
+          )}
+          {bandaSinConfirmar('almacen', SECCIONES_SOLO_SIN_CONFIRMAR.almacen, 'Todavía no están en el inventario.')}
+          {bandaSinConfirmar('mantenimientos', SECCIONES_SOLO_SIN_CONFIRMAR.mantenimientos, 'Todavía no están en Mantenimientos.')}
+          {bandaSinConfirmar('otros', SECCIONES_SOLO_SIN_CONFIRMAR.otros)}
           <SeccionNotas
-            key={`notas-${parte.id}`}
+            key={`notas-${parte.id}-${vueltas.notas ?? 0}`}
+            sinConfirmar={porConfirmar('notas')}
             parte={parte}
             editable={editable}
             alGuardar={dia.recargar}
@@ -780,6 +887,17 @@ export default function PantallaPartes() {
             alCambiar={dia.recargar}
             alMedir={salto.alMedirBanda}
           />
+          {parte.anexo.length > 0 ? (
+            <SeccionEnMarco id="anexo" titulo={TITULO_DEL_ANEXO} alMedir={salto.alMedirBanda}>
+              <RenglonesPorConfirmar
+                anexo
+                renglones={parte.anexo}
+                fecha={parte.fecha}
+                leer={leerApartado}
+                nota="Esto no es parte de la bitácora cerrada ni la cambia."
+              />
+            </SeccionEnMarco>
+          ) : null}
           <SeccionHistorico
             fecha={fecha}
             alContar={setHistoricoCerradas}
@@ -809,11 +927,13 @@ function SeccionCantera({
   cargando,
   error,
   alMedir,
+  sinConfirmar,
 }: {
   seccion: CanteraDelParteFila | null;
   cargando: boolean;
   error: string | null;
   alMedir: (id: string, y: number) => void;
+  sinConfirmar?: ReactNode;
 }) {
   const viajes = seccion?.viajes ?? [];
 
@@ -881,6 +1001,7 @@ function SeccionCantera({
           </Text>
         </>
       )}
+      {sinConfirmar}
     </SeccionEnMarco>
   );
 }
@@ -1009,12 +1130,17 @@ function SeccionHistorico({
 /* Maquinaria                                                                */
 /* ------------------------------------------------------------------------ */
 
+/** Las que guardan su lista entera: al completar un renglón se vuelven a cargar. */
+const SECCIONES_QUE_SE_MONTAN: readonly IdDeSeccion[] = ["maquinaria", "personal", "actividades", "clima", "laboratorio"];
+
 interface PropsSeccion {
   /** Dónde empieza esta banda, para que el índice pueda saltar a ella. */
   alMedir: (id: string, y: number) => void;
   parte: ParteFila;
   editable: boolean;
   alGuardar: () => void;
+  /** Sus renglones de WhatsApp sin confirmar (spec 060), al pie. */
+  sinConfirmar?: ReactNode;
 }
 
 /**
@@ -1061,6 +1187,7 @@ function SeccionMaquinaria({
   editable,
   alGuardar,
   alMedir,
+  sinConfirmar,
 }: PropsSeccion & { vehiculos: VehiculoFila[]; personas: PersonaFila[] }) {
   const sinMaquinaria = useMarcaSinRegistro(parte, "maquinaria");
   // El error de guardar se pinta dentro de esta sección y no arriba de la
@@ -1305,6 +1432,7 @@ function SeccionMaquinaria({
       {filas.length === 0 && !editable && !sinMaquinaria.guardada.marcada ? (
         <Aviso tono="info">Ese día no se registró ninguna máquina.</Aviso>
       ) : null}
+      {sinConfirmar}
     </SeccionEnMarco>
   );
 }
@@ -1319,6 +1447,7 @@ function SeccionPersonal({
   editable,
   alGuardar,
   alMedir,
+  sinConfirmar,
 }: PropsSeccion & { personas: PersonaFila[] }) {
   const sinPersonal = useMarcaSinRegistro(parte, "personal");
   // El error de guardar se pinta dentro de esta sección y no arriba de la
@@ -1593,6 +1722,7 @@ function SeccionPersonal({
       {filas.length === 0 && !editable && !sinPersonal.guardada.marcada ? (
         <Aviso tono="info">Ese día no se registró personal.</Aviso>
       ) : null}
+      {sinConfirmar}
     </SeccionEnMarco>
   );
 }
@@ -1618,6 +1748,7 @@ function SeccionActividades({
   editable,
   alGuardar,
   alMedir,
+  sinConfirmar,
 }: PropsSeccion) {
   const sinActividades = useMarcaSinRegistro(parte, "actividades");
   // El error de guardar se pinta dentro de esta sección y no arriba de la
@@ -2041,6 +2172,7 @@ function SeccionActividades({
       {filas.length === 0 && !editable && !parte.sinActividades ? (
         <Aviso tono="info">Ese día no se registró ninguna actividad.</Aviso>
       ) : null}
+      {sinConfirmar}
     </SeccionEnMarco>
   );
 }
@@ -2165,6 +2297,7 @@ function SeccionClima({
   editable,
   alGuardar,
   alMedir,
+  sinConfirmar,
 }: PropsSeccion) {
   // El error de guardar se pinta dentro de esta sección y no arriba de la
   // página, que es donde no lo ve quien acaba de pulsar Guardar (spec 007, RF-28).
@@ -2279,6 +2412,7 @@ function SeccionClima({
       {filas.length === 0 && !editable ? (
         <Aviso tono="info">Ese día no se registró el clima.</Aviso>
       ) : null}
+      {sinConfirmar}
     </SeccionEnMarco>
   );
 }
@@ -2408,6 +2542,7 @@ function SeccionLaboratorio({
   alGuardar,
   alMedir,
   granulometrias,
+  sinConfirmar,
 }: PropsSeccion & {
   /** Los ensayos del módulo Laboratorio de ese día (spec 018), ya decididos por el servidor. */
   granulometrias: GranulometriaDelParteFila | null;
@@ -2846,6 +2981,7 @@ function SeccionLaboratorio({
       {delModulo.length > 0 && granulometrias ? (
         <EnsayosDelModulo seccion={granulometrias} />
       ) : null}
+      {sinConfirmar}
     </SeccionEnMarco>
   );
 }
@@ -2928,6 +3064,7 @@ function SeccionNotas({
   editable,
   alGuardar,
   alMedir,
+  sinConfirmar,
 }: PropsSeccion) {
   const sinNovedades = useMarcaSinRegistro(parte, "notas");
   // El error de guardar se pinta dentro de esta sección y no arriba de la
@@ -2982,6 +3119,7 @@ function SeccionNotas({
       ) : sinNovedades.guardada.marcada ? null : (
         <Aviso tono="info">{parte.notas ?? "Sin notas ese día."}</Aviso>
       )}
+      {sinConfirmar}
     </SeccionEnMarco>
   );
 }
@@ -3078,6 +3216,7 @@ function Cierre({
   // página, que es donde no lo ve quien acaba de pulsar Guardar (spec 007, RF-28).
   const [error, alFallar] = useState<string | null>(null);
   const [anulando, setAnulando] = useState(false);
+  const [confirmandoCierre, setConfirmandoCierre] = useState(false);
   const [motivo, setMotivo] = useState("");
   const [ocupado, setOcupado] = useState(false);
 
@@ -3113,12 +3252,24 @@ function Cierre({
     }
   }
 
+  async function enviarCierre() {
+    try {
+      await api.partes.cerrar(parte.id, parte.sinConfirmar.length);
+    } catch (fallo) {
+      // Cambió algo mientras tanto: se vuelve a leer, con la cuenta nueva (060/RF-49).
+      if (fallo instanceof ErrorApi && fallo.estado === 409) alCambiar();
+      throw fallo;
+    }
+    alFallar(null);
+    alCambiar();
+  }
+
   async function cerrar() {
+    // Con renglones sin confirmar, primero se dice cuántos hay de cada estado (060/RF-49).
+    if (parte.sinConfirmar.length > 0) return setConfirmandoCierre(true);
     setOcupado(true);
     try {
-      await api.partes.cerrar(parte.id);
-      alFallar(null);
-      alCambiar();
+      await enviarCierre();
     } catch (fallo) {
       alFallar(mensajeDe(fallo));
     } finally {
@@ -3208,6 +3359,21 @@ function Cierre({
               deshabilitado={ocupado}
             />
           </Acciones>
+          {confirmandoCierre ? (
+            <Confirmacion
+              titulo="Cerrar la bitácora"
+              aviso={[
+                avisoDeSinConfirmar(parte.sinConfirmar) ?? "Ya no queda ningún renglón sin confirmar.",
+                `Si la cierra así, la bitácora del ${parte.fecha} ya no se cambia y esos renglones quedan como están. Lo que llegue después por WhatsApp va a su anexo.`,
+              ].join("\n\n")}
+              confirmar="Cerrar la bitácora"
+              onConfirmar={async () => {
+                await enviarCierre();
+                setConfirmandoCierre(false);
+              }}
+              onCancelar={() => setConfirmandoCierre(false)}
+            />
+          ) : null}
         </>
       ) : null}
 

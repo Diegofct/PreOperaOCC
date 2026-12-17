@@ -16,7 +16,7 @@
  *
  * Un renglón con clase es uno que se entendió y no coincide con lo registrado: se ve sin
  * confirmar en la bitácora de su día (060/RF-1) y no en «No se pudo guardar». Sin clase es un
- * error técnico o un renglón de una obra, que siguen en esa lista (060/RF-14). Manda la clase y
+ * error técnico, o algo sin bitácora a la que ir, que siguen en esa lista (060/RF-14). Manda la clase y
  * no quién llama, así que no se puede marcar uno sin decir por qué no está confirmado.
  *
  * La excepción es `enAnexo`: lo que se reconoció de un mensaje que llegó con el día cerrado. No
@@ -28,7 +28,7 @@
  * que alguien identificó y aún está incompleto (`datos.identificadoPor`) no pierde lo que le
  * pusieron (060/RF-43).
  */
-import { and, eq, notInArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, notInArray, sql } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
 import { whatsappExcepciones } from '@/db/servidor/esquema';
@@ -38,9 +38,21 @@ import type { RenglonApartado } from '@/shared/rules/whatsapp-automatico';
 import type { Actor } from './actor';
 import { idDeterminista } from './ids';
 
+/** Por qué un mensaje entero está en el anexo (060/RF-52). */
+export const MOTIVO_DEL_ANEXO = 'La bitácora de ese día ya estaba cerrada.';
+
 /** El id fijo de un renglón apartado: mensaje, sección y renglón. */
 function idDelApartado(mensajeId: string, a: Pick<RenglonApartado, 'seccion' | 'renglon'>): Promise<string> {
   return idDeterminista(mensajeId, `excepcion-${a.seccion}`, a.renglon ?? 'seccion');
+}
+
+/**
+ * Lo que no tiene una bitácora a la que ir: sin la clase, que es lo que lo llevaría allá
+ * (`apartar`). Es un reporte sin fecha, o un mantenimiento del grupo de una empresa, que ya pasó
+ * por la bitácora de ella.
+ */
+export function aNoSePudoGuardar(apartados: readonly RenglonApartado[]): RenglonApartado[] {
+  return apartados.map(({ clase: _clase, ...resto }) => resto);
 }
 
 /**
@@ -49,7 +61,7 @@ function idDelApartado(mensajeId: string, a: Pick<RenglonApartado, 'seccion' | '
  */
 export async function apartar(
   mensajeId: string,
-  apartados: readonly (RenglonApartado & { clase?: ClaseSinConfirmar; enAnexo?: boolean })[],
+  apartados: readonly (RenglonApartado & { enAnexo?: boolean })[],
 ): Promise<void> {
   if (apartados.length === 0) return;
   const filas = await Promise.all(
@@ -93,6 +105,8 @@ export async function apartar(
 export async function retirarLosReconocidos(
   mensajeId: string,
   siguen: readonly Pick<RenglonApartado, 'seccion' | 'renglon'>[],
+  /** Solo lo de estas secciones: en una obra, cada una se lee en un momento distinto. */
+  secciones?: readonly string[],
 ): Promise<void> {
   const ids = await Promise.all(siguen.map((a) => idDelApartado(mensajeId, a)));
   await baseServidor()
@@ -103,6 +117,7 @@ export async function retirarLosReconocidos(
         eq(whatsappExcepciones.mensajeId, mensajeId),
         eq(whatsappExcepciones.enBitacora, true),
         eq(whatsappExcepciones.estado, 'pendiente'),
+        secciones ? inArray(whatsappExcepciones.seccion, [...secciones]) : undefined,
         ids.length > 0 ? notInArray(whatsappExcepciones.id, ids) : undefined,
       ),
     );

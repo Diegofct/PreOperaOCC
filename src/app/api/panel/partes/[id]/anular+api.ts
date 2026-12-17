@@ -13,6 +13,7 @@ import {
   ok,
   responder,
 } from '@/features/servidor/respuestas';
+import { sinConfirmarDeObra } from '@/features/whatsapp/servidor/por-confirmar';
 
 /**
  * Anular un parte. `POST /api/panel/partes/:id/anular`.
@@ -32,7 +33,14 @@ export async function POST(peticion: Request, { id }: { id: string }) {
     if (sesion instanceof Response) return sesion;
 
     const [fila] = await baseServidor()
-      .select({ obraId: partesDeObra.obraId, anuladoEn: partesDeObra.anuladoEn })
+      .select({
+        obraId: partesDeObra.obraId,
+        fecha: partesDeObra.fecha,
+        maquinaria: partesDeObra.maquinaria,
+        sinConfirmar: partesDeObra.sinConfirmar,
+        cerradoEn: partesDeObra.cerradoEn,
+        anuladoEn: partesDeObra.anuladoEn,
+      })
       .from(partesDeObra)
       .where(eq(partesDeObra.id, id))
       .limit(1);
@@ -41,6 +49,10 @@ export async function POST(peticion: Request, { id }: { id: string }) {
     if (fila.anuladoEn) return errorDePeticion('Esa bitácora ya estaba anulada.', 409);
 
     const { motivo } = await cuerpoJson(peticion, anulacion);
+
+    // Lo que tenía sin confirmar también queda como estaba (spec 060, RF-51): abierta, se fija
+    // ahora; cerrada, se queda con la copia del cierre.
+    const sinConfirmar = fila.cerradoEn ? fila.sinConfirmar : (await sinConfirmarDeObra(fila)).sinConfirmar;
 
     // Un parte anulado sigue a la vista, y sus horas no pueden moverse porque se
     // corrija después el horario de la obra (spec 016, RF-24): si se anula abierto,
@@ -52,10 +64,20 @@ export async function POST(peticion: Request, { id }: { id: string }) {
         anuladoPor: sesion.id,
         motivoAnulacion: motivo,
         horario: horarioAlAnular(),
+        sinConfirmar,
       })
-      .where(and(eq(partesDeObra.id, id), isNull(partesDeObra.anuladoEn)))
+      .where(
+        and(
+          eq(partesDeObra.id, id),
+          isNull(partesDeObra.anuladoEn),
+          // Si la cerraron entre medias, la copia que vale es la de ese cierre.
+          fila.cerradoEn ? undefined : isNull(partesDeObra.cerradoEn),
+        ),
+      )
       .returning({ id: partesDeObra.id, anuladoEn: partesDeObra.anuladoEn });
 
-    return anulado ? ok(anulado) : noEncontrado('esa bitácora');
+    return anulado
+      ? ok(anulado)
+      : errorDePeticion('La bitácora cambió mientras la anulaba. Revísela y vuelva a intentarlo.', 409);
   });
 }

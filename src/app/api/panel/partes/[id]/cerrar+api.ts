@@ -10,9 +10,12 @@ import {
   granulometriasParaFijarAlCerrar,
   granulometriasVigentes,
 } from '@/features/laboratorio/servidor/parte';
+import { cierreDeParte } from '@/features/panel/contratos';
 import { requerirPermiso } from '@/features/servidor/guardia';
-import { errorDePeticion, noEncontrado, ok, responder } from '@/features/servidor/respuestas';
+import { cuerpoJson, errorDePeticion, noEncontrado, ok, responder } from '@/features/servidor/respuestas';
+import { sinConfirmarDeObra } from '@/features/whatsapp/servidor/por-confirmar';
 import { bloqueosDelCierre, mensajeDelRechazoDeCierre } from '@/shared/rules/parte';
+import { avisoDeSinConfirmar } from '@/shared/rules/por-confirmar';
 
 /**
  * Cerrar el parte del día. `POST /api/panel/partes/:id/cerrar`.
@@ -22,6 +25,10 @@ import { bloqueosDelCierre, mensajeDelRechazoDeCierre } from '@/shared/rules/par
  * hacen falta lecturas a medias y personas sin hora de salida. **Qué cuenta como
  * completo lo decide `shared/rules/parte`**, no esta ruta — porque el panel
  * necesita la misma respuesta para avisarlo antes de que nadie pulse Cerrar.
+ *
+ * Se puede cerrar con renglones de WhatsApp sin confirmar (spec 060, RF-50), pero solo si son
+ * los que vio quien cierra: el panel manda cuántos, y si ya son otros se le vuelve a avisar
+ * (RF-49). Quedan fijados con la bitácora (RF-51).
  *
  * Al cerrar, los horómetros de las máquinas avanzan. **Solo hacia arriba**: el
  * operador pudo haber reportado en su preoperacional una lectura más alta que la
@@ -35,6 +42,7 @@ export async function POST(peticion: Request, { id }: { id: string }) {
     const estado = await parteEditable(sesion, id);
     if (estado instanceof Response) return estado;
 
+    const pedido = await cuerpoJson(peticion, cierreDeParte);
     const db = baseServidor();
 
     const [parte] = await db
@@ -57,12 +65,24 @@ export async function POST(peticion: Request, { id }: { id: string }) {
         motivoSinEnsayos: partesDeObra.motivoSinEnsayos,
         // «No aplica» de Maquinaria, Personal, Notas y Fotografía (spec 039, RF-11 a RF-14).
         seccionesSinRegistro: partesDeObra.seccionesSinRegistro,
+        cerradoEn: partesDeObra.cerradoEn,
+        // Como texto: Postgres guarda microsegundos, y un `Date` solo milisegundos.
+        marca: sql<string>`${partesDeObra.actualizadoEn}::text`,
       })
       .from(partesDeObra)
       .where(eq(partesDeObra.id, id))
       .limit(1);
 
     if (!parte) return noEncontrado('esa bitácora');
+
+    const { sinConfirmar } = await sinConfirmarDeObra({ ...parte, sinConfirmar: null });
+    if (sinConfirmar.length !== pedido.sinConfirmar) {
+      const ahora = avisoDeSinConfirmar(sinConfirmar) ?? 'Ya no queda ninguno.';
+      return errorDePeticion(
+        `Lo que está sin confirmar cambió mientras usted tenía abierta la bitácora. ${ahora} Revíselo y vuelva a cerrar.`,
+        409,
+      );
+    }
 
     // Las fotos viven en otra tabla, así que se leen aquí y la regla las recibe
     // ya contadas: sigue siendo pura. Desde la spec 039 (RF-1) no se piden por
@@ -89,7 +109,7 @@ export async function POST(peticion: Request, { id }: { id: string }) {
     // cuentan aquí y la regla los recibe contados, como las fotos.
     const ensayosDelModulo = (await granulometriasVigentes(parte.obraId, parte.fecha)).length;
 
-    const bloqueos = bloqueosDelCierre({ ...parte, ensayosDelModulo }, fotos);
+    const bloqueos = bloqueosDelCierre({ ...parte, ensayosDelModulo, sinConfirmar }, fotos);
     if (bloqueos.length > 0) return errorDePeticion(mensajeDelRechazoDeCierre(bloqueos), 400);
 
     // Los viajes de cantera de ese día quedan fijados **en la misma sentencia** que
@@ -107,7 +127,10 @@ export async function POST(peticion: Request, { id }: { id: string }) {
     // lo vuelve a exigir en la misma sentencia: un ensayo descartado entre el conteo
     // de arriba y este `UPDATE` dejaría, si no, un parte cerrado con la sección vacía.
     const dependeDeLosEnsayos =
-      !parte.sinTrabajo && parte.laboratorio.length === 0 && ensayosDelModulo > 0;
+      !parte.sinTrabajo &&
+      parte.laboratorio.length === 0 &&
+      ensayosDelModulo > 0 &&
+      !sinConfirmar.some((r) => r.seccion === 'ensayos');
 
     const [fila] = await db
       .update(partesDeObra)
@@ -116,11 +139,17 @@ export async function POST(peticion: Request, { id }: { id: string }) {
         cantera: viajesParaFijarAlCerrar(),
         granulometrias: granulometriasParaFijarAlCerrar(),
         horario: horarioDeLaObraDelParte(),
+        // Uno que llegue entre la lectura y esta sentencia no está en la copia, y por eso
+        // sale en el anexo (060/RF-52).
+        sinConfirmar,
       })
       .where(
         and(
           eq(partesDeObra.id, id),
           isNull(partesDeObra.cerradoEn),
+          // Nadie la guardó desde que se leyó: un renglón confirmado entre medias saldría dos
+          // veces, en su sección y en la copia.
+          sql`${partesDeObra.actualizadoEn} = ${parte.marca}::timestamptz`,
           dependeDeLosEnsayos
             ? sql`jsonb_array_length(${granulometriasParaFijarAlCerrar()}) > 0`
             : undefined,
@@ -134,7 +163,7 @@ export async function POST(peticion: Request, { id }: { id: string }) {
             'Los ensayos de laboratorio de este día cambiaron mientras cerraba. Vuelva a intentarlo.',
             409,
           )
-        : noEncontrado('esa bitácora');
+        : errorDePeticion('La bitácora cambió mientras la cerraba. Revísela y vuelva a intentarlo.', 409);
     }
 
     // Un UPDATE por máquina, y cada uno con su propio `greatest`: el driver

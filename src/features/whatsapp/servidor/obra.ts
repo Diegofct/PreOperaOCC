@@ -13,7 +13,7 @@
  *
  * Solo servidor.
  */
-import { eq, sql, type SQL } from 'drizzle-orm';
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
 import { whatsappGrupos, whatsappMensajes } from '@/db/servidor/esquema';
@@ -57,6 +57,19 @@ export function idDeLaRuta(id: string): string {
   } catch {
     return id;
   }
+}
+
+/**
+ * De esos mensajes, los que esperan al pulso: se van a volver a leer enteros, así que sus renglones
+ * no se tocan mientras tanto.
+ */
+export async function enProceso(mensajes: readonly string[]): Promise<Set<string>> {
+  if (mensajes.length === 0) return new Set();
+  const filas = await baseServidor()
+    .select({ id: whatsappMensajes.id })
+    .from(whatsappMensajes)
+    .where(and(inArray(whatsappMensajes.id, [...new Set(mensajes)]), eq(whatsappMensajes.estado, 'pendiente')));
+  return new Set(filas.map((f) => f.id));
 }
 
 /** La obra de un mensaje concreto. `null` si no existe o su grupo no tiene obra. */

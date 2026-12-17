@@ -14,7 +14,7 @@
  *    y puede faltar—, por día de Colombia;
  *  · el conductor del último viaje vigente de cada volqueta de la obra.
  */
-import { and, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
 import {
@@ -37,6 +37,28 @@ import type {
   PreoperacionalDelDia,
   UltimoViajeDeVolqueta,
 } from '@/shared/rules/whatsapp';
+
+/**
+ * Cuáles de esas máquinas **no** son de la obra, con su medidor (spec 060): las de otra
+ * obra y las dadas de baja. La condición es la de `maquinariaDelParte`, que las rechaza.
+ *
+ * Se pregunta después de crear y no se saca del catálogo: al registrar una placa que ya
+ * existe en otra obra, `crearVolqueta` devuelve la que había, y esa sola máquina tumbaba
+ * el reporte entero (le pasó a Magdalena en siete días, del 30-nov al 9-dic).
+ */
+export async function equiposDeOtraObra(
+  obraId: string,
+  ids: readonly (string | null)[],
+): Promise<Map<string, ClaseDeMedidor>> {
+  const pedidos = [...new Set(ids.filter((id): id is string => !!id))];
+  if (pedidos.length === 0) return new Map();
+  const filas = await baseServidor()
+    .select({ id: vehiculos.id, clase: tiposVehiculo.claseMedidor })
+    .from(vehiculos)
+    .innerJoin(tiposVehiculo, eq(tiposVehiculo.id, vehiculos.tipoVehiculoId))
+    .where(and(inArray(vehiculos.id, pedidos), or(isNotNull(vehiculos.eliminadoEn), ne(vehiculos.obraId, obraId))));
+  return new Map(filas.map((v) => [v.id, medidorDeClase(v.clase)]));
+}
 
 /** El día de Colombia de un instante, como texto `YYYY-MM-DD`, en SQL. */
 const diaDelPreoperacional = sql<string>`to_char(${preoperacionales.iniciadoEn} at time zone 'America/Bogota', 'YYYY-MM-DD')`;
@@ -115,6 +137,8 @@ export async function catalogosDeLaObra(
         tipoId: vehiculos.tipoVehiculoId,
         marca: vehiculos.marca,
         modelo: vehiculos.modelo,
+        // Spec 060, RF-40: el nombre que alguien ya identificó.
+        nombresWhatsapp: vehiculos.nombresWhatsapp,
         odometroKm: vehiculos.odometroKm,
         horometroH: vehiculos.horometroH,
         medidorActualizadoEn: vehiculos.medidorActualizadoEn,
