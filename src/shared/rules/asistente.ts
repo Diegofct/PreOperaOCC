@@ -566,6 +566,16 @@ export function modulosDeAnulados(modulos: readonly ModuloConsultable[]): (typeo
   return MODULOS_CON_ANULADOS.filter((m) => modulos.includes(m));
 }
 
+/**
+ * Qué pasó con un mensaje de WhatsApp (028/RF-36). El que dejó renglones sin confirmar no está «sin
+ * registrar», ni del todo registrado: está en la bitácora de su día (060/RF-28).
+ */
+export function marcaDelMensaje(registrado: boolean, sinConfirmar: number): string {
+  if (!registrado) return 'reportado por WhatsApp, sin registrar';
+  if (sinConfirmar === 0) return 'registrado en su módulo';
+  return `en la bitácora de su día, con ${sinConfirmar} ${sinConfirmar === 1 ? 'renglón' : 'renglones'} sin confirmar`;
+}
+
 /** Un mensaje de WhatsApp que quedó registrado en su módulo. */
 export interface MensajeRegistrado {
   dia: string;

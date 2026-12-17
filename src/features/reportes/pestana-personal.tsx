@@ -10,6 +10,9 @@
  *
  * Avisa —no impide— cuando alguien pasa de 2 h extra en un día o de 12 h en una semana
  * (RF-48). Se filtra por cargo y se busca por nombre (RF-49).
+ *
+ * Todo eso es lo confirmado. Lo reportado por WhatsApp que falta por confirmar va en el pie de
+ * las cifras y en sus propias tablas, abajo (spec 060, RF-29).
  */
 import { useCallback, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
@@ -38,9 +41,12 @@ import { POR_PAGINA, usePaginacion } from '@/features/panel/usar-listado-filtrad
 import { nombreDeNovedad } from '@/shared/catalogos/bitacora';
 import { diaCorto } from '@/shared/rules/jornada';
 import { sinHorasEnElPeriodo } from '@/shared/rules/reportes';
+import type { MedidaDePersonal } from '@/shared/rules/reportes-sin-confirmar';
 import { normalizar } from '@/shared/rules/texto';
 
-import { AvisoDeAbiertas, cifra, enHoras, rotuloDelDia } from './comunes';
+import { AvisoDeAbiertas, cifra, enHoras, pieDeLaCuenta, rotuloDelDia } from './comunes';
+import { MEDIDAS_DE_PERSONAL } from './exportar-sin-confirmar';
+import { SinConfirmarDeLaObra } from './sin-confirmar';
 
 type Reporte = ReporteFila<'personal'>;
 type Persona = Reporte['personas'][number] & { id: string };
@@ -199,6 +205,11 @@ export function PestanaPersonal({ consulta }: { consulta: ConsultaDeReporte }) {
     },
   ];
 
+  /** Con algo sin confirmar, los dos totales; si no, el pie de siempre. */
+  const delPie = (medida: MedidaDePersonal, normal: string) => {
+    const c = datos?.sinConfirmar.totales[medida];
+    return c && c.reportado > c.confirmado ? { pie: pieDeLaCuenta(c, enHoras, 'as'), tono: 'atencion' as const } : { pie: normal };
+  };
   const columnas = tipo === 'dia' ? columnasDelDia : tipo === 'semana' ? columnasDeLaSemana : columnasDelMes;
 
   return (
@@ -209,9 +220,9 @@ export function PestanaPersonal({ consulta }: { consulta: ConsultaDeReporte }) {
           {/* Las cifras del periodo (RF-50). */}
           <Cifras>
             <Cifra titulo="Personas" valor={String(datos.cifras.personas)} pie="en las bitácoras del periodo" />
-            <Cifra titulo="Horas laboradas" valor={enHoras(datos.cifras.laboradas)} pie="con las extras incluidas" />
-            <Cifra titulo="Extra diurnas" valor={enHoras(datos.cifras.extraDiurna)} pie="horas" tono={datos.cifras.extraDiurna > 0 ? 'atencion' : 'neutro'} />
-            <Cifra titulo="Extra nocturnas" valor={enHoras(datos.cifras.extraNocturna)} pie="horas" tono={datos.cifras.extraNocturna > 0 ? 'atencion' : 'neutro'} />
+            <Cifra titulo="Horas laboradas" valor={enHoras(datos.cifras.laboradas)} {...delPie('laboradas', 'con las extras incluidas')} />
+            <Cifra titulo="Extra diurnas" valor={enHoras(datos.cifras.extraDiurna)} tono={datos.cifras.extraDiurna > 0 ? 'atencion' : 'neutro'} {...delPie('extraDiurna', 'horas')} />
+            <Cifra titulo="Extra nocturnas" valor={enHoras(datos.cifras.extraNocturna)} tono={datos.cifras.extraNocturna > 0 ? 'atencion' : 'neutro'} {...delPie('extraNocturna', 'horas')} />
             <Cifra titulo="Con novedad" valor={String(datos.cifras.conNovedad)} pie="incapacidad, permiso, vacaciones…" />
           </Cifras>
           <AvisoDeAbiertas abiertas={datos.abiertas} />
@@ -241,6 +252,17 @@ export function PestanaPersonal({ consulta }: { consulta: ConsultaDeReporte }) {
         }
       />
       <Paginacion pagina={pagina.paginaActual} porPagina={POR_PAGINA} total={pagina.total} onCambiar={pagina.irAPagina} />
+      {datos ? (
+        <SinConfirmarDeLaObra
+          datos={datos.sinConfirmar}
+          medidas={MEDIDAS_DE_PERSONAL}
+          quien="Persona"
+          obraId={datos.obraId}
+          periodo={`${tipo}|${fecha}`}
+          escribir={enHoras}
+          buscar={busqueda}
+        />
+      ) : null}
 
       {abierta ? (
         <Modal titulo={`${abierta.nombre} · por día`} onCerrar={() => setAbierta(null)}>

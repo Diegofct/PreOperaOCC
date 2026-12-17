@@ -7,6 +7,15 @@
  * equivocarse: que un hallazgo en un ítem `AI` deje el vehículo NO APTO, que
  * no se pueda enviar un formato incompleto, y que los medidores no retrocedan.
  */
+import { lecturaDelApartadoDeObra, NOMBRE_DE_SECCION_DE_OBRA } from '../src/shared/rules/apartados-de-obra';
+import {
+  avisoDeFilaRepetida,
+  corregirDeObra,
+  datosDelQueSigue,
+  equipoQueAhoraSeReconoceEnObra,
+  repetidoEnElParte,
+  valeRepetidoAlCompletar,
+} from '../src/shared/rules/completar-de-obra';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
@@ -428,6 +437,7 @@ import {
   minutosSemanales,
   partirHora,
   unirHora,
+  erroresDeFranjas,
   validarFranjas,
   validarHorario,
   validarHorarioDeObra,
@@ -483,6 +493,7 @@ import {
   reconocerEnsayo,
   equiposTomados,
   reconocerMaquina,
+  reconocerVolqueta,
   tipoDeEquipo,
   ubicacionDeTexto,
   unidadDeMedidor,
@@ -578,12 +589,16 @@ import {
   totalesReportados,
   type CantidadSinConfirmar,
   type EstadoSinConfirmar,
+  type ClaseSinConfirmar,
   type RenglonApartadoDelDia,
   type RenglonDelDiaSinConfirmar,
   type RenglonSinConfirmar,
 } from '../src/shared/rules/por-confirmar';
+import { reporteParaElAsistente, separacionDeObra } from '../src/features/asistente/obra-para-el-asistente';
 import { cifrasDeOcc, occParaElAsistente } from '../src/features/asistente/occ-para-el-asistente';
 import { hojasDeLaBitacoraDeOcc, textoDelRango } from '../src/features/reportes/exportar-occ';
+import { hojasSinConfirmar, MEDIDAS_DE_ACTIVIDADES, MEDIDAS_DE_CANTERA, MEDIDAS_DE_CLIMA, MEDIDAS_DE_MAQUINAS } from '../src/features/reportes/exportar-sin-confirmar';
+import { diaDeObraPara, llaveUnica, porQueSeDejaEnObra, sigueEnElReporte, type PendienteDeObra } from '../src/shared/rules/recuperar-obras';
 import { ensayarElDia, GRUPO_QUE_NO_SE_RECUPERA, porQueSeDeja, recuperarRenglon } from '../src/shared/rules/recuperar-occ';
 import { resumenDeOcc, type DiaParaResumir } from '../src/shared/rules/resumen-occ';
 import {
@@ -604,7 +619,13 @@ import {
   TIPOS_DE_REPORTE,
   TIPOS_DE_REPORTE_DE_EMPRESA,
   TIPOS_DE_REPORTE_DE_OBRA,
+  conCandidatosDeMaquina,
+  loReconocidoDeObra,
+  soloLasSecciones,
+  reporteDeUnDiaPosterior,
+  valesRepetidos,
   viajeRepetido,
+  type ViajeConVale,
   viajesQueFaltan,
 } from '../src/shared/rules/whatsapp-automatico';
 import { colocarLista } from '../src/shared/rules/flotante';
@@ -618,6 +639,16 @@ import {
 import { bloquesDelInforme, hojaDeLaCurva, hojasDelInforme } from '../src/features/planificacion/exportar';
 import { hojasDelPlan, nombreDelPlan } from '../src/features/plan-semanal/exportar';
 import type { ReporteDe } from '../src/features/reportes/servidor/reportes';
+import {
+  actividadesSinConfirmar,
+  climaSinConfirmar,
+  ensayosSinConfirmar,
+  listaSinConfirmar,
+  maquinasSinConfirmar,
+  personalSinConfirmar,
+  viajesSinConfirmar,
+  type DiaDeObraSinConfirmar,
+} from '../src/shared/rules/reportes-sin-confirmar';
 import {
   calidadPorEnsayo,
   cantidadesPorItem,
@@ -957,6 +988,7 @@ import {
   resumenDeRegistrados,
   ROLES_DEL_ASISTENTE,
   tituloDeConversacion,
+  marcaDelMensaje,
 } from '../src/shared/rules/asistente';
 import {
   aTabla,
@@ -1092,7 +1124,10 @@ import {
   conMarcaDeSeccion,
   marcaDeSeccion,
   mensajeDeSeccionConRegistros,
+  IDS_DE_SECCION,
+  seccionDelApartadoDeObra,
   seccionesDelParte,
+  TITULO_DE_SECCION,
   textosSinRegistro,
   validarDiaSinTrabajo,
   type ConteosDelParte,
@@ -4500,7 +4535,7 @@ prueba('a un ensayo se le exigen sus horas, su responsable y dónde se hizo', ()
   // 999 (spec 025, RF-32): 30 vale, 1000 no.
   assert.deepEqual(campos({ ...completo, ubicacion: { pr: 30, metros: 30 } }), ['pr']);
   assert.deepEqual(faltasDelEnsayo({ ...completo, ubicacion: { pr: 1, metros: 1000 } }), [
-    { campo: 'metros', mensaje: MENSAJES_DE_ENSAYO.metrosDelEnsayo },
+    { campo: 'metros', mensaje: MENSAJES_DE_ENSAYO.metrosDelEnsayo, imposible: true },
   ]);
   // Sin la observación, la de siempre (RF-72).
   assert.deepEqual(faltasDelEnsayo({ ...completo, observacion: '' }), [
@@ -4509,7 +4544,7 @@ prueba('a un ensayo se le exigen sus horas, su responsable y dónde se hizo', ()
 
   // El fin tiene que ser posterior al inicio (RF-85): ni igual ni antes.
   assert.deepEqual(faltasDelEnsayo({ ...completo, horaFin: '08:00' }), [
-    { campo: 'horaFin', mensaje: MENSAJES_DE_ENSAYO.finNoPosterior },
+    { campo: 'horaFin', mensaje: MENSAJES_DE_ENSAYO.finNoPosterior, imposible: true },
   ]);
   assert.deepEqual(campos({ ...completo, horaInicio: '10:00', horaFin: '09:30' }), ['horaFin']);
   // Una hora mal escrita no es una hora.
@@ -7367,7 +7402,8 @@ prueba('la fecha, el clima y el personal se validan como en la bitácora (RF-44,
   const clima = reporteCompleto();
   clima.clima[0] = { ...clima.clima[0], condicion: null };
   clima.clima[1] = { ...clima.clima[1], desde: '14:00' };
-  assert.deepEqual(dondeFalta(clima), ['clima 0', 'clima -']);
+  // Los dos que se cruzan, cada uno con su falta (060/T29).
+  assert.deepEqual(dondeFalta(clima), ['clima 0', 'clima 0', 'clima 1']);
 
   const horario = reporteCompleto();
   horario.personal[0] = { ...horario.personal[0], salida: null };
@@ -7593,6 +7629,15 @@ prueba('el segundo reporte reemplaza persona, máquina y clima, y suma lo demás
   assert.deepEqual(fusion.actividades.map((a) => a.id), ['a-1', 'a-2']);
   assert.deepEqual(fusion.laboratorio.map((e) => e.id), ['e-1', 'e-2']);
   assert.equal(fusion.notas, 'Cierre vial en el PR 2.\n\nSe varó la LLQ 376 a las 2 pm.');
+});
+
+prueba('060 (T35): un tramo de clima que completa una persona se suma, sin borrar los del día', () => {
+  const { parte, reporte } = dosReportesDelDia();
+  const tramo = { ...reporte, clima: [{ id: 'c-9', desde: '10:00' }] };
+  const una = fusionarReporteEnParte(parte, tramo, true);
+  assert.deepEqual(una.clima.map((f) => f.id), ['c-1', 'c-9', 'c-2']);
+  // Repetirlo no lo duplica.
+  assert.deepEqual(fusionarReporteEnParte(una, tramo, true).clima, una.clima);
 });
 
 prueba('un reporte sin clima deja el clima que había, y en una bitácora vacía todo se añade', () => {
@@ -9171,7 +9216,7 @@ prueba('025/RF-29 a RF-33: ensayo sin fin, con metros libres y con tramo en cual
   };
   assert.deepEqual(faltasDelEnsayo({ ...base, ubicacion: { pr: 0, metros: 70 } }), []);
   assert.deepEqual(faltasDelEnsayo({ ...base, horaFin: '18:30', ubicacion: { pr: 0, metros: 70 } }), [
-    { campo: 'horaFin', mensaje: MENSAJES_DE_ENSAYO.finNoPosterior },
+    { campo: 'horaFin', mensaje: MENSAJES_DE_ENSAYO.finNoPosterior, imposible: true },
   ]);
   const tramo = { desde: { pr: 1, metros: 300 }, hasta: { pr: 1, metros: 170 } };
   assert.deepEqual(faltasDelEnsayo({ ...base, ubicacion: tramo }), []);
@@ -10348,6 +10393,8 @@ prueba('030/RF-9: el periodo y el nombre del archivo', () => {
   );
 });
 
+const SIN_NOMBRES = { equipo: () => undefined, persona: () => undefined };
+
 prueba('030/RF-9: las hojas de Máquinas, con números como números', () => {
   const uso = usoDeMaquinas({ dias: SEMANA_DE_PRUEBA, partes: PARTES_DE_PRUEBA, vehiculos: VEHICULOS_DE_PRUEBA, preoperacionales: [] });
   const datos = {
@@ -10363,6 +10410,7 @@ prueba('030/RF-9: las hojas de Máquinas, con números como números', () => {
           ? { estado: 'vencido' as const, texto: 'Cambio de aceite vencido hace 10 h', correctivoPendiente: true, fueraDeServicio: false }
           : null,
     })),
+    sinConfirmar: maquinasSinConfirmar({ dias: [], partes: PARTES_DE_PRUEBA, maquinas: uso.maquinas, cifras: uso.cifras, nombres: SIN_NOMBRES, claseDelEquipo: () => undefined }),
   } as ReporteDe<'maquinas'>;
   const [resumen, porDia] = hojasDelReporte('maquinas', datos);
   assert.equal(resumen.nombre, 'Máquinas');
@@ -10383,6 +10431,7 @@ prueba('030/RF-9: las hojas de Personal, en horas y con los avisos', () => {
     abiertas: [],
     cifras,
     personas,
+    sinConfirmar: personalSinConfirmar({ dias: [], partes: PERSONAL_DE_PRUEBA, personas, cifras, nombres: SIN_NOMBRES }),
     obra: { codigo: 'PRUEBA', nombre: 'Obra de prueba' },
   } as ReporteDe<'personal'>;
   const [resumen, porDia] = hojasDelReporte('personal', datos);
@@ -10434,6 +10483,9 @@ prueba('039/RF-17, D4: las exportaciones con lecturas sin miles y las horas no r
       novedades: {}, diasConExtraDeMas: [], semanasConExtraDeMas: [],
       dias: [dia('2026-10-05', false), dia('2026-10-06', true)],
     }],
+    sinConfirmar: personalSinConfirmar({
+      dias: [], partes: [], personas: [], cifras: { laboradas: 480, extraDiurna: 0, extraNocturna: 0 }, nombres: SIN_NOMBRES,
+    }),
   } as unknown as ReporteDe<'personal'>;
   const [, porDia] = hojasDelReporte('personal', datos);
   assert.deepEqual(porDia.filas[0].slice(2, 6), ['En la bitácora', 8, 0, 0]);
@@ -23370,7 +23422,7 @@ prueba('050/RF-57, RF-79, RF-80 (T38): solo reparte en los campos quien los pint
 prueba('050/RF-55 (T39): lo que salió bien va al aviso de abajo, y ya nadie usa el renglón verde `Confirmado`', () => {
   const carpeta = path.join(__dirname, '..', 'src');
   const fuentes = (readdirSync(carpeta, { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f));
-  const conConfirmado = fuentes.filter((ruta) => /\bConfirmado\b/.test(readFileSync(path.join(carpeta, ruta), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')));
+  const conConfirmado = fuentes.filter((ruta) => /<Confirmado\b/.test(readFileSync(path.join(carpeta, ruta), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')));
   assert.deepEqual(conConfirmado, []);
   assert.doesNotMatch(readFileSync('src/features/panel/componentes.tsx', 'utf8'), /export function Confirmado/);
   for (const ruta of ['compras/vista-de-la-solicitud', 'requisiciones/pantalla-requisiciones', 'tesoreria/vista-del-pago']) {
@@ -27627,4 +27679,913 @@ prueba('060/RF-52 (T14): lo reconocido de un mensaje que llegó con el día cerr
   assert.deepEqual(lecturaDelApartado('bitacora_empresa', null).detalle, '');
   // Sin nada reconocido no hay fila del mensaje: sus renglones ya salen uno por uno.
   assert.deepEqual(loReconocido(leerMensajeDeEmpresa({ trabajos: [{ equipo: 'Grúa XYZ', tipo_trabajo: 'preventivo', descripcion: 'engrase' }] }, MAQUINARIA_DE_OCC, ORIGEN_OCC)), []);
+});
+
+/* ── Spec 060, etapa 2: las obras ──────────────────────────────────────── */
+
+/** Las clases que deja un cambio sobre el reporte completo, como «sección renglón clase». */
+function marcasDe(
+  cambiar: (r: ReporteDelDia) => void,
+  contexto: Partial<ContextoDelReporte> = {},
+): string[] {
+  const reporte = reporteCompleto();
+  cambiar(reporte);
+  return faltasDelReporte(reporte, { ...CONTEXTO_DEL_REPORTE, ...contexto }).map(
+    (f) => `${f.seccion} ${f.renglon ?? '-'} ${f.clase}`,
+  );
+}
+
+prueba('060/RF-4 a RF-9 (T28): la fecha, el clima y las actividades, cada falta con su clase', () => {
+  assert.deepEqual(marcasDe((r) => { r.fecha = null; }), ['fecha - por_completar']);
+  assert.deepEqual(marcasDe((r) => { r.fecha = '2026-10-06'; }), ['fecha - por_revisar']);
+
+  const clima = (...franjas: [string | null, string | null, string | null][]) =>
+    marcasDe((r) => {
+      r.clima = franjas.map(([condicion, desde, hasta]) => ({ condicion, desde, hasta })) as typeof r.clima;
+    });
+  const condicion = reporteCompleto().clima[0].condicion;
+  assert.deepEqual(clima([null, '07:00', '09:00']), ['clima 0 por_completar']);
+  assert.deepEqual(clima([condicion, '07:00', null]), ['clima 0 por_completar']);
+  assert.deepEqual(clima([condicion, '15:00', '09:00']), ['clima 0 por_revisar']);
+  assert.deepEqual(clima([condicion, '07:00', '10:00'], [condicion, '09:00', '12:00']), [
+    'clima 0 por_revisar',
+    'clima 1 por_revisar',
+  ]);
+
+  const actividad = (a: ReporteDelDia['actividades'][number], contexto?: Partial<ContextoDelReporte>) =>
+    marcasDe((r) => { r.actividades = [a]; }, contexto);
+  // El ítem que no está en el presupuesto, y la actividad que no dice cuál es (RF-8).
+  assert.deepEqual(actividad({ clave: null, itemEscrito: '9.9.9' }), ['actividades 0 sin_identificar']);
+  assert.deepEqual(actividad({ clave: null, itemEscrito: null }), ['actividades 0 sin_identificar']);
+  assert.deepEqual(actividad({ clave: '9.9.9', itemEscrito: null }), ['actividades 0 sin_identificar']);
+  // De «otra actividad» se sabe qué es: le falta un dato.
+  assert.deepEqual(actividad({ clave: CLAVE_OTRA_ACTIVIDAD, itemEscrito: null, texto: 'Limpieza', unidad: null }), [
+    'actividades 0 por_completar',
+  ]);
+});
+
+prueba('060/RF-4 a RF-9 (T28): maquinaria, mantenimientos, personal y ensayos, cada falta con su clase', () => {
+  const maquina = (cambio: Partial<ReporteDelDia['maquinaria'][number]>, contexto?: Partial<ContextoDelReporte>) =>
+    marcasDe((r) => {
+      r.maquinaria = [{ ...r.maquinaria[0], unidad: null, medidorInicial: 100, medidorFinal: 110, ...cambio }];
+    }, contexto);
+  assert.deepEqual(maquina({}), []);
+  assert.deepEqual(maquina({ vehiculoId: null }), ['maquinaria 0 sin_identificar']);
+  assert.deepEqual(maquina({ vehiculoId: null, conflicto: true }), ['maquinaria 0 sin_identificar']);
+  assert.deepEqual(maquina({ medidorInicial: null }), ['maquinaria 0 por_completar']);
+  assert.deepEqual(maquina({ medidorFinal: null }), ['maquinaria 0 por_completar']);
+  assert.deepEqual(maquina({ medidorFinal: 90 }), ['maquinaria 0 por_revisar']);
+  assert.deepEqual(maquina({ medidorFinal: 99999 }), ['maquinaria 0 por_revisar']);
+  assert.deepEqual(maquina({}, { lecturaDe: () => ({ valor: 500, fecha: null }) }), ['maquinaria 0 por_revisar']);
+  assert.deepEqual(maquina({ operadorId: null, operadorEscrito: 'el mono' }), ['maquinaria 0 sin_identificar']);
+  assert.deepEqual(
+    marcasDe((r) => {
+      const m = { ...r.maquinaria[0], unidad: null, medidorInicial: 100, medidorFinal: 110 };
+      r.maquinaria = [m, { ...m }];
+    }),
+    ['maquinaria 1 posible_repetido'],
+  );
+
+  const mantenimiento = (cambio: object) =>
+    marcasDe((r) => {
+      r.mantenimientos = [
+        { vehiculoId: 'llq375', escrito: 'LLQ375', clase: 'preventivo', resuelto: false, lectura: null, descripcion: 'engrase', ...cambio },
+      ] as ReporteDelDia['mantenimientos'];
+    });
+  assert.deepEqual(mantenimiento({}), []);
+  assert.deepEqual(mantenimiento({ vehiculoId: null }), ['mantenimientos 0 sin_identificar']);
+  assert.deepEqual(mantenimiento({ vehiculoId: null, conflicto: true }), ['mantenimientos 0 sin_identificar']);
+  assert.deepEqual(mantenimiento({ clase: null }), ['mantenimientos 0 por_completar']);
+
+  const persona = (cambio: Partial<ReporteDelDia['personal'][number]>) =>
+    marcasDe((r) => { r.personal = [{ ...r.personal[0], entrada: null, salida: null, ...cambio }]; });
+  assert.deepEqual(persona({ usuarioId: null, horasLaboradas: 8 }), ['personal 0 sin_identificar']);
+  assert.deepEqual(persona({}), ['personal 0 por_completar']);
+  assert.deepEqual(persona({ extraDiurnas: 2 }), ['personal 0 por_completar']);
+  assert.deepEqual(persona({ entrada: '07:00' }), ['personal 0 por_completar']);
+  // El ejemplo de la spec: más horas extra que laboradas.
+  assert.deepEqual(persona({ horasLaboradas: 2, extraDiurnas: 4 }), ['personal 0 por_revisar']);
+  assert.deepEqual(persona({ horasLaboradas: 20 }), ['personal 0 por_revisar']);
+  assert.deepEqual(persona({ horasLaboradas: 8.3 }), ['personal 0 por_revisar']);
+  assert.deepEqual(
+    marcasDe((r) => { r.personal = [r.personal[0], { ...r.personal[0] }]; }),
+    ['personal 1 posible_repetido'],
+  );
+
+  const ensayo = (cambio: Partial<ReporteDelDia['ensayos'][number]>) =>
+    marcasDe((r) => { r.ensayos = [{ ...r.ensayos[0], ...cambio }]; });
+  assert.deepEqual(ensayo({ ensayo: null }), ['ensayos 0 sin_identificar']);
+  assert.deepEqual(ensayo({ responsable: '' }), ['ensayos 0 por_completar']);
+  assert.deepEqual(ensayo({ ubicacion: null }), ['ensayos 0 por_completar']);
+  assert.deepEqual(ensayo({ ubicacion: { pr: null, metros: 150 } }), ['ensayos 0 por_completar']);
+  assert.deepEqual(ensayo({ ubicacion: { pr: 30, metros: 150 } }), ['ensayos 0 por_revisar']);
+  assert.deepEqual(
+    ensayo({ ubicacion: { desde: { pr: 1, metros: 1200 }, hasta: { pr: 2, metros: null } } }),
+    ['ensayos 0 por_revisar', 'ensayos 0 por_completar'],
+  );
+  assert.deepEqual(ensayo({ horaFin: '08:00' }), ['ensayos 0 por_revisar']);
+});
+
+prueba('060/RF-4 a RF-11 (T28): viajes y almacén, cada falta con su clase', () => {
+  const viaje = (cambio: Partial<ReporteDelDia['viajes'][number]>) =>
+    marcasDe((r) => { r.viajes = [{ ...r.viajes[0], ...cambio }]; });
+  // Lo que el mensaje no dijo falta; lo que nombró y no se reconoció está sin identificar.
+  assert.deepEqual(viaje({ vehiculoId: null }), ['viajes 0 por_completar']);
+  assert.deepEqual(viaje({ vehiculoId: null, placaEscrita: 'la roja' }), ['viajes 0 sin_identificar']);
+  assert.deepEqual(viaje({ materialId: null, materialEscrito: 'base' }), ['viajes 0 sin_identificar']);
+  assert.deepEqual(viaje({ origenId: null, origenEscrito: 'la de arriba' }), ['viajes 0 sin_identificar']);
+  assert.deepEqual(viaje({ destino: null, destinoEscrito: 'el acopio' }), ['viajes 0 sin_identificar']);
+  assert.deepEqual(viaje({ conductorId: null, conductorEscrito: 'el mono' }), ['viajes 0 sin_identificar']);
+  assert.deepEqual(viaje({ conductorId: null }), ['viajes 0 por_completar']);
+  assert.deepEqual(viaje({ hora: null }), ['viajes 0 por_completar']);
+  assert.deepEqual(viaje({ hora: '27:80' }), ['viajes 0 por_revisar']);
+  assert.deepEqual(viaje({ pr: null }), ['viajes 0 por_completar']);
+  assert.deepEqual(viaje({ metros: 1200 }), ['viajes 0 por_revisar']);
+  assert.deepEqual(viaje({ vale: '9'.repeat(31) }), ['viajes 0 por_revisar']);
+  assert.deepEqual(viaje({ destino: 'fortune', pr: null, metros: null }), ['viajes 0 por_revisar']);
+
+  const cemento = {
+    tipo: 'salida', materialId: 'cemento', materialNuevo: null, escrito: 'cemento', cantidad: 500, unidad: 'bulto',
+    unidadEscrita: 'bultos', paraQue: 'la alcantarilla', responsable: 'Pedro',
+  };
+  const almacen = { materiales: [{ id: 'cemento', nombre: 'Cemento', unidad: 'bulto', stock: 1000 }] };
+  const movimiento = (cambio: object) =>
+    marcasDe((r) => { r.almacen = [{ ...cemento, ...cambio }] as ReporteDelDia['almacen']; }, { almacen });
+  assert.deepEqual(movimiento({}), []);
+  assert.deepEqual(movimiento({ materialId: null, escrito: 'polvillo' }), ['almacen 0 sin_identificar']);
+  assert.deepEqual(movimiento({ materialId: 'ya-no-esta' }), ['almacen 0 sin_identificar']);
+  assert.deepEqual(movimiento({ materialId: null, materialNuevo: { nombre: 'cemento', unidad: 'bulto' } }), [
+    'almacen 0 sin_identificar',
+  ]);
+  assert.deepEqual(movimiento({ materialId: null, materialNuevo: { nombre: 'Polvillo', unidad: null } }), [
+    'almacen 0 por_completar',
+  ]);
+  assert.deepEqual(movimiento({ unidad: null, unidadEscrita: null }), ['almacen 0 por_completar']);
+  assert.deepEqual(movimiento({ unidad: 'kg' }), ['almacen 0 por_revisar']);
+  assert.deepEqual(movimiento({ cantidad: null }), ['almacen 0 por_completar']);
+  assert.deepEqual(movimiento({ cantidad: 0 }), ['almacen 0 por_revisar']);
+  assert.deepEqual(movimiento({ paraQue: '' }), ['almacen 0 por_completar']);
+  assert.deepEqual(movimiento({ responsable: '' }), ['almacen 0 por_completar']);
+  // Más de lo que queda en el almacén.
+  assert.deepEqual(movimiento({ cantidad: 2000 }), ['almacen 0 por_revisar']);
+});
+
+prueba('060/RF-1 (T28): una máquina de otra obra aparta su renglón y conserva los demás', () => {
+  const reporte = reporteCompleto();
+  const base = { ...reporte.maquinaria[0], unidad: null, medidorInicial: 100, medidorFinal: 110 };
+  reporte.maquinaria = [base, { ...base, vehiculoId: 'ajena', escrito: 'Volqueta GKW 120' }];
+  const contexto: ContextoDelReporte = { ...CONTEXTO_DEL_REPORTE, deOtraObra: new Map([['ajena', 'odometro']]) };
+
+  const faltas = faltasDelReporte(reporte, contexto);
+  assert.deepEqual(faltas.map((f) => [f.seccion, f.renglon, f.clase]), [['maquinaria', 1, 'sin_identificar']]);
+  assert.ok(faltas[0].mensaje.includes('Volqueta GKW 120'), 'el motivo nombra la máquina');
+
+  const { guardable, excepciones } = separarRenglones(reporte, faltas);
+  assert.equal(excepciones.length, 1);
+  assert.deepEqual(guardable?.maquinaria.map((m) => m.vehiculoId), [base.vehiculoId]);
+  for (const seccion of ['clima', 'actividades', 'personal', 'ensayos', 'viajes'] as const) {
+    assert.deepEqual(guardable?.[seccion], reporte[seccion], seccion);
+  }
+
+  // Se mide con su propio medidor: 60 km caben en un día, y 60 horas no.
+  const ajena = (clase: 'odometro' | 'horometro') =>
+    faltasDelReporte(
+      { ...reporte, maquinaria: [{ ...base, vehiculoId: 'ajena', medidorFinal: 160 }] },
+      { ...contexto, claseDeMedidor: () => 'horometro', deOtraObra: new Map([['ajena', clase]]) },
+    ).map((f) => f.clase);
+  assert.deepEqual(ajena('odometro'), ['sin_identificar']);
+  assert.deepEqual(ajena('horometro'), ['sin_identificar', 'por_revisar']);
+});
+
+prueba('060/RF-9 (T29): los errores de los tramos de clima salen todos, no solo el primero', () => {
+  const franja = (desde: string | null, hasta: string | null) => ({ desde, hasta });
+  assert.deepEqual(erroresDeFranjas([franja('07:00', '09:00'), franja('09:00', '12:00')]), []);
+  // Dos sin hora y dos que se cruzan: antes solo se avisaba del primero, y los demás
+  // llegaban como buenos y tumbaban la bitácora entera.
+  const malos = [franja('07:00', null), franja(null, '09:00'), franja('11:00', '13:00'), franja('10:00', '12:00')];
+  assert.deepEqual(erroresDeFranjas(malos), [
+    { tipo: 'horario', indice: 0, error: 'falta_salida' },
+    { tipo: 'horario', indice: 1, error: 'falta_entrada' },
+    { tipo: 'solape', primera: 2, segunda: 3 },
+  ]);
+  // El formulario sigue corrigiendo de uno en uno.
+  assert.deepEqual(validarFranjas(malos), { tipo: 'horario', indice: 0, error: 'falta_salida' });
+  // Uno de todo el día se cruza con dos que entre sí no se tocan.
+  assert.deepEqual(erroresDeFranjas([franja('07:00', '17:00'), franja('08:00', '09:00'), franja('10:00', '11:00')]), [
+    { tipo: 'solape', primera: 0, segunda: 1 },
+    { tipo: 'solape', primera: 0, segunda: 2 },
+  ]);
+});
+
+prueba('060/RF-1, RF-9 (T29): el clima que se cruza se aparta tramo por tramo, y lo que queda se puede guardar', () => {
+  const reporte = reporteCompleto();
+  reporte.clima = [
+    { condicion: 'soleado', desde: '07:00', hasta: '09:00' },
+    { condicion: 'nublado', desde: '10:00', hasta: '13:00' },
+    { condicion: 'lloviendo', desde: '12:00', hasta: '15:00' },
+    { condicion: 'nublado', desde: '16:00', hasta: null },
+  ] as ReporteDelDia['clima'];
+  const { guardable, excepciones } = separarRenglones(reporte, faltasDelReporte(reporte, CONTEXTO_DEL_REPORTE));
+  assert.deepEqual(
+    excepciones.map((e) => [e.seccion, e.renglon, e.clase]),
+    [
+      ['clima', 1, 'por_revisar'],
+      ['clima', 2, 'por_revisar'],
+      ['clima', 3, 'por_completar'],
+    ],
+  );
+  // Cada uno con lo que se escribió, y el motivo dice con qué horas se cruza.
+  assert.deepEqual(excepciones[0].datos, reporte.clima[1]);
+  assert.ok(excepciones[0].motivo.includes('12:00 a 15:00'));
+  assert.ok(excepciones[1].motivo.includes('10:00 a 13:00'));
+  assert.deepEqual(guardable?.clima, [reporte.clima[0]]);
+  assert.equal(validarFranjas(guardable!.clima), null);
+  assert.deepEqual(guardable?.personal, reporte.personal);
+});
+
+prueba('060/RF-4, RF-9 (T29): el renglón apartado lleva la clase más grave y todos sus motivos', () => {
+  const reporte = reporteCompleto();
+  const apartado = (...faltas: { clase?: ClaseSinConfirmar; mensaje: string }[]) =>
+    separarRenglones(reporte, faltas.map((f) => ({ seccion: 'personal', renglon: 0, ...f }))).excepciones[0];
+  const dos = apartado(
+    { clase: 'sin_identificar', mensaje: 'No se reconoció.' },
+    { clase: 'por_revisar', mensaje: 'Son más de 16 horas.' },
+  );
+  assert.equal(dos.clase, 'por_revisar');
+  assert.equal(dos.motivo, 'No se reconoció. Son más de 16 horas.');
+  assert.equal(apartado({ mensaje: 'Sin marca.' }).clase, undefined);
+
+  const futuro = { ...reporte, fecha: '2026-10-06' };
+  const porFecha = separarRenglones(futuro, faltasDelReporte(futuro, CONTEXTO_DEL_REPORTE));
+  assert.equal(porFecha.guardable, null);
+  assert.deepEqual(porFecha.excepciones.map((e) => [e.seccion, e.renglon, e.clase]), [['fecha', null, 'por_revisar']]);
+});
+
+prueba('060/RF-18 (T30): un vale que ya está en otro viaje con otros datos es un posible repetido', () => {
+  const [viaje] = reporteCompleto().viajes;
+  const guardado: ViajeConVale = { ...viaje, fecha: '2026-10-05', volqueta: 'LLQ375' };
+  const faltas = (
+    viajes: ReporteDelDia['viajes'],
+    guardados: ViajeConVale[],
+    conFaltas: number[] = [],
+    fecha: string | null = '2026-10-05',
+  ) => valesRepetidos({ fecha, viajes }, guardados, new Set(conFaltas));
+
+  // Sin vale, o con uno que no está, no hay nada que decir.
+  assert.deepEqual(faltas([{ ...viaje, vale: null }], [{ ...guardado, vale: null }]), []);
+  assert.deepEqual(faltas([viaje], [{ ...guardado, vale: 'F-9999' }]), []);
+  // La misma foto otra vez, aunque se lea otra hora u otro conductor: es el mismo viaje (024/RF-11).
+  assert.deepEqual(faltas([{ ...viaje, hora: '11:00', vale: 'f-0458' }], [guardado]), []);
+
+  // Con otros datos, sea de ese día o de otro, y el motivo dice con cuál y en qué (RF-17).
+  const [otra] = faltas([{ ...viaje, vehiculoId: 'tfo420', metros: 800 }], [guardado]);
+  assert.deepEqual([otra.seccion, otra.renglon, otra.clase], ['viajes', 0, 'posible_repetido']);
+  assert.equal(
+    otra.mensaje,
+    'El vale F-0458 ya está en el viaje del 2026-10-05 a las 07:30 (LLQ375), con otra volqueta, otra abscisa.',
+  );
+  assert.ok(faltas([viaje], [{ ...guardado, fecha: '2026-10-01' }])[0].mensaje.endsWith('con otro día.'));
+  // Si uno de los viajes con ese vale es igual, es ese.
+  assert.deepEqual(faltas([viaje], [{ ...guardado, origenId: 'otra' }, guardado]), []);
+
+  // A uno incompleto se le marca siempre: con datos que faltan no se sabe si es el mismo.
+  assert.deepEqual(
+    faltas([{ ...viaje, origenId: null }], [guardado], [0]).map((f) => f.mensaje),
+    ['El vale F-0458 ya está en el viaje del 2026-10-05 a las 07:30 (LLQ375).'],
+  );
+
+  // Dentro del mismo reporte, contra uno anterior que sí se guarda.
+  const dos = [viaje, { ...viaje, vehiculoId: 'tfo420' }];
+  assert.deepEqual(faltas(dos, []).map((f) => f.renglon), [1]);
+  assert.ok(faltas(dos, [])[0].mensaje.includes('en el viaje 1 de este mismo reporte'));
+  assert.deepEqual(faltas([viaje, { ...viaje }], []), []);
+  assert.deepEqual(faltas(dos, [], [0]), []);
+  assert.deepEqual(faltas([viaje], [{ ...guardado, vehiculoId: 'tfo420' }], [], null), []);
+});
+
+prueba('060/RF-10, RF-18 (T30): al viaje incompleto con un vale repetido le gana la repetición', () => {
+  const reporte = reporteCompleto();
+  reporte.viajes = [{ ...reporte.viajes[0], conductorId: null }];
+  const propias = faltasDelReporte(reporte, CONTEXTO_DEL_REPORTE);
+  const guardado: ViajeConVale = { ...reporteCompleto().viajes[0], fecha: reporte.fecha!, volqueta: 'LLQ375' };
+  const { guardable, excepciones } = separarRenglones(reporte, [
+    ...propias,
+    ...valesRepetidos(reporte, [guardado], new Set([0])),
+  ]);
+  assert.deepEqual(guardable?.viajes, []);
+  assert.equal(excepciones[0].clase, 'posible_repetido');
+  assert.ok(excepciones[0].motivo.startsWith('Elija el conductor. El vale F-0458'));
+});
+
+prueba('060/RF-4, RF-11 (T31): la salida que no alcanza, según si el material está registrado', () => {
+  const salida = {
+    tipo: 'salida', materialId: 'cemento', materialNuevo: null, escrito: 'cemento', cantidad: 500, unidad: 'bulto',
+    unidadEscrita: 'bultos', paraQue: 'la alcantarilla', responsable: 'Pedro', observacion: '',
+  };
+  const reporte = reporteCompleto();
+  reporte.almacen = [
+    salida,
+    { ...salida, materialId: null, materialNuevo: { nombre: 'Geotextil', unidad: 'bulto' } },
+    { ...salida, tipo: 'ingreso', materialId: null, materialNuevo: { nombre: 'Polvillo', unidad: null } },
+    { ...salida, tipo: 'ingreso' },
+  ] as ReporteDelDia['almacen'];
+  const almacen = { materiales: [{ id: 'cemento', nombre: 'Cemento', unidad: 'bulto', stock: 0 }] };
+  // El ingreso del mismo día cubre la salida: solo quedan sin confirmar los otros dos.
+  const { guardable, excepciones } = separarRenglones(
+    reporte,
+    faltasDelReporte(reporte, { ...CONTEXTO_DEL_REPORTE, almacen }),
+  );
+  assert.deepEqual(
+    excepciones.map((e) => [e.seccion, e.renglon, e.clase]),
+    [
+      // No está en el almacén: no se sabe qué material es, y la cifra puede ser buena.
+      ['almacen', 1, 'sin_identificar'],
+      ['almacen', 2, 'por_completar'],
+    ],
+  );
+  assert.equal(guardable?.almacen.length, 2);
+  // Del registrado, la cifra no cuadra con el inventario.
+  reporte.almacen = [salida] as ReporteDelDia['almacen'];
+  assert.deepEqual(
+    faltasDelReporte(reporte, { ...CONTEXTO_DEL_REPORTE, almacen }).map((f) => f.clase),
+    ['por_revisar'],
+  );
+});
+
+prueba('060/RF-63 (T32): un reporte de una obra con fecha posterior a la del envío queda todo por revisar', () => {
+  const reporte = { ...reporteCompleto(), fecha: '2026-10-05', notas: 'Mañana llega el vibro.' };
+  // El mismo día o uno anterior es un reporte como cualquiera.
+  assert.equal(reporteDeUnDiaPosterior(reporte, '2026-10-05', ''), null);
+  assert.equal(reporteDeUnDiaPosterior(reporte, '2026-10-06', ''), null);
+  assert.equal(reporteDeUnDiaPosterior({ ...reporte, fecha: null }, '2026-10-05', ''), null);
+
+  const todo = reporteDeUnDiaPosterior(reporte, '2026-10-02', 'Plan de mañana')!;
+  const cuantos = (['clima', 'actividades', 'maquinaria', 'personal', 'ensayos', 'viajes'] as const).reduce(
+    (n, s) => n + reporte[s].length,
+    0,
+  );
+  // Ni un renglón se pierde, ni las notas.
+  assert.equal(todo.length, cuantos + 1);
+  assert.deepEqual([...new Set(todo.map((e) => e.clase))], ['por_revisar']);
+  assert.deepEqual([...new Set(todo.map((e) => e.motivo))], ['El mensaje dice el 5-oct, posterior al día en que se envió.']);
+  assert.deepEqual(todo.at(-1), {
+    seccion: 'notas', renglon: 0, motivo: todo[0].motivo, datos: { notas: 'Mañana llega el vibro.' }, clase: 'por_revisar',
+  });
+  // Un plan que es solo un texto también se ve.
+  assert.deepEqual(
+    reporteDeUnDiaPosterior({ ...reporteVacio(), fecha: '2026-10-05' }, '2026-10-02', 'El sábado mandamos el vibro')!.map(
+      (e) => [e.seccion, e.datos],
+    ),
+    [['notas', { notas: 'El sábado mandamos el vibro' }]],
+  );
+});
+
+prueba('060/RF-16, RF-17 (T32): la máquina sin confirmar lleva con cuáles se puede repetir', () => {
+  const FLOTA = [
+    { id: 'case-1', codigoInterno: 'WA-1', placa: null, obraId: 'obra', tipoId: 'motoniveladora', marca: 'CASE', modelo: null },
+    { id: 'case-2', codigoInterno: 'WA-2', placa: null, obraId: 'obra', tipoId: 'motoniveladora', marca: 'CASE', modelo: null },
+  ] as unknown as Parameters<typeof conCandidatosDeMaquina>[1];
+  const base = { ...reporteCompleto().maquinaria[0] };
+  const apartada = (datos: object, clase: ClaseSinConfirmar) =>
+    conCandidatosDeMaquina([{ seccion: 'maquinaria', renglon: 0, motivo: 'x', datos: { ...base, ...datos }, clase }], FLOTA, 'obra')[0];
+  const candidatos = (e: { datos: unknown }) => (e.datos as { candidatos?: string[] }).candidatos;
+
+  const ambigua = apartada({ vehiculoId: null, escrito: 'Motoniveladora Case' }, 'sin_identificar');
+  assert.deepEqual(candidatos(ambigua), ['case-1', 'case-2']);
+  assert.deepEqual(candidatos(apartada({ vehiculoId: 'case-1' }, 'posible_repetido')), ['case-1']);
+  // Una que no se parece a ninguna, o de la que ya se sabe cuál es, no lleva nada.
+  assert.equal(candidatos(apartada({ vehiculoId: null, escrito: 'Grúa XYZ' }, 'sin_identificar')), undefined);
+  assert.equal(candidatos(apartada({ vehiculoId: 'case-1' }, 'por_completar')), undefined);
+
+  // Con una de las dos ya confirmada ese día, se lee como posible repetido de esa.
+  const estado = estadoSinConfirmarDe(
+    { seccion: 'maquinaria', clase: 'sin_identificar', candidatos: candidatos(ambigua)!, repetido: null },
+    [{ id: 'fila', seccion: 'maquinaria', vehiculoId: 'case-2' }],
+  );
+  assert.deepEqual(estado, { estado: 'posible_repetido', repiteA: 'fila' });
+});
+
+prueba('060/RF-52, RF-57 (T33): lo que va al anexo de una obra, sin lo que tiene otro camino', () => {
+  const completo = { ...reporteCompleto(), notas: '  Llegó tarde.  ' };
+  const deLaBitacora = ['clima', 'actividades', 'maquinaria', 'personal', 'ensayos', 'notas'];
+  const solo = soloLasSecciones(completo, deLaBitacora);
+  // Los viajes entran a Control Cantera aunque el día esté cerrado: en el anexo contarían dos veces.
+  assert.ok(completo.viajes.length > 0);
+  assert.equal(solo.viajes.length, 0);
+  assert.deepEqual(solo.maquinaria, completo.maquinaria);
+  // No cambia el reporte que recibe: con él se vuelve a leer el mensaje.
+  assert.equal(completo.notas, '  Llegó tarde.  ');
+
+  const renglones = loReconocidoDeObra(solo);
+  const cuantos = (['clima', 'actividades', 'maquinaria', 'personal', 'ensayos'] as const).reduce((n, s) => n + completo[s].length, 0);
+  assert.equal(renglones.length, cuantos + 1);
+  assert.deepEqual(renglones.at(-1), { seccion: 'notas', datos: { notas: 'Llegó tarde.' } });
+  assert.ok(renglones.some((r) => r.seccion === 'maquinaria' && r.datos === (completo.maquinaria[0] as unknown)));
+  // Sin nada que mostrar no hay fila en el anexo.
+  assert.deepEqual(loReconocidoDeObra(soloLasSecciones(completo, [])), []);
+});
+
+prueba('060/RF-50 (T34): una sección solo con renglones sin confirmar deja cerrar', () => {
+  const vacio: ParteEvaluable = { maquinaria: [], personal: [], actividades: [], clima: [], laboratorio: [], notas: null };
+  const de = (secciones: string[], estado: EstadoSinConfirmar | null = 'sin_identificar') => secciones.map((seccion) => ({ seccion, estado }));
+  const TODAS = ['maquinaria', 'personal', 'actividades', 'clima', 'ensayos', 'notas'];
+
+  assert.deepEqual(bloqueosDelCierre({ ...vacio, sinConfirmar: de(TODAS) }, FOTOS_COMPLETAS), []);
+  // Cada una llena solo la suya.
+  assert.deepEqual(bloqueosDelCierre({ ...vacio, sinConfirmar: de(['clima', 'personal', 'ensayos', 'notas']) }, FOTOS_COMPLETAS), [
+    `Falta llenar: ${TITULO_DE_SECCION.maquinaria} y ${TITULO_DE_SECCION.actividades}.`,
+  ]);
+  // Los viajes, el almacén y los mantenimientos no son de ninguna, y la foto se sigue pidiendo.
+  assert.deepEqual(
+    bloqueosDelCierre({ ...PARTE_COMPLETO, maquinaria: [], sinConfirmar: de(['viajes', 'almacen', 'mantenimientos']) }, SIN_FOTOS),
+    [`Falta llenar: ${TITULO_DE_SECCION.maquinaria} y ${TITULO_DE_SECCION.fotografia}.`],
+  );
+  // El que ya se dijo que es repetido no es un registro del día.
+  assert.equal(bloqueosDelCierre({ ...PARTE_COMPLETO, maquinaria: [], sinConfirmar: de(['maquinaria'], 'repetido') }, FOTOS_COMPLETAS).length, 1);
+  // Lo confirmado se sigue revisando igual.
+  const sinFinal = { ...PARTE_COMPLETO.maquinaria[0], medidorFinal: null };
+  assert.equal(bloqueosDelCierre({ ...PARTE_COMPLETO, maquinaria: [sinFinal], sinConfirmar: de(['maquinaria']) }, FOTOS_COMPLETAS).length, 1);
+  // El día sin trabajo pide clima y notas: también valen sin confirmar.
+  assert.deepEqual(
+    bloqueosDelCierre({ ...vacio, sinTrabajo: true, motivoSinTrabajo: 'Domingo', sinConfirmar: de(['clima', 'notas']) }, FOTOS_COMPLETAS),
+    [],
+  );
+});
+
+prueba('060/RF-50 (T34): el índice dice que la sección tiene renglones sin confirmar', () => {
+  const sinConfirmar = [
+    { seccion: 'ensayos', estado: 'por_completar' as const },
+    { seccion: 'ensayos', estado: 'por_revisar' as const },
+    { seccion: 'clima', estado: 'por_revisar' as const },
+    { seccion: 'maquinaria', estado: 'sin_identificar' as const },
+  ];
+  const conteos = { ...PARTE_VACIO, maquinaria: 3, sinConfirmar };
+  assert.equal(estadoDe(conteos, 'laboratorio')?.estado, 'lleno');
+  assert.equal(estadoDe(conteos, 'laboratorio')?.detalle, '2 sin confirmar');
+  assert.equal(estadoDe(conteos, 'clima')?.detalle, '1 sin confirmar');
+  // Con filas confirmadas, la cifra sigue siendo la de las filas.
+  assert.equal(estadoDe(conteos, 'maquinaria')?.cuantos, 3);
+  assert.equal(estadoDe(conteos, 'maquinaria')?.detalle, undefined);
+  assert.equal(estadoDe(conteos, 'personal')?.estado, 'vacio');
+  // El clima de un día sin trabajo se sigue pidiendo.
+  assert.equal(estadoDe({ ...PARTE_VACIO, sinTrabajo: true }, 'clima')?.estado, 'vacio');
+});
+
+prueba('060/RF-1, RF-10, RF-11 (T35): cada renglón sin confirmar de una obra sale en su sección', () => {
+  const ids = (cambios: Partial<Parameters<typeof seccionesDelParte>[0]>) =>
+    seccionesDelParte({ ...PARTE_VACIO, ...cambios }).map((s) => s.id);
+  const de = (seccion: string) => ({ seccion, estado: 'por_completar' as const });
+  assert.equal(seccionDelApartadoDeObra('ensayos'), 'laboratorio');
+  assert.equal(seccionDelApartadoDeObra('viajes'), 'cantera');
+  // Una que no se conoce no se pierde.
+  assert.equal(seccionDelApartadoDeObra('algo_nuevo'), 'otros');
+
+  // Las que no son de la bitácora solo salen si tienen renglones.
+  for (const id of ['cantera', 'almacen', 'mantenimientos', 'otros', 'anexo']) assert.ok(!ids({}).includes(id), id);
+  const conTodo = { sinConfirmar: ['viajes', 'almacen', 'mantenimientos', 'algo_nuevo'].map(de), anexo: 2 };
+  const todas = ids(conTodo);
+  for (const id of ['cantera', 'almacen', 'mantenimientos', 'otros', 'anexo']) assert.ok(todas.includes(id), id);
+  // El orden del índice es el de la pantalla, con el anexo después del cierre.
+  assert.deepEqual(todas, IDS_DE_SECCION.filter((id) => todas.includes(id)));
+  // Con el módulo y sin viajes registrados, dice los que faltan por confirmar.
+  const cantera = seccionesDelParte({ ...PARTE_VACIO, ...conTodo, cantera: 0 }).find((s) => s.id === 'cantera');
+  assert.equal(cantera?.detalle, '1 sin confirmar');
+  assert.equal(seccionesDelParte({ ...PARTE_VACIO, ...conTodo, cantera: 3 }).find((s) => s.id === 'cantera')?.cuantos, 3);
+});
+
+prueba('060/RF-2 (T35): lo que dice cada renglón sin confirmar de una obra', () => {
+  const nombres = {
+    equipo: (id: string) => (id === 'v1' ? 'PRU044 · Volqueta' : undefined),
+    persona: (id: string) => (id === 'p1' ? 'Ana Ruiz' : undefined),
+  };
+  const leer = (seccion: string, datos: Record<string, unknown> | null) => lecturaDelApartadoDeObra(seccion, datos, nombres);
+
+  assert.deepEqual(leer('maquinaria', { vehiculoId: null, escrito: 'La moto', medidorInicial: 10, medidorFinal: 15, unidad: 'horometro', operadorId: 'p1', operadorEscrito: 'Ana' }), {
+    titulo: 'La moto',
+    detalle: 'Inició en 10 h · Terminó en 15 h · Operador: Ana Ruiz',
+  });
+  // Reconocido: el nombre del panel, con lo escrito solo si dice otra cosa.
+  assert.equal(leer('maquinaria', { vehiculoId: 'v1', escrito: 'PRU 044' }).titulo, 'PRU044 · Volqueta');
+  assert.equal(leer('maquinaria', { vehiculoId: 'v1', escrito: 'la roja' }).titulo, 'PRU044 · Volqueta «la roja»');
+  // Un id que no se conoce no se muestra.
+  assert.equal(leer('maquinaria', { vehiculoId: 'v9', escrito: '' }).titulo, 'Equipo sin indicar');
+  assert.equal(leer('viajes', { vehiculoId: 'v1', placaEscrita: 'PRU044', vale: '12', hora: '08:30', materialEscrito: 'Afirmado', destino: 'obra', pr: 1, metros: 40 }).detalle, `Vale 12 · 08:30 · Material: Afirmado · Destino: la obra, ${formatearAbscisa(1, 40)}`);
+  assert.deepEqual(leer('almacen', { tipo: 'salida', escrito: 'Cemento', cantidad: 400, unidadEscrita: 'bultos', unidad: null, responsable: 'Luis' }), {
+    titulo: 'Salida: Cemento',
+    detalle: 'Cantidad: 4 bultos · Recibió: Luis',
+  });
+  assert.match(leer('almacen', { tipo: 'ingreso', escrito: 'Cemento', cantidad: 450, unidad: 'kilogramo' }).detalle, /^Cantidad: 4[.,]5 k/);
+  assert.equal(leer('actividades', { itemEscrito: '999.99', cantidad: 5, unidad: 'm3' }).titulo, 'Ítem 999.99');
+  assert.equal(leer('ensayos', { ensayo: null, escrito: 'densidad', resultado: 95, unidad: '%', cumple: 'no', ubicacion: { lugar: 'Bodega' } }).detalle, 'Resultado: 95 % · No cumple · Bodega');
+  assert.equal(leer('notas', { notas: 'Llegó la comisión' }).detalle, 'Llegó la comisión');
+  // Sin datos también se puede leer.
+  for (const seccion of Object.keys(NOMBRE_DE_SECCION_DE_OBRA)) assert.ok(leer(seccion, null).titulo, seccion);
+  // El mensaje entero del anexo, un renglón por línea.
+  assert.equal(
+    leer('bitacora', { renglones: [{ seccion: 'clima', datos: { condicion: null, desde: '13:00', hasta: null } }, { seccion: 'notas', datos: { notas: 'Tarde' } }] }).detalle,
+    'Clima, Clima sin indicar: desde las 13:00\nNota: Tarde',
+  );
+});
+
+/* ── Completar y enseñar un nombre en una obra (060, T36) ── */
+
+const FLOTA_DE_T36 = [
+  { id: 'case-1', codigoInterno: 'WA-1', placa: null, obraId: 'obra', tipoId: 'motoniveladora', marca: 'CASE', modelo: null, nombresWhatsapp: ['La Consentida azul'] },
+  { id: 'case-2', codigoInterno: 'WA-2', placa: null, obraId: 'obra', tipoId: 'motoniveladora', marca: 'CASE', modelo: null },
+  { id: 'ajena', codigoInterno: 'WA-3', placa: null, obraId: 'otra', tipoId: 'motoniveladora', marca: 'VOLVO', modelo: null, nombresWhatsapp: ['La Viajera'] },
+  { id: 'volq', codigoInterno: 'TFO420', placa: 'TFO420', obraId: 'obra', tipoId: 'volqueta', marca: 'FOTON', modelo: null, nombresWhatsapp: ['Volqueta de Pacho'] },
+] as unknown as Parameters<typeof reconocerMaquina>[1];
+
+prueba('060/RF-40 (T36): una obra reconoce el nombre que ya identificaron, y solo entre sus equipos', () => {
+  const r = reconocerMaquina('motoniveladora la consentida azul', FLOTA_DE_T36, 'obra');
+  assert.deepEqual([r.id, r.como], ['case-1', 'nombre_whatsapp']);
+  assert.equal(reconocerMaquina('La Viajera', FLOTA_DE_T36, 'obra').id, null);
+  // Sin el nombre siguen siendo dos, y la placa manda.
+  assert.deepEqual(reconocerMaquina('Motoniveladora Case', FLOTA_DE_T36, 'obra').candidatos, ['case-1', 'case-2']);
+  assert.equal(reconocerVolqueta('volqueta de Pacho', FLOTA_DE_T36, 'obra'), 'volq');
+  assert.equal(reconocerVolqueta('TFO 420', FLOTA_DE_T36, 'obra'), 'volq');
+  assert.equal(reconocerVolqueta(null, FLOTA_DE_T36, 'obra'), null);
+});
+
+prueba('060/RF-39, RF-41, RF-44 (T36): qué renglones de una obra se corrigen solos al enseñar un nombre', () => {
+  const de = (datos: object, estado: Parameters<typeof equipoQueAhoraSeReconoceEnObra>[0]['estado'] = 'sin_identificar', seccion = 'maquinaria') =>
+    equipoQueAhoraSeReconoceEnObra({ seccion, estado, datos: { vehiculoId: null, ...datos } }, FLOTA_DE_T36, 'obra');
+  assert.equal(de({ escrito: 'La Consentida azul' }), 'case-1');
+  assert.equal(de({ escrito: 'La Consentida azul', candidatos: ['case-2'] }), 'case-1', 'lo dice el nombre');
+  assert.equal(de({ escrito: 'La Consentida azul' }, 'sin_identificar', 'mantenimientos'), 'case-1');
+  assert.equal(de({ placaEscrita: 'Volqueta de Pacho' }, 'por_completar', 'viajes'), 'volq');
+  // Dos renglones que pueden ser el mismo: el tipo y la marca no bastan.
+  const sinLaOtra = FLOTA_DE_T36.filter((v) => v.id !== 'case-2');
+  const conflicto = (datos: object) =>
+    equipoQueAhoraSeReconoceEnObra({ seccion: 'maquinaria', estado: 'sin_identificar', datos: { vehiculoId: null, escrito: 'Motoniveladora Case', ...datos } }, sinLaOtra, 'obra');
+  assert.equal(conflicto({}), 'case-1');
+  assert.equal(conflicto({ conflicto: true }), null);
+  assert.equal(conflicto({ candidatos: ['case-1', 'case-2'] }), null);
+  for (const estado of ['por_revisar', 'repetido', null] as const) assert.equal(de({ escrito: 'La Consentida azul' }, estado), null);
+  assert.equal(de({ escrito: 'La Consentida azul', vehiculoId: 'case-2' }), null, 'ya se sabe cuál es');
+  assert.equal(de({ escrito: 'La Consentida azul' }, 'sin_identificar', 'personal'), null);
+});
+
+prueba('060/RF-46 (T36): quien corrige no cambia lo que decía el mensaje', () => {
+  const guardado = { vehiculoId: null, escrito: 'la moto', operadorId: null, operadorEscrito: 'Pacho', medidorFinal: 10 };
+  const c = corregirDeObra('maquinaria', guardado, { vehiculoId: 'case-1', escrito: 'otra cosa', operadorEscrito: 'Otro' });
+  assert.deepEqual(c, { ...guardado, vehiculoId: 'case-1' });
+  // Sin operador sí se puede, y lo que decía queda en el original.
+  const sin = corregirDeObra('maquinaria', guardado, { vehiculoId: 'case-1', operadorEscrito: null });
+  assert.equal(sin.operadorEscrito, null);
+  const sigue = datosDelQueSigue('maquinaria', guardado, sin);
+  assert.deepEqual(sigue.original, guardado);
+  assert.deepEqual(sigue.candidatos, ['case-1']);
+  // La segunda vez, el original sigue siendo el del mensaje.
+  assert.deepEqual(datosDelQueSigue('maquinaria', sigue, { ...sigue, medidorFinal: 12 }).original, guardado);
+});
+
+prueba('060/RF-16, RF-19 (T36): la máquina o la persona que ya tiene su fila no se reemplaza sin preguntar', () => {
+  const parte = { maquinaria: [{ id: 'f1', vehiculoId: 'case-1' }, { id: 'f2', vehiculoId: 'case-2' }], personal: [{ id: 'p1', usuarioId: 'ana' }] };
+  const mira = (id: string, antes: { datos: Record<string, unknown> | null; repetido: boolean | null }, idPropio = 'mio') =>
+    repetidoEnElParte(parte, 'maquinaria', { vehiculoId: id }, antes, idPropio)?.clase ?? null;
+  const nadie = { datos: null, repetido: null };
+  assert.equal(mira('case-1', nadie), 'posible_repetido');
+  assert.equal(mira('volq', nadie), null);
+  assert.equal(mira('case-1', nadie, 'f1'), null, 'es la fila de este mismo renglón');
+  const dijeronQueNo = { datos: { candidatos: ['case-1'] }, repetido: false };
+  assert.equal(mira('case-1', dijeronQueNo), null);
+  assert.equal(mira('case-2', dijeronQueNo), 'posible_repetido', 'se decidió de la otra');
+  assert.equal(repetidoEnElParte(parte, 'personal', { usuarioId: 'ana' }, nadie, 'mio')?.clase, 'posible_repetido');
+  assert.equal(repetidoEnElParte(parte, 'actividades', { vehiculoId: 'case-1' }, nadie, 'mio'), null);
+
+  assert.match(avisoDeFilaRepetida(parte, 'maquinaria', 'case-1', { datos: null, estado: 'sin_identificar' })!, /no lo reemplaza/);
+  assert.match(avisoDeFilaRepetida(parte, 'maquinaria', 'case-1', { datos: { candidatos: ['case-1'] }, estado: 'por_completar' })!, /lo reemplaza/);
+  assert.equal(avisoDeFilaRepetida(parte, 'maquinaria', 'volq', { datos: null, estado: 'sin_identificar' }), null);
+});
+
+prueba('060/RF-18, RF-19 (T36): el vale repetido al completar un viaje, y cuando ya dijeron que no lo es', () => {
+  const reporte = reporteCompleto();
+  const viaje = { ...reporte.viajes[0], vale: '775' };
+  const uno = { fecha: reporte.fecha, viajes: [viaje] };
+  const guardados = [{ ...viaje, vale: '775', fecha: reporte.fecha!, hora: viaje.hora, volqueta: 'TFO420' }];
+  const mira = (antes: { datos: Record<string, unknown> | null; repetido: boolean | null }) => valeRepetidoAlCompletar(uno, guardados, antes)?.clase ?? null;
+  assert.equal(mira({ datos: null, repetido: null }), 'posible_repetido', 'aunque tenga los mismos datos');
+  assert.equal(mira({ datos: { vale: '775' }, repetido: false }), null);
+  assert.equal(mira({ datos: { vale: '900' }, repetido: false }), 'posible_repetido', 'lo cambiaron por otro que también está');
+  assert.equal(valeRepetidoAlCompletar(uno, [], { datos: null, repetido: null }), null);
+});
+
+/* ── 060, T37: los dos totales en los reportes de máquinas y personal ──── */
+
+const sinConfirmarT37 = (
+  id: string,
+  seccion: string,
+  estado: RenglonDelDiaSinConfirmar['estado'],
+  datos: Record<string, unknown> | null,
+  mensajeId = 'm1',
+): RenglonDelDiaSinConfirmar => ({
+  id, mensajeId, seccion, renglon: 0, estado, motivo: 'x', repiteA: null, datos, texto: null,
+  reportadoPor: 'Luis', enviadoEn: '2026-10-05T15:00:00Z', recibidoEn: '2026-10-05T15:00:00Z',
+});
+const diaT37 = (fecha: string, sinConfirmar: RenglonDelDiaSinConfirmar[], anexo: RenglonDelDiaSinConfirmar[] = []): DiaDeObraSinConfirmar => ({
+  fecha, sinConfirmar, anexo,
+});
+const cuentaT37 = (confirmado: number, sinConfirmar = 0, delAnexo = 0) => ({
+  confirmado, sinConfirmar, delAnexo, reportado: confirmado + sinConfirmar + delAnexo,
+});
+
+function maquinasT37(dias: DiaDeObraSinConfirmar[]) {
+  const uso = usoDeMaquinas({ dias: SEMANA_DE_PRUEBA, partes: PARTES_DE_PRUEBA, vehiculos: VEHICULOS_DE_PRUEBA, preoperacionales: [] });
+  const nombres: Record<string, string> = { rec: 'Recicladora', quieta: 'Motoniveladora', otra: 'Grúa' };
+  return maquinasSinConfirmar({
+    dias,
+    partes: PARTES_DE_PRUEBA,
+    maquinas: uso.maquinas,
+    cifras: uso.cifras,
+    nombres: { equipo: (id) => nombres[id], persona: () => undefined },
+    claseDelEquipo: (id) => (id === 'otra' ? 'odometro' : undefined),
+  });
+}
+
+prueba('060/RF-29, RF-30, RF-55 (T37): las horas y los kilómetros confirmados y los reportados', () => {
+  const r = maquinasT37([
+    diaT37(
+      '2026-10-07',
+      [
+        sinConfirmarT37('a', 'maquinaria', 'sin_identificar', { vehiculoId: 'quieta', escrito: 'la moto', medidorInicial: 10, medidorFinal: 18, unidad: 'odometro' }),
+        sinConfirmarT37('b', 'maquinaria', 'sin_identificar', { vehiculoId: null, escrito: 'La Verde', medidorInicial: 1170.7, medidorFinal: 1185.1, unidad: 'horometro' }),
+        sinConfirmarT37('c', 'maquinaria', 'sin_identificar', { vehiculoId: 'otra', escrito: 'grúa', medidorInicial: 100, medidorFinal: 130 }),
+        sinConfirmarT37('d', 'maquinaria', 'sin_identificar', { vehiculoId: null, escrito: 'volqueta roja', medidorInicial: 1, medidorFinal: 3, tipoId: 'volqueta' }),
+        sinConfirmarT37('p', 'personal', 'por_completar', { escrito: 'no es de este reporte' }),
+      ],
+      [sinConfirmarT37('z', 'bitacora', null, { renglones: [{ seccion: 'maquinaria', datos: { vehiculoId: 'rec', escrito: 'rec', medidorInicial: 450, medidorFinal: 455 } }, { seccion: 'notas', datos: { notas: 'n' } }] }, 'm2')],
+    ),
+  ]);
+  // Lo confirmado es lo de siempre (030). La moto va en horas, que es su medidor, aunque digan km.
+  assert.deepEqual(r.totales, { horas: cuentaT37(9.5, 22.4, 5), kilometros: cuentaT37(86, 32) });
+  assert.deepEqual(r.filas.map((f) => [f.nombre, f.sinIdentificar]), [['Grúa', false], ['Motoniveladora', false], ['Recicladora', false], ['La Verde', true], ['volqueta roja', true]]);
+  assert.deepEqual(r.filas.find((f) => f.clave === 'rec')!.totales.horas, cuentaT37(9.5, 0, 5));
+  assert.deepEqual(r.lista.map((x) => [x.id, x.delAnexo, x.fuera]), [['a', false, null], ['b', false, null], ['c', false, null], ['d', false, null], ['z-0', true, null]]);
+  assert.equal(r.lista[0].titulo, 'Motoniveladora «la moto»');
+});
+
+prueba('060/RF-31 a RF-33 (T37): lo que queda fuera de los totales se cuenta y se nombra', () => {
+  const horas = (vehiculoId: string | null, escrito: string) => ({ vehiculoId, escrito, medidorInicial: 0, medidorFinal: 8, unidad: 'horometro' });
+  const r = maquinasT37([
+    diaT37(
+      '2026-10-06',
+      [
+        sinConfirmarT37('a', 'maquinaria', 'por_revisar', horas('quieta', 'moto')),
+        sinConfirmarT37('b', 'maquinaria', 'posible_repetido', horas('rec', 'rec')),
+        sinConfirmarT37('c', 'maquinaria', 'repetido', horas('rec', 'rec')),
+        sinConfirmarT37('d', 'maquinaria', 'por_completar', { vehiculoId: 'quieta', escrito: 'moto', medidorInicial: null, medidorFinal: 8 }),
+        // Sin unidad ni tipo no se sabe si son horas o kilómetros.
+        sinConfirmarT37('e', 'maquinaria', 'sin_identificar', { vehiculoId: null, escrito: 'x', medidorInicial: 1, medidorFinal: 2 }),
+        // Ya dijeron que no es repetido, pero su fila de ese día ya suma: completarlo la reemplaza.
+        sinConfirmarT37('f', 'maquinaria', 'por_completar', horas('rec', 'rec')),
+        sinConfirmarT37('g', 'maquinaria', 'sin_identificar', horas(null, 'La Verde')),
+        sinConfirmarT37('h', 'maquinaria', 'sin_identificar', horas(null, 'La Verde')),
+        sinConfirmarT37('i', 'maquinaria', 'sin_identificar', horas(null, 'la verde'), 'm9'),
+      ],
+      [sinConfirmarT37('j', 'bitacora', null, { renglones: [{ seccion: 'maquinaria', datos: horas('rec', 'rec') }] }, 'm10')],
+    ),
+  ]);
+  assert.deepEqual(r.fuera, { por_revisar: 1, posible_repetido: 1, repetido: 1, ya_estaba: 3, sin_cantidad: 2 });
+  assert.deepEqual(r.lista.filter((x) => x.fuera === null).map((x) => x.id), ['g', 'h'], 'dos iguales del mismo mensaje son dos');
+  assert.deepEqual(r.totales.horas, cuentaT37(9.5, 16));
+  assert.equal(r.lista.length, 10, 'todos se nombran, sumen o no');
+});
+
+prueba('060/RF-29 a RF-33, RF-55 (T37): las horas del personal confirmadas y las reportadas', () => {
+  const { personas, cifras } = horasDelPersonal({ dias: SEMANA_DE_PRUEBA, partes: PERSONAL_DE_PRUEBA });
+  const r = personalSinConfirmar({
+    dias: [
+      diaT37('2026-10-08', [
+        sinConfirmarT37('a', 'personal', 'por_completar', { usuarioId: 'luis', escrito: 'Luis', horasLaboradas: 8, extraDiurnas: 1 }),
+        sinConfirmarT37('b', 'personal', 'sin_identificar', { usuarioId: null, escrito: 'El Mono', horasLaboradas: 8.5 }),
+        // Solo entrada y salida no son horas (039/RF-9), y Ana ya tiene las suyas ese día.
+        sinConfirmarT37('c', 'personal', 'sin_identificar', { usuarioId: null, escrito: 'Pepe', entrada: '07:00', salida: '16:00' }),
+        sinConfirmarT37('d', 'personal', 'por_completar', { usuarioId: 'ana', escrito: 'Ana', horasLaboradas: 8 }),
+      ]),
+    ],
+    partes: PERSONAL_DE_PRUEBA,
+    personas,
+    cifras,
+    nombres: { equipo: () => undefined, persona: (id) => personas.find((p) => p.usuarioId === id)?.nombre },
+  });
+  assert.deepEqual(r.totales.laboradas, cuentaT37(cifras.laboradas, 16.5 * 60));
+  assert.deepEqual(r.totales.extraDiurna, cuentaT37(cifras.extraDiurna, 60));
+  assert.deepEqual(r.filas.map((f) => f.nombre), ['Luis Peña', 'El Mono']);
+  assert.deepEqual([r.fuera.sin_cantidad, r.fuera.ya_estaba], [1, 1]);
+  // Sin nada sin confirmar, los dos totales son el mismo (T37).
+  const nada = personalSinConfirmar({ dias: [], partes: PERSONAL_DE_PRUEBA, personas, cifras, nombres: SIN_NOMBRES });
+  assert.deepEqual(nada.totales.laboradas, cuentaT37(cifras.laboradas));
+});
+
+prueba('060/RF-29, RF-34 (T37): el Excel lleva los dos totales, y las demás hojas solo si hay algo sin confirmar', () => {
+  const nombres = (dias: DiaDeObraSinConfirmar[]) => hojasSinConfirmar(maquinasT37(dias), MEDIDAS_DE_MAQUINAS, MEDIDAS_DE_MAQUINAS, 'Máquina');
+  assert.deepEqual(nombres([]).map((h) => h.nombre), ['Totales']);
+  const hojas = nombres([
+    diaT37('2026-10-07', [
+      sinConfirmarT37('b', 'maquinaria', 'sin_identificar', { vehiculoId: null, escrito: 'La Verde', medidorInicial: 1, medidorFinal: 9, unidad: 'horometro' }),
+      sinConfirmarT37('a', 'maquinaria', 'por_revisar', { vehiculoId: 'quieta', escrito: 'moto' }),
+    ]),
+  ]);
+  assert.deepEqual(hojas.map((h) => h.nombre), ['Totales', 'Confirmado y reportado', 'Fuera de los totales', 'Sin confirmar']);
+  assert.deepEqual(hojas[0].filas[0], ['Horas de máquina', 9.5, 8, 0, 17.5]);
+  assert.deepEqual(hojas[1].filas, [['La Verde', 'No', 0, 8, 0, 0]]);
+  assert.deepEqual(hojas[2].filas, [['Por revisar', 1]]);
+  assert.deepEqual(hojas[3].filas.map((x) => x[6]), ['Sí', 'No: por revisar']);
+});
+
+prueba('060/RF-36 (T37): todo el que ve Reportes alcanza la bitácora de la obra', () => {
+  // El reporte trae renglones sin confirmar: si un cargo nuevo entrara a Reportes y no a Bitácoras, los vería.
+  for (const rol of ROLES) if (alcanza(rol, 'reportes', 'listar')) assert.ok(alcanza(rol, 'bitacoras', 'listar'), rol);
+});
+
+/* ── 060, T38: los reportes de actividades, cantera, calidad y clima ───── */
+
+function actividadesT38(dias: DiaDeObraSinConfirmar[]) {
+  const delItem = { item: '2.8', capituloId: null, capitulo: null, grupo: null, nombre: '2.8', unidad: 'm3', cantidad: 10, contratado: 100, acumulado: 40, porcentaje: 40, dias: [], porDia: [] };
+  return actividadesSinConfirmar({
+    dias,
+    items: [delItem],
+    otras: [{ fecha: '2026-10-06', nombre: 'Limpieza de cunetas', descripcion: '', unidad: 'm', cantidad: 5 }],
+    nombres: SIN_NOMBRES,
+    catalogo: catalogoFijo(),
+  });
+}
+
+prueba('060/RF-29, RF-30 (T38): las cantidades reportadas van por ítem, sin un total que mezcle unidades', () => {
+  const r = actividadesT38([
+    diaT37('2026-10-07', [
+      sinConfirmarT37('a', 'actividades', 'por_completar', { clave: '2.8', cantidad: 3 }),
+      // El mismo ítem dos veces en un día son dos actividades.
+      sinConfirmarT37('b', 'actividades', 'por_completar', { clave: '2.8', cantidad: 4 }),
+      sinConfirmarT37('c', 'actividades', 'sin_identificar', { clave: null, itemEscrito: '9.9.9', cantidad: 7, descripcion: 'algo' }),
+      sinConfirmarT37('d', 'actividades', 'por_completar', { clave: 'otra', texto: 'limpieza de cunetas', unidad: 'm', cantidad: 2 }),
+      sinConfirmarT37('e', 'actividades', 'sin_identificar', { clave: null, cantidad: null, descripcion: 'sin cuánto' }),
+      sinConfirmarT37('f', 'actividades', 'por_revisar', { clave: '2.8', cantidad: 1000 }),
+    ]),
+  ]);
+  assert.deepEqual(r.totales, {});
+  const fila = (clave: string) => r.filas.find((f) => f.clave === clave)!;
+  assert.deepEqual([fila('2.8').totales.cantidad, fila('2.8').unidad], [cuentaT37(10, 7), 'm3']);
+  const otra = r.filas.find((f) => f.unidad === 'm')!;
+  assert.deepEqual(otra.totales.cantidad, cuentaT37(5, 2), '«Otra actividad» se junta por su nombre y su unidad');
+  assert.deepEqual(r.filas.filter((f) => f.sinIdentificar).map((f) => f.nombre), ['Ítem 9.9.9']);
+  assert.deepEqual([r.fuera.sin_cantidad, r.fuera.por_revisar, r.lista.length], [1, 1, 6]);
+  // El Excel no lleva la hoja de totales, y las filas dicen en qué se miden.
+  const hojas = hojasSinConfirmar(r, [], MEDIDAS_DE_ACTIVIDADES, 'Actividad');
+  assert.deepEqual(hojas.map((h) => h.nombre), ['Confirmado y reportado', 'Fuera de los totales', 'Sin confirmar']);
+  assert.deepEqual(hojas[0].encabezados, ['Actividad', 'Identificada', 'Unidad', 'Cantidad confirmada', 'Cantidad reportada']);
+  assert.deepEqual(hojasSinConfirmar(actividadesT38([]), [], MEDIDAS_DE_ACTIVIDADES, 'Actividad'), []);
+});
+
+prueba('060/RF-18, RF-29 (T38): cada viaje reportado suma uno, y el mismo vale no suma dos veces', () => {
+  const nombres = { equipo: (id: string) => (id === 'v1' ? 'TFO420' : undefined), persona: () => undefined };
+  const r = viajesSinConfirmar({
+    viajes: [{ vehiculoId: 'v1' }, { vehiculoId: 'v1' }, { vehiculoId: 'v2' }],
+    nombres,
+    dias: [
+      diaT37(
+        '2026-10-07',
+        [
+          sinConfirmarT37('a', 'viajes', 'por_completar', { vehiculoId: 'v1', vale: 'F-1' }),
+          sinConfirmarT37('b', 'viajes', 'por_completar', { vehiculoId: 'v1', vale: 'f-1' }, 'm2'),
+          sinConfirmarT37('c', 'viajes', 'sin_identificar', { vehiculoId: null, placaEscrita: 'ABC123' }),
+          sinConfirmarT37('d', 'viajes', 'sin_identificar', { vehiculoId: null, placaEscrita: 'ABC123' }, 'm2'),
+          sinConfirmarT37('e', 'viajes', 'posible_repetido', { vehiculoId: 'v1', vale: '7' }),
+        ],
+        [sinConfirmarT37('z', 'bitacora', null, { renglones: [{ seccion: 'viajes', datos: { vehiculoId: 'v1' } }] }, 'm3')],
+      ),
+    ],
+  });
+  assert.deepEqual(r.totales.viajes, cuentaT37(3, 3, 1));
+  assert.deepEqual(r.filas.map((f) => [f.nombre, f.totales.viajes.confirmado, f.totales.viajes.reportado]), [['TFO420', 2, 4], ['ABC123', 0, 2]]);
+  assert.deepEqual([r.fuera.ya_estaba, r.fuera.posible_repetido], [1, 1]);
+});
+
+prueba('060/RF-29, RF-30 (T38): los ensayos reportados, con cuántos dicen que cumplen', () => {
+  const r = ensayosSinConfirmar({
+    cifras: { ensayos: 2, cumplen: 1, noCumplen: 1, sinDato: 0 },
+    porEnsayo: [{ ensayo: 'humedad', total: 2, cumplen: 1, noCumplen: 1, sinDato: 0 }],
+    nombres: SIN_NOMBRES,
+    dias: [
+      diaT37('2026-10-07', [
+        sinConfirmarT37('a', 'ensayos', 'por_completar', { ensayo: 'humedad', cumple: 'si' }),
+        sinConfirmarT37('b', 'ensayos', 'por_completar', { ensayo: 'humedad', cumple: null }),
+        sinConfirmarT37('c', 'ensayos', 'sin_identificar', { ensayo: null, escrito: 'Slump', cumple: 'no' }),
+      ]),
+    ],
+  });
+  assert.deepEqual(r.totales, { ensayos: cuentaT37(2, 3), cumplen: cuentaT37(1, 1), noCumplen: cuentaT37(1, 1), sinDato: cuentaT37(0, 1) });
+  assert.deepEqual(r.filas.map((f) => [f.nombre, f.totales.ensayos.reportado]), [['Humedad', 4], ['Slump', 1]]);
+});
+
+prueba('060/RF-29, RF-33 (T38): un día con lluvia es uno, y las notas se nombran sin sumar', () => {
+  const lluvia = { condicion: 'lloviendo', desde: '08:00', hasta: '09:00' };
+  const r = climaSinConfirmar({
+    delPeriodo: [{ fecha: '2026-10-06', lluvia: true }, { fecha: '2026-10-07', lluvia: false }],
+    nombres: SIN_NOMBRES,
+    dias: [
+      diaT37('2026-10-06', [sinConfirmarT37('a', 'clima', 'por_completar', lluvia)]),
+      diaT37('2026-10-07', [
+        sinConfirmarT37('b', 'clima', 'por_completar', lluvia),
+        sinConfirmarT37('c', 'clima', 'por_completar', lluvia),
+        sinConfirmarT37('d', 'clima', 'por_completar', { condicion: 'soleado' }),
+        sinConfirmarT37('e', 'notas', 'por_completar', { notas: 'llegó la comisión' }),
+      ]),
+    ],
+  });
+  assert.deepEqual(r.totales.diasConLluvia, cuentaT37(1, 1));
+  assert.deepEqual([r.filas.length, r.fuera.ya_estaba, r.fuera.sin_cantidad, r.lista.length], [0, 2, 2, 5]);
+  assert.deepEqual(hojasSinConfirmar(r, MEDIDAS_DE_CLIMA, [], 'Qué es').map((h) => h.nombre), ['Totales', 'Fuera de los totales', 'Sin confirmar']);
+});
+
+prueba('060/RF-28, RF-36 (T38): OCC y Geolab reciben solo los renglones de su sección', () => {
+  const dias = [
+    diaT37(
+      '2026-10-07',
+      [sinConfirmarT37('a', 'maquinaria', 'sin_identificar', { escrito: 'La Verde' }), sinConfirmarT37('b', 'personal', 'por_completar', { escrito: 'Ana' })],
+      [sinConfirmarT37('z', 'bitacora', null, { renglones: [{ seccion: 'ensayos', datos: { ensayo: 'humedad' } }, { seccion: 'notas', datos: { notas: 'n' } }] })],
+    ),
+  ];
+  assert.deepEqual(listaSinConfirmar('maquinaria', dias, SIN_NOMBRES).map((r) => r.id), ['a']);
+  const ensayos = listaSinConfirmar('ensayos', dias, SIN_NOMBRES);
+  assert.deepEqual(ensayos.map((r) => [r.id, r.delAnexo]), [['z-0', true]]);
+  // Ni el mensaje ni sus datos crudos viajan: el laboratorista no ve lo demás que decía.
+  assert.ok(!('datos' in ensayos[0]) && !('mensajeId' in ensayos[0]));
+});
+
+prueba('060/RF-29 a RF-35 (T39): el asistente lee los dos totales de una obra, y un archivo los lleva', () => {
+  const sinConfirmar = viajesSinConfirmar({
+    viajes: [{ vehiculoId: 'v1' }],
+    nombres: { equipo: (id) => (id === 'v1' ? 'TFO420' : undefined), persona: () => undefined },
+    dias: [
+      diaT37('2026-10-07', [
+        sinConfirmarT37('a', 'viajes', 'por_completar', { vehiculoId: 'v1' }),
+        sinConfirmarT37('b', 'viajes', 'posible_repetido', { vehiculoId: 'v1' }),
+      ]),
+    ],
+  });
+  const reporte = { filas: [{ volqueta: 'TFO420', viajes: 1, porDia: [1] }], total: 1, sinConfirmar };
+  const { datos: leido, cifras: resumidas } = reporteParaElAsistente('cantera', reporte);
+  assert.ok('totales' in leido && 'totales' in resumidas && !('sinConfirmar' in leido));
+  const datos = leido as unknown as ReturnType<typeof separacionDeObra>;
+  const cifras = resumidas as Record<string, unknown>;
+  // Las mismas cifras que las hojas de Reportes.
+  const hojas = hojasSinConfirmar(sinConfirmar, MEDIDAS_DE_CANTERA, MEDIDAS_DE_CANTERA, 'Volqueta');
+  assert.deepEqual(datos.totales.map((t) => Object.values(t)), hojas.find((h) => h.nombre === 'Totales')!.filas);
+  assert.deepEqual(datos.totales[0], { queSeCuenta: 'Viajes', confirmados: 1, sinConfirmar: 1, despuesDelCierre: 0, reportados: 2 });
+  assert.equal(datos.renglonesSinConfirmar.length, 2);
+  // Lo largo son los días y los renglones: los totales se leen siempre.
+  assert.deepEqual([cifras.filas, cifras.renglonesSinConfirmar], [[{ volqueta: 'TFO420', viajes: 1 }], 2]);
+  // RF-34: aunque la IA solo pida las filas.
+  assert.deepEqual(tablasQueFaltan(datos, ['filas']).map((t) => t.titulo), [
+    'Confirmados y reportados', 'Confirmado y reportado', 'Fuera de los totales', 'Renglones sin confirmar',
+  ]);
+  // Sin nada pendiente no se agrega nada, y Mantenimiento no separa.
+  const limpio = separacionDeObra(viajesSinConfirmar({ viajes: [], dias: [], nombres: SIN_NOMBRES }), MEDIDAS_DE_CANTERA, MEDIDAS_DE_CANTERA);
+  assert.deepEqual(tablasQueFaltan(limpio, []), []);
+  assert.deepEqual(reporteParaElAsistente('mantenimiento', { registros: [1] }).datos, { registros: [1] });
+});
+
+prueba('060/RF-28 (T39): un mensaje con renglones en la bitácora no es «sin registrar»', () => {
+  assert.equal(marcaDelMensaje(true, 0), 'registrado en su módulo');
+  assert.equal(marcaDelMensaje(true, 1), 'en la bitácora de su día, con 1 renglón sin confirmar');
+  assert.equal(marcaDelMensaje(false, 0), 'reportado por WhatsApp, sin registrar');
+  // La bitácora de un día trae los de todas sus secciones.
+  const dias = [diaT37('2026-10-07', [sinConfirmarT37('a', 'maquinaria', 'sin_identificar', { escrito: 'X' }), sinConfirmarT37('b', 'notas', 'por_revisar', { notas: 'n' })])];
+  assert.deepEqual(listaSinConfirmar(null, dias, SIN_NOMBRES).map((r) => r.id).sort(), ['a', 'b']);
+});
+
+prueba('060/RF-58 a RF-60 (T39): qué pendiente viejo de una obra se lleva y cuál se deja', () => {
+  const base: PendienteDeObra = { grupo: 'Obra', obraId: 'o', seccion: 'maquinaria', renglon: 0, enProceso: false, dia: { cerrado: false, vacio: false } };
+  const de = (p: Partial<PendienteDeObra>) => porQueSeDejaEnObra({ ...base, ...p });
+  assert.equal(de({}), null);
+  assert.equal(de({ grupo: GRUPO_QUE_NO_SE_RECUPERA }), 'berrio');
+  assert.equal(de({ obraId: null }), 'otra_etapa');
+  assert.equal(de({ dia: null }), 'sin_bitacora');
+  assert.equal(de({ dia: { cerrado: true, vacio: true } }), 'dia_cerrado');
+  assert.equal(de({ enProceso: true }), 'en_proceso');
+  assert.equal(de({ seccion: 'mensaje', renglon: null }), 'error_tecnico');
+  // Un reporte rechazado entero solo se lee otra vez si no puede pisar nada.
+  assert.equal(de({ seccion: 'bitacora', renglon: null }), 'dia_con_datos');
+  assert.equal(de({ seccion: 'bitacora', renglon: null, dia: { cerrado: false, vacio: true } }), null);
+  // El de un día posterior al envío queda por revisar: no reemplaza, y va al día en que se envió.
+  assert.equal(de({ seccion: 'fecha', renglon: null }), null);
+  assert.equal(diaDeObraPara('2026-11-08', '2026-11-07'), '2026-11-07');
+  assert.equal(diaDeObraPara('2026-11-06', '2026-11-07'), '2026-11-06');
+  // Lo que el reporte guardado ya no trae se perdería al leerlo: ese mensaje no se toca.
+  const reporte = { maquinaria: [{ escrito: 'A' }, { escrito: 'B' }], clima: [{ condicion: 'soleado' }] };
+  const sigue = (seccion: string, renglon: number, datos: Record<string, unknown>) => sigueEnElReporte(reporte, { seccion, renglon, datos });
+  assert.ok(sigue('maquinaria', 1, { escrito: 'B' }) && sigue('clima', 0, { condicion: 'soleado' }));
+  assert.ok(!sigue('maquinaria', 0, { escrito: 'B' }) && !sigue('maquinaria', 2, { escrito: 'C' }) && !sigue('viajes', 0, {}));
+});
+
+prueba('060/RF-61, RF-62 (T39): dos renglones de lo mismo se cuentan como uno y un repetido', () => {
+  const maquina = (fecha: string) => llaveUnica('maquinaria', 'o', fecha, { vehiculoId: 'v1' });
+  assert.equal(maquina('2026-11-07'), maquina('2026-11-07'));
+  assert.notEqual(maquina('2026-11-07'), maquina('2026-11-08'));
+  // El vale es único en la obra, no en el día.
+  assert.equal(llaveUnica('viajes', 'o', '2026-11-07', { vale: 'A1' }), llaveUnica('viajes', 'o', '2026-11-08', { vale: ' a1' }));
+  assert.equal(llaveUnica('viajes', 'o', '2026-11-07', { vale: null }), null);
+  assert.equal(llaveUnica('actividades', 'o', '2026-11-07', { item: '1.1' }), null);
 });

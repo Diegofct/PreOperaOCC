@@ -407,30 +407,42 @@ export type ErrorFranja =
  * contradecirse.
  */
 export function validarFranjas(franjas: Franja[]): ErrorFranja | null {
+  return erroresDeFranjas(franjas)[0] ?? null;
+}
+
+/**
+ * **Todos** los errores de los tramos, no solo el primero (spec 060, T29). Quien llena el
+ * formulario corrige de uno en uno y le basta `validarFranjas`; un reporte de WhatsApp
+ * aparta los tramos malos, y si no se le dicen todos, el que calló tumba la bitácora entera.
+ * Un tramo mal escrito no se compara con los demás: no se sabe qué horas ocupa.
+ */
+export function erroresDeFranjas(franjas: readonly Franja[]): ErrorFranja[] {
+  const errores: ErrorFranja[] = [];
   const minutos: { desde: number; hasta: number; indice: number }[] = [];
 
   for (const [indice, franja] of franjas.entries()) {
     const desde = minutosDeHora(franja.desde);
     const hasta = minutosDeHora(franja.hasta);
-    if (desde === null) return { tipo: 'horario', indice, error: 'falta_entrada' };
-    if (hasta === null) return { tipo: 'horario', indice, error: 'falta_salida' };
-    if (hasta <= desde) return { tipo: 'invertida', indice };
-    minutos.push({ desde, hasta, indice });
+    if (desde === null) errores.push({ tipo: 'horario', indice, error: 'falta_entrada' });
+    else if (hasta === null) errores.push({ tipo: 'horario', indice, error: 'falta_salida' });
+    else if (hasta <= desde) errores.push({ tipo: 'invertida', indice });
+    else minutos.push({ desde, hasta, indice });
   }
 
   const ordenadas = [...minutos].sort((a, b) => a.desde - b.desde);
-  for (let i = 1; i < ordenadas.length; i++) {
-    const anterior = ordenadas[i - 1];
-    const actual = ordenadas[i];
-    if (actual.desde < anterior.hasta) {
+  for (const [i, anterior] of ordenadas.entries()) {
+    // Con todos los que siguen y no solo con el vecino: uno de todo el día se pisa con
+    // varios que entre sí no se tocan.
+    for (const actual of ordenadas.slice(i + 1)) {
+      if (actual.desde >= anterior.hasta) break;
       // Se devuelven en el orden en que están escritas, no en el ordenado: es
       // como las va a ver quien tiene que arreglarlas.
       const [primera, segunda] = [anterior.indice, actual.indice].sort((a, b) => a - b);
-      return { tipo: 'solape', primera, segunda };
+      errores.push({ tipo: 'solape', primera, segunda });
     }
   }
 
-  return null;
+  return errores;
 }
 
 export function mensajeDeFranja(error: ErrorFranja): string {

@@ -117,8 +117,12 @@ interface Enlace {
 function dondeQuedo(p: PropuestaFila): { renglones: string[]; enlace: Enlace | null } {
   const r = p.resultado ?? {};
   const viajes = r.guardados?.length ?? 0;
+  // Con todo sin confirmar también está en la bitácora de su día (060/RF-1).
+  const enBitacora = !!r.parteId || !!r.sinConfirmar || !!r.anexo;
   const extra = [
     r.repetidos ? cuenta(r.repetidos, 'ya estaba guardado', 'ya estaban guardados') : null,
+    r.anexo ? 'Llegó después del cierre: está en el anexo' : null,
+    r.sinConfirmar ? `${cuenta(r.sinConfirmar, 'renglón', 'renglones')} sin confirmar${r.anexo ? '' : ' en la bitácora'}` : null,
     r.apartados ? `${cuenta(r.apartados, 'renglón', 'renglones')} en «No se pudo guardar»` : null,
   ].filter((x): x is string => !!x);
   // A la página de la obra del mensaje, el día del hecho si lo hay.
@@ -181,11 +185,11 @@ function dondeQuedo(p: PropuestaFila): { renglones: string[]; enlace: Enlace | n
       }
       return {
         renglones: [
-          r.parteId ? `Bitácora del ${p.fechaHecho ?? 'día'}` : 'No llegó a la bitácora',
+          enBitacora ? `Bitácora del ${p.fechaHecho ?? 'día'}` : 'No llegó a la bitácora',
           ...(viajes ? [`${cuenta(viajes, 'viaje', 'viajes')} en Control Cantera`] : []),
           ...extra,
         ],
-        enlace: r.parteId ? { titulo: 'Ver bitácora', ruta: enLaObra('bitacoras') } : null,
+        enlace: enBitacora ? { titulo: 'Ver bitácora', ruta: enLaObra('bitacoras') } : null,
       };
     case 'aprobado':
       return { renglones: ['Aprobado a mano (antes del guardado automático)'], enlace: null };

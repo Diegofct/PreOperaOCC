@@ -32,22 +32,13 @@ import { POR_PAGINA, usePaginacion } from '@/features/panel/usar-listado-filtrad
 import { NOMBRE_DE_SECCION_DE_EMPRESA, NOMBRE_DE_TIPO_DE_TRABAJO } from '@/shared/rules/bitacora-occ';
 import { rutaDeEmpresa } from '@/shared/rules/empresas';
 import { diaCorto } from '@/shared/rules/jornada';
-import type { Cuenta, FilaDeEquipoOcc, ResumenDeOcc, SinConfirmarDelResumen, TrabajoDelResumen } from '@/shared/rules/resumen-occ';
+import type { FilaDeEquipoOcc, ResumenDeOcc, SinConfirmarDelResumen, TrabajoDelResumen } from '@/shared/rules/resumen-occ';
 
-import { AvisoDeAbiertas, cifra } from './comunes';
+import { AvisoDeAbiertas, cifra, pieDeLaCuenta } from './comunes';
 import { loQueQuedoFuera, marcasDelRenglon, MEDIDAS, SUMA_EN } from './exportar-occ';
 
 type FilaDeEquipo = FilaDeEquipoOcc & { id: string };
 type FilaDeTipo = ResumenDeOcc['porTipo'][number] & { id: string };
-
-/** Debajo de la cifra confirmada: la reportada, y de qué se compone la diferencia. */
-function pieDeLaCuenta(c: Cuenta): string {
-  const mas = [
-    ...(c.sinConfirmar > 0 ? [`${cifra(c.sinConfirmar, 0)} sin confirmar`] : []),
-    ...(c.delAnexo > 0 ? [`${cifra(c.delAnexo, 0)} después del cierre`] : []),
-  ];
-  return `confirmados · ${cifra(c.reportado, 0)} reportados${mas.length > 0 ? ` (${mas.join(', ')})` : ''}`;
-}
 
 /** Una columna de solo número. */
 function numero<T extends { id: string }>(clave: string, titulo: string, ancho: number, de: (fila: T) => number): Columna<T> {

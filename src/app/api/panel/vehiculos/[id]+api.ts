@@ -13,7 +13,7 @@ import {
   ok,
   responder,
 } from '@/features/servidor/respuestas';
-import { reevaluarPorElEquipo } from '@/features/whatsapp/servidor/reevaluar';
+import { reevaluarTodo } from '@/features/whatsapp/servidor/reevaluar';
 import { validarMedidor } from '@/shared/rules/inspeccion';
 import { fechaDeJornada } from '@/shared/rules/jornada';
 import { cambiaComoSeReconoce } from '@/shared/rules/por-confirmar';
@@ -150,7 +150,7 @@ export async function PATCH(peticion: Request, { id }: { id: string }) {
 
     // Spec 060, RF-44: con un nombre, una placa o una marca nuevos, lo que el grupo de OCC ya
     // había dicho de este equipo queda confirmado.
-    if (antes && cambiaComoSeReconoce(antes, guardado.identificacion)) await reevaluarPorElEquipo(sesion);
+    if (antes && cambiaComoSeReconoce(antes, guardado.identificacion)) await reevaluarTodo(sesion);
     return ok(guardado.fila);
   });
 }

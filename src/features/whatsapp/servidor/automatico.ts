@@ -7,7 +7,8 @@
  *  1. lee la propuesta contra los catálogos de la obra (`resolverPropuesta`);
  *  2. completa lo que se puede suponer sin inventar (`completarViaje`, RF-16, RF-17);
  *  3. crea lo que no existe y no se parece a nada (`creacion.ts`, RF-22 a RF-31);
- *  4. aparta a «No se pudo guardar» los renglones que siguen incompletos (RF-19, RF-20);
+ *  4. aparta los renglones que siguen incompletos: los viajes y el almacén, sin confirmar a la
+ *     bitácora de su día (060/RF-10, RF-11); los demás, a «No se pudo guardar» (RF-19, RF-20);
  *  5. guarda el resto en su módulo con el usuario de sistema (RF-2, RF-3, RF-10);
  *  6. marca el mensaje `guardado`, con lo que se guardó y dónde (RF-58).
  *
@@ -27,9 +28,11 @@ import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
 import { canteraViajes, obras, whatsappGrupos, whatsappMensajes } from '@/db/servidor/esquema';
+import { materialesConStock } from '@/features/almacen-obra/servidor/materiales';
 import { eleccionesAjenas, opcionesDeLaObra } from '@/features/cantera/servidor/viajes';
 import { reporteCorregido } from '@/features/panel/contratos';
-import { valeLimpio } from '@/shared/rules/cantera';
+import { mismoVale, valeLimpio } from '@/shared/rules/cantera';
+import { MOTIVO_SIN_MODULO } from '@/shared/rules/completar-de-obra';
 import type { EmpresaId } from '@/shared/rules/empresas';
 import { fechaDeJornada } from '@/shared/rules/jornada';
 import {
@@ -38,6 +41,7 @@ import {
   claveDeMaterialNuevo,
   destinoDeCategoria,
   faltasDelReporte,
+  reconocerMaterialDeAlmacen,
   resolverPropuesta,
   type PropuestaLeible,
   type ReporteDelDia,
@@ -47,17 +51,21 @@ import {
   completarViaje,
   decisionDePersona,
   placaRegistrable,
+  reporteDeUnDiaPosterior,
   separarRenglones,
   tipoDeReporte,
+  valesRepetidos,
   viajeRepetido,
   viajesQueFaltan,
   type FaltaDeRenglon,
+  type RenglonApartado,
 } from '@/shared/rules/whatsapp-automatico';
 
 import { ACTOR_SISTEMA } from './actor';
-import { escribirReporteDeAlmacen, faltasDelAlmacen } from './almacen';
-import { apartar } from './apartados';
-import { guardarViajes, marcarMensaje } from './aprobacion';
+import { escribirReporteDeAlmacen, faltasDelAlmacen, renglonesEnElInventario } from './almacen';
+import { aNoSePudoGuardar, apartar, retirarLosReconocidos } from './apartados';
+import { abrirBitacora, guardarViajes, marcarMensaje } from './aprobacion';
+import { viajesConEsosVales } from './vales';
 import { catalogosDeLaObra } from './catalogos';
 import {
   anotarCreado,
@@ -66,7 +74,7 @@ import {
   crearSitioDeCantera,
   crearVolqueta,
 } from './creacion';
-import { actualizarDia } from './dias';
+import { actualizarDia, bitacoraDelDia, dejarEnElAnexo } from './dias';
 import { idDeterminista } from './ids';
 import { guardarMantenimientos, type MantenimientosGuardados } from './mantenimientos';
 import { procesarMensajeDeEmpresa, type ResultadoEnEmpresa } from './empresa';
@@ -94,6 +102,10 @@ export interface ResultadoGuardado {
   repetidos: number;
   /** Los renglones que fueron a «No se pudo guardar» (RF-19). */
   apartados: number;
+  /** Los que quedaron sin confirmar en la bitácora del día (060/RF-1). */
+  sinConfirmar?: number;
+  /** Llegó con el día cerrado: lo que no entró a un módulo está en el anexo (060/RF-52). */
+  anexo?: true;
   /** Lo que se registró nuevo para este mensaje (RF-32). */
   creados: number;
   /** Los mantenimientos que dijo el mensaje (spec 030, RF-36 a RF-42). */
@@ -102,8 +114,27 @@ export interface ResultadoGuardado {
 
 /** El resultado con los mantenimientos del mensaje, si dijo alguno. */
 function conMantenimientos(resultado: ResultadoGuardado, m: MantenimientosGuardados | null): ResultadoGuardado {
-  if (!m || m.guardados.length + m.repetidos + m.resueltos + m.apartados === 0) return resultado;
-  return { ...resultado, apartados: resultado.apartados + m.apartados, mantenimientos: m };
+  if (!m || m.guardados.length + m.repetidos + m.resueltos + m.apartados + m.sinConfirmar === 0) return resultado;
+  return {
+    ...resultado,
+    apartados: resultado.apartados + m.apartados,
+    sinConfirmar: (resultado.sinConfirmar ?? 0) + m.sinConfirmar,
+    mantenimientos: m,
+  };
+}
+
+/**
+ * Lo apartado de un reporte de cantera o de almacén: sus renglones, a la bitácora del día con su
+ * marca (060/RF-1); lo demás —la fecha que falta—, a «No se pudo guardar».
+ */
+function repartir(
+  excepciones: readonly RenglonApartado[],
+  seccion: 'viajes' | 'almacen',
+): { alDia: RenglonApartado[]; aLaLista: RenglonApartado[] } {
+  return {
+    alDia: excepciones.filter((e) => e.seccion === seccion),
+    aLaLista: aNoSePudoGuardar(excepciones.filter((e) => e.seccion !== seccion)),
+  };
 }
 
 /** El mensaje con lo que hace falta para procesarlo. */
@@ -138,6 +169,8 @@ async function marcarGuardado(datos: {
   mensajeId: string;
   version: number;
   reporte: ReporteDelDia;
+  /** El día al que fue, si no es el que dice el reporte (060/RF-63). */
+  fechaHecho?: string;
   obraId: string;
   categoria: string | null;
   resultado: ResultadoGuardado;
@@ -155,7 +188,7 @@ async function marcarGuardado(datos: {
     .update(whatsappMensajes)
     .set({
       procesadoEn: new Date(),
-      fechaHecho: datos.reporte.fecha,
+      fechaHecho: datos.fechaHecho ?? datos.reporte.fecha,
       tipoReporte: tipoDeReporte(datos.categoria, datos.reporte),
       resultado: datos.resultado as unknown as Record<string, unknown>,
       errorProceso: null,
@@ -245,6 +278,11 @@ function viajesParaGuardar(
   let repetidos = 0;
   for (const r of renglones) {
     const v = viajes[r];
+    // El mismo vale dos veces en el mensaje: si traía otros datos ya se apartó (060/RF-18).
+    if (aGuardar.some((otro) => mismoVale(viajes[otro].vale, v.vale))) {
+      repetidos++;
+      continue;
+    }
     const grupo = valeLimpio(v.vale) === null ? agregados.get(clave(v)) : undefined;
     if (grupo && grupo.length > 1) {
       if (vistos.has(clave(v))) continue;
@@ -291,15 +329,24 @@ async function guardarEnCantera(datos: {
   const reporte: ReporteDelDia = { ...datos.reporte, viajes };
 
   // Las faltas, contra las opciones de la obra de ahora, que ya incluyen lo creado.
-  const faltas: FaltaDeRenglon[] = faltasDelReporte(reporte, {
+  const delReporte = faltasDelReporte(reporte, {
     hoy: fechaDeJornada(),
     claseDeMedidor: () => 'horometro',
   }).filter((f) => f.seccion === 'fecha' || f.seccion === 'viajes');
+  let faltas: FaltaDeRenglon[] = delReporte;
   if (!datos.canteraActiva) {
-    // RF-7: sin Control Cantera en la obra no hay dónde guardarlos.
-    viajes.forEach((_, renglon) =>
-      faltas.push({ seccion: 'viajes', renglon, mensaje: 'Esta obra no lleva Control Cantera.' }),
-    );
+    // Sin Control Cantera en la obra se ven en la bitácora y no se registran (060/RF-64). Lo
+    // que les faltaría para el módulo no se pide —no hay ni de dónde elegirlo—; una cifra
+    // imposible sí se dice.
+    faltas = [
+      ...viajes.map((_, renglon) => ({
+        seccion: 'viajes',
+        renglon,
+        clase: 'por_completar' as const,
+        mensaje: MOTIVO_SIN_MODULO.viajes!,
+      })),
+      ...delReporte.filter((f) => f.seccion === 'fecha' || f.clase === 'por_revisar'),
+    ];
   } else {
     const opciones = await opcionesDeLaObra(obraId);
     viajes.forEach((v, renglon) => {
@@ -311,15 +358,19 @@ async function guardarEnCantera(datos: {
         origenId: v.origenId,
         destino: v.destino,
       })) {
-        faltas.push({ seccion: 'viajes', renglon, mensaje: a.mensaje });
+        faltas.push({ seccion: 'viajes', renglon, clase: 'sin_identificar', mensaje: a.mensaje });
       }
     });
+    const conFaltas = new Set(faltas.flatMap((f) => (f.seccion === 'viajes' && f.renglon !== null ? [f.renglon] : [])));
+    faltas.push(...valesRepetidos(reporte, await viajesConEsosVales(obraId, viajes, { mensajeId }), conFaltas));
   }
   const { guardable, excepciones } = separarRenglones(reporte, faltas);
-  await apartar(mensajeId, excepciones);
+  // Sin confirmar, a la bitácora de su día y fuera de Control Cantera (060/RF-10, RF-27).
+  const { alDia: sinConfirmar, aLaLista } = repartir(excepciones, 'viajes');
+  await apartar(mensajeId, [...sinConfirmar, ...aLaLista]);
 
   // Los que pasaron, sin repetir lo que ya guardaron otros mensajes ese día.
-  const apartados = new Set(excepciones.filter((e) => e.seccion === 'viajes').map((e) => e.renglon));
+  const apartados = new Set(sinConfirmar.map((e) => e.renglon));
   const candidatos = guardable ? viajes.map((_, i) => i).filter((i) => !apartados.has(i)) : [];
   let renglones: number[] = [];
   let repetidos = 0;
@@ -349,6 +400,8 @@ async function guardarEnCantera(datos: {
       renglones,
     );
   }
+  // Los que una lectura anterior dejó sin confirmar y en esta ya no.
+  if (guardable) await retirarLosReconocidos(mensajeId, sinConfirmar, ['viajes']);
 
   return {
     reporte,
@@ -356,7 +409,8 @@ async function guardarEnCantera(datos: {
       modulo: 'cantera',
       guardados: await Promise.all(renglones.map((r) => idDeterminista(mensajeId, 'viajes', r))),
       repetidos,
-      apartados: excepciones.length,
+      apartados: aLaLista.length,
+      sinConfirmar: sinConfirmar.length,
       creados,
     },
   };
@@ -373,35 +427,63 @@ async function guardarEnAlmacen(datos: {
   const { mensajeId, obraId } = datos;
   const vacio: ResultadoGuardado = { modulo: 'almacen', guardados: [], repetidos: 0, apartados: 0, creados: 0 };
 
-  // RF-8: sin Almacén en la obra, el reporte entero va a «No se pudo guardar».
+  // Sin Almacén en la obra, lo reportado se ve en la bitácora y no se registra (060/RF-64). Como
+  // en los viajes, no se le pide lo que solo usa el módulo.
   if (!datos.almacenActivo) {
-    await apartar(mensajeId, [
-      { seccion: 'almacen', renglon: null, motivo: 'Esta obra no lleva Almacén.', datos: { renglones: datos.reporte.almacen } },
-    ]);
-    return { reporte: datos.reporte, resultado: { ...vacio, apartados: 1 } };
+    const delReporte = faltasDelReporte(datos.reporte, { hoy: fechaDeJornada(), claseDeMedidor: () => 'horometro' });
+    const { alDia, aLaLista } = repartir(
+      separarRenglones(datos.reporte, [
+        ...datos.reporte.almacen.map((_, renglon) => ({
+          seccion: 'almacen',
+          renglon,
+          clase: 'por_completar' as const,
+          mensaje: MOTIVO_SIN_MODULO.almacen!,
+        })),
+        ...delReporte.filter((f) => f.seccion === 'fecha' || (f.seccion === 'almacen' && f.clase === 'por_revisar')),
+      ]).excepciones,
+      'almacen',
+    );
+    await apartar(mensajeId, [...alDia, ...aLaLista]);
+    return { reporte: datos.reporte, resultado: { ...vacio, apartados: aLaLista.length, sinConfirmar: alDia.length } };
   }
 
-  // Un material que no se reconoce se registra nuevo con su unidad (RF-27).
+  // Un material que no se reconoce se registra nuevo con su unidad (RF-27). Si al volver a
+  // leer el mensaje ya está registrado, es ese: «nuevo» diría que su nombre está repetido.
+  const materiales = await materialesConStock(obraId);
   const reporte: ReporteDelDia = {
     ...datos.reporte,
-    almacen: datos.reporte.almacen.map((m) =>
-      m.materialId || m.materialNuevo || !m.escrito.trim()
-        ? m
-        : { ...m, materialNuevo: { nombre: m.escrito.trim(), unidad: m.unidad } },
-    ),
+    almacen: datos.reporte.almacen.map((m) => {
+      const nombre = m.materialNuevo?.nombre.trim() || m.escrito.trim();
+      if (m.materialId || !nombre) return m;
+      const materialId = reconocerMaterialDeAlmacen(nombre, materiales);
+      if (materialId) return { ...m, materialId, materialNuevo: null };
+      return m.materialNuevo ? m : { ...m, materialNuevo: { nombre, unidad: m.unidad } };
+    }),
   };
-  const { guardable, excepciones } = separarRenglones(reporte, await faltasDelAlmacen(reporte, obraId));
-  await apartar(mensajeId, excepciones);
-  if (!guardable || guardable.almacen.length === 0) {
-    return { reporte, resultado: { ...vacio, apartados: excepciones.length } };
-  }
+  const yaEstan = await renglonesEnElInventario(mensajeId, reporte.almacen.length);
+  const nuevosRenglones = reporte.almacen.map((_, i) => i).filter((i) => !yaEstan.has(i));
+  const faltas = await faltasDelAlmacen({ ...reporte, almacen: nuevosRenglones.map((i) => reporte.almacen[i]) }, obraId);
+  const { guardable, excepciones } = separarRenglones(
+    reporte,
+    faltas.map((f) => ({ ...f, renglon: f.renglon === null ? null : nuevosRenglones[f.renglon] })),
+  );
+  // Sin confirmar, a la bitácora de su día y sin tocar el inventario (060/RF-11, RF-26).
+  const { alDia, aLaLista } = repartir(excepciones, 'almacen');
+  await apartar(mensajeId, [...alDia, ...aLaLista]);
+  const apartados = new Set(alDia.map((e) => e.renglon));
+  const renglones = guardable ? nuevosRenglones.filter((i) => !apartados.has(i)) : [];
+  const porGuardar = renglones.map((i) => reporte.almacen[i]);
 
-  const escrito = await escribirReporteDeAlmacen({
-    mensajeId,
-    obraId,
-    aprobadoPor: ACTOR_SISTEMA.id,
-    reporte: guardable,
-  });
+  const escrito =
+    porGuardar.length > 0
+      ? await escribirReporteDeAlmacen({
+          mensajeId,
+          obraId,
+          aprobadoPor: ACTOR_SISTEMA.id,
+          reporte: { ...reporte, almacen: porGuardar },
+          renglones,
+        })
+      : { resultado: null };
   // El stock o un material cambiaron entre leer y escribir: se reintenta después.
   if (escrito.resultado !== null) {
     throw new Error(`No se pudo escribir el reporte de almacén (${escrito.resultado}).`);
@@ -410,7 +492,7 @@ async function guardarEnAlmacen(datos: {
   // Los materiales nuevos, con su marca de origen (RF-32). El id es el del lote.
   const nuevos = [
     ...new Set(
-      guardable.almacen
+      porGuardar
         .filter((m) => !m.materialId && m.materialNuevo)
         .map((m) => claveDeMaterialNuevo(m.materialNuevo!.nombre)),
     ),
@@ -424,12 +506,16 @@ async function guardarEnAlmacen(datos: {
     });
   }
 
+  // Lo que una lectura anterior dejó sin confirmar y en esta ya entró.
+  if (guardable) await retirarLosReconocidos(mensajeId, alDia, ['almacen']);
+
   return {
     reporte,
     resultado: {
       ...vacio,
-      guardados: await Promise.all(guardable.almacen.map((_, i) => idDeterminista(mensajeId, 'almacen', i))),
-      apartados: excepciones.length,
+      guardados: await Promise.all(renglones.map((i) => idDeterminista(mensajeId, 'almacen', i))),
+      apartados: aLaLista.length,
+      sinConfirmar: alDia.length,
       creados: nuevos.length,
     },
   };
@@ -473,8 +559,16 @@ export async function procesarMensaje(id: string): Promise<ResultadoDelProceso> 
     ? (reporteCorregido.parse(mensaje.propuesta) as ReporteDelDia)
     : resolverPropuesta(propuestaIa, catalogos.catalogos, { diaDelMensaje, destino }).reporte;
 
-  // Los mantenimientos se guardan ya, vaya adonde vaya el resto (spec 030, RF-36).
-  const enMantenimiento = await guardarMantenimientos({ mensajeId: id, obraId, reporte: leido });
+  // Habla de un día posterior al de su envío: al día del envío, todo por revisar (060/RF-63).
+  const posterior = reporteDeUnDiaPosterior(leido, diaDelMensaje, propuestaIa.resumen ?? '');
+  if (posterior) {
+    return dejarPorRevisar({ mensajeId: id, mensaje, obraId, reporte: leido, dia: diaDelMensaje, excepciones: posterior });
+  }
+
+  // Los mantenimientos se guardan ya, vaya adonde vaya el resto (spec 030, RF-36); con el día
+  // cerrado van al anexo, sin registrarse (060/RF-56).
+  const cerrada = leido.fecha !== null && !!(await bitacoraDelDia(obraId, leido.fecha))?.cerradoEn;
+  const enMantenimiento = cerrada ? null : await guardarMantenimientos({ mensajeId: id, obraId, reporte: leido });
 
   if (destino !== 'cantera' && destino !== 'almacen') {
     return dejarEnEspera({ mensajeId: id, mensaje, obraId, reporte: leido, propuestaIa, catalogos, enMantenimiento });
@@ -498,6 +592,17 @@ export async function procesarMensaje(id: string): Promise<ResultadoDelProceso> 
           reporte: leido,
         });
   const resultado = conMantenimientos(enSuModulo, enMantenimiento);
+  if (cerrada) {
+    const tarde = await dejarEnElAnexo({
+      mensajeId: id,
+      obraId,
+      fecha: leido.fecha!,
+      reporte: leido,
+      secciones: ['mantenimientos'],
+    });
+    if (tarde.enAnexo || resultado.sinConfirmar) resultado.anexo = true;
+    resultado.sinConfirmar = (resultado.sinConfirmar ?? 0) + tarde.sinConfirmar;
+  }
 
   const marcado = await marcarGuardado({
     mensajeId: id,
@@ -508,9 +613,55 @@ export async function procesarMensaje(id: string): Promise<ResultadoDelProceso> 
     resultado,
   });
   if (!marcado) return { estado: 'no_pendiente' };
+  // Lo sin confirmar se ve en la bitácora de su día, así que tiene que haberla (060/RF-67). Un
+  // vale completo sigue sin abrirla (RF-49).
+  if (resultado.sinConfirmar && reporte.fecha) await abrirBitacora(obraId, reporte.fecha, ACTOR_SISTEMA);
   // Un vale cuenta como «viajes» para la lista del día, y puede completarlo (RF-38, RF-43).
   if (destino === 'cantera' && reporte.fecha) await actualizarDia(obraId, reporte.fecha);
   return { estado: 'guardado', resultado };
+}
+
+/**
+ * Un mensaje que habla de un día posterior al de su envío (060/RF-63): todo queda por revisar
+ * en la bitácora del día del envío, que se abre si no está (RF-67), y no se crea ni se registra
+ * nada. No cuenta como uno de los reportes que espera ese día: es de otro, y darlo por recibido
+ * armaría la bitácora sin el de verdad.
+ */
+async function dejarPorRevisar(datos: {
+  mensajeId: string;
+  mensaje: NonNullable<Awaited<ReturnType<typeof leerMensaje>>>;
+  obraId: string;
+  reporte: ReporteDelDia;
+  /** El día del envío. */
+  dia: string;
+  excepciones: RenglonApartado[];
+}): Promise<ResultadoDelProceso> {
+  const { mensajeId, mensaje, obraId, reporte, dia, excepciones } = datos;
+  await apartar(mensajeId, excepciones);
+  await retirarLosReconocidos(mensajeId, excepciones);
+  await abrirBitacora(obraId, dia, ACTOR_SISTEMA);
+  const cerrada = !!(await bitacoraDelDia(obraId, dia))?.cerradoEn;
+  const resultado: ResultadoGuardado = {
+    modulo: 'bitacora',
+    guardados: [],
+    repetidos: 0,
+    apartados: 0,
+    sinConfirmar: excepciones.length,
+    ...(cerrada ? { anexo: true as const } : {}),
+    creados: 0,
+  };
+  const marcado = await marcarGuardado({
+    mensajeId,
+    version: mensaje.version,
+    // Con la fecha que dice el mensaje: si se vuelve a leer, tiene que seguir por revisar.
+    reporte,
+    fechaHecho: dia,
+    obraId,
+    // Sin categoría, no cumple ningún reporte esperado.
+    categoria: null,
+    resultado,
+  });
+  return marcado ? { estado: 'guardado', resultado } : { estado: 'no_pendiente' };
 }
 
 /**
@@ -524,7 +675,8 @@ async function dejarEnEspera(datos: {
   reporte: ReporteDelDia;
   propuestaIa: PropuestaLeible & { hora_foto?: string | null };
   catalogos: Awaited<ReturnType<typeof catalogosDeLaObra>>;
-  enMantenimiento: MantenimientosGuardados;
+  /** `null` si el día está cerrado: no se registraron. */
+  enMantenimiento: MantenimientosGuardados | null;
 }): Promise<ResultadoDelProceso> {
   const { mensajeId, mensaje, obraId } = datos;
   let reporte = datos.reporte;

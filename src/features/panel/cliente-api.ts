@@ -89,7 +89,7 @@ import type { z } from 'zod';
 
 import type {
   BitacoraDeEmpresaDelDia,
-  EnsayoDeLasObrasFila,
+  LaboratorioDeLasObras,
   ReportesEsperadosDeLaEmpresa,
   cierreDeBitacoraDeEmpresa,
   correccionDeBitacoraDeEmpresa,
@@ -202,7 +202,7 @@ import type {
   DatosDeEmpresa,
   EmpresaEditada,
   EmpresaFila,
-  MaquinaDeLasObrasFila,
+  MaquinariaDeLasObras,
   ParteEditado,
   ParteFila,
   PersonaEnSesionFila,
@@ -434,7 +434,7 @@ export const api = {
       if (filtro.obraId) parametros.set('obraId', filtro.obraId);
       if (filtro.desde) parametros.set('desde', filtro.desde);
       if (filtro.hasta) parametros.set('hasta', filtro.hasta);
-      return panel<{ ensayos: EnsayoDeLasObrasFila[] }>(`/empresas/geolab/laboratorio?${parametros}`).then((r) => r.ensayos);
+      return panel<LaboratorioDeLasObras>(`/empresas/geolab/laboratorio?${parametros}`);
     },
     anular: (empresa: EmpresaId, fecha: string, version: number, motivo: string) =>
       panelEnviar<{ id: string; anuladoEn: string }>(`/empresas/${empresa}/bitacora/${fecha}/anular`, 'POST', { version, motivo }),
@@ -522,7 +522,7 @@ export const api = {
       if (filtro.obraId) parametros.set('obraId', filtro.obraId);
       if (filtro.desde) parametros.set('desde', filtro.desde);
       if (filtro.hasta) parametros.set('hasta', filtro.hasta);
-      return panel<MaquinaDeLasObrasFila[]>(`/partes/maquinaria?${parametros.toString()}`);
+      return panel<MaquinariaDeLasObras>(`/partes/maquinaria?${parametros.toString()}`);
     },
     abrir: (fecha: string, obraId?: string) =>
       panelEnviar<ParteFila>('/partes', 'POST', { fecha, obraId }),
@@ -539,7 +539,9 @@ export const api = {
         'POST',
         { motivo } satisfies FotoQuitada,
       ),
-    cerrar: (id: string) => panelEnviar<{ id: string }>(`/partes/${id}/cerrar`, 'POST'),
+    /** `sinConfirmar`: cuántos renglones sin confirmar vio quien cierra (060/RF-49). */
+    cerrar: (id: string, sinConfirmar: number) =>
+      panelEnviar<{ id: string }>(`/partes/${id}/cerrar`, 'POST', { sinConfirmar }),
     /** La sección «Control Cantera»: vigentes si está abierto, fijados si está cerrado. */
     cantera: (id: string) => panel<CanteraDelParteFila>(`/partes/${id}/cantera`),
     /** Los ensayos de granulometría del día, del módulo Laboratorio (spec 018). */

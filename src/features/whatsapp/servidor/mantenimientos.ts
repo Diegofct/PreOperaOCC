@@ -4,7 +4,8 @@
  *
  * Se guardan al procesar el mensaje, como sus viajes, sin esperar a que se arme el
  * día: un cambio de aceite no depende de la bitácora. Lo que no se reconoce (la
- * máquina o la clase) va a «No se pudo guardar» (RF-40). El texto del mensaje sigue
+ * máquina o la clase) queda sin confirmar en la bitácora de la obra (RF-40; 060/RF-1) y no se
+ * registra en Mantenimientos (060/RF-24). El texto del mensaje sigue
  * yendo a las notas de la bitácora como siempre (RF-43): eso lo hace `dias.ts`.
  *
  * ── Repetir no duplica (RF-42) ──
@@ -24,7 +25,7 @@ import { faltasDelReporte, type ReporteDelDia } from '@/shared/rules/whatsapp';
 import { separarRenglones } from '@/shared/rules/whatsapp-automatico';
 
 import { ACTOR_SISTEMA, type Actor } from './actor';
-import { apartar } from './apartados';
+import { aNoSePudoGuardar, apartar, retirarLosReconocidos } from './apartados';
 import { idDeterminista } from './ids';
 
 /** Lo que pasó con los mantenimientos de un mensaje. */
@@ -37,9 +38,11 @@ export interface MantenimientosGuardados {
   resueltos: number;
   /** Los renglones que fueron a «No se pudo guardar» (RF-40). */
   apartados: number;
+  /** Los que quedaron sin confirmar en la bitácora de la obra (060/RF-1). */
+  sinConfirmar: number;
 }
 
-const NADA: MantenimientosGuardados = { guardados: [], repetidos: 0, resueltos: 0, apartados: 0 };
+const NADA: MantenimientosGuardados = { guardados: [], repetidos: 0, resueltos: 0, apartados: 0, sinConfirmar: 0 };
 
 /** El id fijo del mantenimiento de esa máquina, clase y día (RF-42). */
 export function idDeMantenimiento(vehiculoId: string, clase: string, fecha: string): Promise<string> {
@@ -101,7 +104,10 @@ export async function guardarMantenimientos(datos: {
     (f) => f.seccion === 'mantenimientos',
   );
   const { excepciones } = separarRenglones(reporte, faltas);
-  await apartar(mensajeId, excepciones);
+  // Los del grupo de una empresa ya pasaron por su bitácora: aquí no deja nada sin confirmar.
+  await apartar(mensajeId, obraId ? excepciones : aNoSePudoGuardar(excepciones));
+  // Solo al leer el mensaje entero: una persona guarda un renglón, y los demás siguen igual.
+  if (obraId && !datos.actor) await retirarLosReconocidos(mensajeId, excepciones, ['mantenimientos']);
   const fuera = new Set(excepciones.map((e) => e.renglon));
 
   // La lectura que no dijo el mensaje es la última registrada hasta ese día (RF-38).
@@ -111,7 +117,11 @@ export async function guardarMantenimientos(datos: {
     : await obraYLecturaDeLosEquipos(lista.flatMap((m) => (m.vehiculoId ? [m.vehiculoId] : [])));
 
   const db = baseServidor();
-  const resultado: MantenimientosGuardados = { ...NADA, guardados: [], apartados: excepciones.length };
+  const resultado: MantenimientosGuardados = {
+    ...NADA,
+    guardados: [],
+    ...(obraId ? { sinConfirmar: excepciones.length } : { apartados: excepciones.length }),
+  };
   for (const [renglon, m] of lista.entries()) {
     if (fuera.has(renglon) || !m.vehiculoId) continue;
 

@@ -47,6 +47,7 @@ import {
   type TrabajoDeMantenimiento,
 } from '@/shared/rules/bitacora-occ';
 import type { RenglonDelDiaSinConfirmar } from '@/shared/rules/por-confirmar';
+import type { RenglonSinConfirmar } from '@/shared/rules/reportes-sin-confirmar';
 import type { TipoDeDocumento } from '@/shared/rules/almacen-importacion';
 import type { EnsayoDeObra } from '@/shared/rules/ensayos-de-obra';
 import { CLASES_CON_INTERVALO, CLASES_DE_MANTENIMIENTO } from '@/shared/rules/mantenimiento';
@@ -1280,6 +1281,10 @@ export interface ParteFila {
    * RF-1 a RF-3, RF-9). Vacío en un parte cerrado o anulado.
    */
   lecturasAnteriores: Record<string, LecturaAnterior>;
+  /** Spec 060: lo de WhatsApp sin confirmar, y lo que llegó con la bitácora cerrada. Como
+   * `lecturasAnteriores`, lo trae el listado del día. */
+  sinConfirmar: RenglonDelDiaSinConfirmar[];
+  anexo: RenglonDelDiaSinConfirmar[];
 }
 
 /** Lo que devuelve la consulta de un día: el parte y con qué llenarlo. */
@@ -3706,7 +3711,6 @@ export interface ConsolidadoDelGrupo {
 /**
  * Una máquina de una bitácora, en la Bitácora de maquinaria de OCC (spec 033, RF-22):
  * la sección Maquinaria de las bitácoras de todas las obras, una fila por máquina y día.
- * `GET /api/panel/partes/maquinaria`.
  */
 export interface MaquinaDeLasObrasFila {
   /** La bitácora (para abrirla) y la fila dentro de ella. */
@@ -3726,6 +3730,12 @@ export interface MaquinaDeLasObrasFila {
   avance: number | null;
   operador: string | null;
   observaciones: string;
+}
+
+/** `GET /api/panel/partes/maquinaria`: lo confirmado, y lo de WhatsApp que no (spec 060, RF-28). */
+export interface MaquinariaDeLasObras {
+  maquinas: MaquinaDeLasObrasFila[];
+  sinConfirmar: RenglonDeLasObrasFila[];
 }
 
 /* ------------------------------------------------------------------------ */
@@ -4358,6 +4368,18 @@ export interface PagosDelRango {
 /* La Bitácora de una empresa (spec 038, RF-18 a RF-24)                      */
 /* ------------------------------------------------------------------------ */
 
+/** Un renglón sin confirmar, con su obra: «En las obras» de OCC y la Bitácora de Geolab (060/RF-28). */
+export interface RenglonDeLasObrasFila extends RenglonSinConfirmar {
+  obraId: string;
+  obraNombre: string;
+}
+
+/** `GET /api/panel/empresas/geolab/laboratorio`: lo confirmado, y lo que no. */
+export interface LaboratorioDeLasObras {
+  ensayos: EnsayoDeLasObrasFila[];
+  sinConfirmar: RenglonDeLasObrasFila[];
+}
+
 /** Un ensayo del laboratorio de las obras, en la Bitácora de Geolab (spec 038, RF-27). */
 export interface EnsayoDeLasObrasFila extends EnsayoDeObra {
   obraNombre: string;
@@ -4498,14 +4520,17 @@ export const correccionDeBitacoraDeEmpresa = z.object({
     .optional(),
 });
 
-/**
- * `POST …/:fecha/cerrar` (RF-18). `sinConfirmar` es cuántos renglones sin confirmar vio quien
- * cierra: si ya son otros, se le vuelve a avisar (060/RF-49).
- */
+/** Cuántos renglones sin confirmar vio quien cierra: si ya son otros, se le vuelve a avisar (060/RF-49). */
+const sinConfirmarVistos = z.number({ error: 'Falta cuántos renglones sin confirmar vio. Recargue la página.' }).int().min(0);
+
+/** `POST …/:fecha/cerrar` (RF-18). */
 export const cierreDeBitacoraDeEmpresa = z.object({
   version: versionDeLaBitacora,
-  sinConfirmar: z.number({ error: 'Falta cuántos renglones sin confirmar vio. Recargue la página.' }).int().min(0),
+  sinConfirmar: sinConfirmarVistos,
 });
+
+/** `POST /api/panel/partes/:id/cerrar`. */
+export const cierreDeParte = z.object({ sinConfirmar: sinConfirmarVistos });
 
 /** `POST …/:fecha/anular` (RF-20): con motivo escrito, como toda evidencia. */
 export const anulacionDeBitacoraDeEmpresa = z.object({

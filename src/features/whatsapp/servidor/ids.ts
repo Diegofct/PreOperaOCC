@@ -30,3 +30,11 @@ export async function idDeterminista(
   const variante = ((parseInt(huella[16], 16) & 0x3) | 0x8).toString(16);
   return `${huella.slice(0, 8)}-${huella.slice(8, 12)}-5${huella.slice(13, 16)}-${variante}${huella.slice(17, 20)}-${huella.slice(20, 32)}`;
 }
+
+/**
+ * La clave con que salen los ids de un renglón que completó una persona (spec 024, RF-61):
+ * no puede chocar con los que el mensaje ya llevó a la misma bitácora.
+ */
+export function claveDeRenglonCompletado(mensajeId: string, seccion: string, renglon: number): string {
+  return `${mensajeId}#excepcion-${seccion}-${renglon}`;
+}

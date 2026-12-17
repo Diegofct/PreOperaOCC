@@ -10,16 +10,19 @@
 import { DESTINO_OBRA, mismoVale, valeLimpio } from './cantera';
 import { diaDeLaSemana, esDominicalOFestivo } from './festivos';
 import type { HorarioDeObra } from './horas';
-import { DESFASE_COLOMBIA_MS, type LecturaAnterior } from './jornada';
+import { DESFASE_COLOMBIA_MS, motivoDeFechaPosterior, type LecturaAnterior } from './jornada';
 import type { Cargo } from '../catalogos/cargos';
+import { claseMasGrave, type ClaseSinConfirmar } from './por-confirmar';
 import { normalizar } from './texto';
 import {
   cargoDeHoja,
   horaDeTexto,
   posiblesCoincidencias,
+  reconocerMaquina,
   reconocerPersona,
   type PersonaConocida,
   type ReporteDelDia,
+  type VehiculoConocido,
   type ViajeDelReporte,
 } from './whatsapp';
 
@@ -245,6 +248,80 @@ export function viajeRepetido(
   );
 }
 
+/** Un viaje vigente de la obra, con lo que se compara de su vale. */
+export interface ViajeConVale extends Pick<
+  ViajeDelReporte,
+  'vale' | 'vehiculoId' | 'materialId' | 'origenId' | 'destino' | 'pr' | 'metros' | 'hora'
+> {
+  fecha: string;
+  /** Cómo se nombra su volqueta. */
+  volqueta: string;
+}
+
+/**
+ * En qué se diferencian dos viajes con el mismo vale. La hora y el conductor no cuentan: dos
+ * fotos del mismo vale dan horas distintas, y el conductor casi siempre lo propone el
+ * sistema. Un dato que falta en uno tampoco es una diferencia.
+ */
+function diferenciasDeViaje(a: Omit<ViajeConVale, 'volqueta'>, b: Omit<ViajeConVale, 'volqueta'>): string[] {
+  const distinto = (x: string | number | null, y: string | number | null) => x !== null && y !== null && x !== y;
+  return [
+    distinto(a.fecha, b.fecha) ? 'otro día' : '',
+    distinto(a.vehiculoId, b.vehiculoId) ? 'otra volqueta' : '',
+    distinto(a.materialId, b.materialId) ? 'otro material' : '',
+    distinto(a.origenId, b.origenId) ? 'otro origen' : '',
+    distinto(a.destino, b.destino) ? 'otro destino' : '',
+    distinto(a.pr, b.pr) || distinto(a.metros, b.metros) ? 'otra abscisa' : '',
+  ].filter((d) => d !== '');
+}
+
+/**
+ * Los viajes del reporte cuyo vale ya está en otro viaje vigente de la obra, de cualquier
+ * día, o en uno anterior del mismo reporte (spec 060, RF-18). `guardados` son los de la obra
+ * que no salieron de este mensaje; `conFaltas`, los renglones que no se van a guardar.
+ *
+ * Un viaje **completo** con el mismo vale y los mismos datos no tiene falta: es el mismo
+ * viaje mandado otra vez, y no se guarda de nuevo (024/RF-11). A uno incompleto sí se le
+ * marca aunque no contradiga nada: con datos que faltan no se puede asegurar que sea el mismo.
+ */
+export function valesRepetidos(
+  reporte: Pick<ReporteDelDia, 'fecha' | 'viajes'>,
+  guardados: readonly ViajeConVale[],
+  conFaltas: ReadonlySet<number>,
+): FaltaDeRenglon[] {
+  const { fecha } = reporte;
+  if (!fecha) return [];
+  const faltas: FaltaDeRenglon[] = [];
+  const anteriores: { renglon: number; viaje: Omit<ViajeConVale, 'volqueta'> }[] = [];
+  reporte.viajes.forEach((v, renglon) => {
+    const viaje = { ...v, fecha };
+    const conElVale = [
+      ...guardados
+        .filter((g) => mismoVale(g.vale, v.vale))
+        .map((g) => ({ otro: g, donde: `en el viaje del ${g.fecha} a las ${g.hora} (${g.volqueta})` })),
+      ...anteriores
+        .filter((a) => mismoVale(a.viaje.vale, v.vale))
+        .map((a) => ({ otro: a.viaje, donde: `en el viaje ${a.renglon + 1} de este mismo reporte` })),
+    ].map(({ otro, donde }) => ({ donde, diferencias: diferenciasDeViaje(viaje, otro) }));
+    const igual = conElVale.find((c) => c.diferencias.length === 0);
+    const incompleto = conFaltas.has(renglon);
+
+    if (conElVale.length > 0 && (incompleto || !igual)) {
+      const { donde, diferencias } = igual ?? conElVale[0];
+      const como = diferencias.length > 0 ? `, con ${diferencias.join(', ')}` : '';
+      faltas.push({
+        seccion: 'viajes',
+        renglon,
+        clase: 'posible_repetido',
+        mensaje: `El vale ${valeLimpio(v.vale)} ya está ${donde}${como}.`,
+      });
+    } else if (!incompleto && !igual) {
+      anteriores.push({ renglon, viaje });
+    }
+  });
+  return faltas;
+}
+
 /**
  * Cuántos viajes de un renglón agregado («TFO420 – 4 viajes») faltan por guardar,
  * contando los de esa volqueta que ya están guardados ese día (RF-14). Nunca menos
@@ -467,6 +544,8 @@ export interface FaltaDeRenglon {
   seccion: string;
   renglon: number | null;
   mensaje: string;
+  /** La marca con la que quedaría (060/RF-4). Sin ella, el renglón sigue siendo de «No se pudo guardar». */
+  clase?: ClaseSinConfirmar;
 }
 
 /** Lo que va a «No se pudo guardar»: el renglón, por qué y cómo quedó (RF-60). */
@@ -475,6 +554,8 @@ export interface RenglonApartado {
   renglon: number | null;
   motivo: string;
   datos: unknown;
+  /** La más grave de sus faltas (060/RF-4, RF-9). Ausente si ninguna trae. */
+  clase?: ClaseSinConfirmar;
 }
 
 /** Las secciones del reporte que son listas de renglones. */
@@ -495,13 +576,20 @@ function esSeccionConRenglones(seccion: string): seccion is SeccionConRenglones 
   return (SECCIONES_CON_RENGLONES as readonly string[]).includes(seccion);
 }
 
+/** El motivo y la clase de un renglón con varias faltas: todos los motivos, y la clase más grave. */
+function juntarFaltas(faltas: readonly FaltaDeRenglon[]): { motivo: string; clase?: ClaseSinConfirmar } {
+  const clase = claseMasGrave(faltas.flatMap((f) => (f.clase ? [f.clase] : [])));
+  return { motivo: faltas.map((f) => f.mensaje).join(' '), ...(clase ? { clase } : {}) };
+}
+
 /**
  * Parte el reporte en lo que se puede guardar y lo que va a «No se pudo guardar»
  * (RF-19, RF-20, RF-21). `faltas` son las de `faltasDelReporte` y las de las
  * opciones de la obra.
  *
  *  · La falta de un renglón aparta ese renglón, con todos sus motivos juntos.
- *  · La de una sección entera (las franjas de clima que se cruzan) aparta la sección.
+ *  · La de una sección entera aparta la sección. Ninguna regla la da hoy: los tramos de
+ *    clima que se cruzan son una falta de cada uno (060/T29).
  *  · Sin fecha no se sabe a qué día va nada: no se guarda nada (`guardable` nulo).
  *
  * Los renglones apartados conservan su número en el reporte original, que es el que
@@ -536,7 +624,7 @@ export function separarRenglones(
     return {
       guardable: null,
       excepciones: [
-        { seccion: 'fecha', renglon: null, motivo: deFecha.map((f) => f.mensaje).join(' '), datos: null },
+        { seccion: 'fecha', renglon: null, ...juntarFaltas(deFecha), datos: null },
       ],
     };
   }
@@ -554,7 +642,7 @@ export function separarRenglones(
       excepciones.push({
         seccion,
         renglon: null,
-        motivo: deLaSeccion.map((f) => f.mensaje).join(' '),
+        ...juntarFaltas(deLaSeccion),
         datos: { renglones },
       });
       (guardable[seccion] as unknown[]) = [];
@@ -566,10 +654,7 @@ export function separarRenglones(
       excepciones.push({
         seccion,
         renglon,
-        motivo: suyas
-          .filter((f) => f.renglon === renglon)
-          .map((f) => f.mensaje)
-          .join(' '),
+        ...juntarFaltas(suyas.filter((f) => f.renglon === renglon)),
         datos: renglones[renglon] ?? null,
       });
     }
@@ -578,10 +663,98 @@ export function separarRenglones(
   // Una falta de una sección desconocida no se pierde: va entera, como la fecha.
   for (const f of faltas) {
     if (!esSeccionConRenglones(f.seccion) && f.seccion !== 'fecha') {
-      excepciones.push({ seccion: f.seccion, renglon: f.renglon, motivo: f.mensaje, datos: null });
+      excepciones.push({ seccion: f.seccion, renglon: f.renglon, ...juntarFaltas([f]), datos: null });
     }
   }
   return { guardable, excepciones };
+}
+
+/**
+ * Los renglones de un reporte que habla de un día posterior al de su envío (spec 060, RF-63), o `null` si no es
+ * el caso. Suele ser un plan o un error al escribir la fecha, así que **nada** de él se
+ * confirma: cada renglón queda «por revisar» en el día del envío, sin registrar personas,
+ * máquinas, viajes ni mantenimientos. Quien llama no debe pasarlo por lo que crea.
+ *
+ * Las notas van en su propio renglón: muchas veces el plan es solo un texto, y sin él el
+ * mensaje no se vería en ningún lado. `resumen` es lo que se muestra si no trae nada más.
+ */
+export function reporteDeUnDiaPosterior(
+  reporte: ReporteDelDia,
+  diaDeEnvio: string,
+  resumen: string,
+): RenglonApartado[] | null {
+  if (!reporte.fecha || reporte.fecha <= diaDeEnvio) return null;
+  const motivo = motivoDeFechaPosterior(reporte.fecha, diaDeEnvio);
+  const apartado = (seccion: string, renglon: number, datos: unknown): RenglonApartado => ({
+    seccion,
+    renglon,
+    motivo,
+    datos,
+    clase: 'por_revisar',
+  });
+  const excepciones = SECCIONES_CON_RENGLONES.flatMap((seccion) =>
+    ((reporte[seccion] ?? []) as readonly unknown[]).map((datos, i) => apartado(seccion, i, datos)),
+  );
+  const notas = reporte.notas.trim() || (excepciones.length === 0 ? resumen.trim() : '');
+  if (notas !== '' || excepciones.length === 0) excepciones.push(apartado('notas', 0, { notas }));
+  return excepciones;
+}
+
+/** Un renglón reconocido de un mensaje que llegó con la bitácora de la obra cerrada. */
+export interface RenglonReconocidoDeObra {
+  seccion: SeccionConRenglones | 'notas';
+  /** Con los mismos campos de un renglón apartado de esa sección. */
+  datos: Record<string, unknown>;
+}
+
+/**
+ * Lo que un mensaje habría llevado a la bitácora de una obra, para guardarlo en su anexo si el
+ * día ya está cerrado (060/RF-52). Lo apartado no va: cada uno ya tiene su renglón.
+ */
+export function loReconocidoDeObra(guardable: ReporteDelDia): RenglonReconocidoDeObra[] {
+  const notas = guardable.notas.trim();
+  return [
+    ...SECCIONES_CON_RENGLONES.flatMap((seccion) =>
+      ((guardable[seccion] ?? []) as readonly unknown[]).map((datos) => ({
+        seccion,
+        datos: datos as Record<string, unknown>,
+      })),
+    ),
+    ...(notas !== '' ? [{ seccion: 'notas' as const, datos: { notas } }] : []),
+  ];
+}
+
+/** Solo unas secciones de un reporte; las demás, vacías. Los renglones conservan su número. */
+export function soloLasSecciones(reporte: ReporteDelDia, secciones: readonly string[]): ReporteDelDia {
+  const solo: ReporteDelDia = { ...reporte, notas: secciones.includes('notas') ? reporte.notas : '' };
+  for (const seccion of SECCIONES_CON_RENGLONES) {
+    if (!secciones.includes(seccion)) (solo[seccion] as unknown[]) = [];
+  }
+  return solo;
+}
+
+/**
+ * Los renglones de maquinaria apartados, con los equipos que puede ser cada uno: de ahí sale al
+ * mostrarlos si es un posible repetido y de cuál (060/RF-16, RF-17). Aquí cuentan también los
+ * que otro renglón ya tomó: son justo con los que se puede repetir.
+ */
+export function conCandidatosDeMaquina(
+  excepciones: readonly RenglonApartado[],
+  vehiculos: readonly VehiculoConocido[],
+  obraId: string,
+): RenglonApartado[] {
+  return excepciones.map((e) => {
+    if (e.seccion !== 'maquinaria' || e.renglon === null) return e;
+    const maquina = e.datos as ReporteDelDia['maquinaria'][number];
+    let candidatos: string[] = [];
+    if (!maquina.vehiculoId) {
+      const r = reconocerMaquina(maquina.escrito, vehiculos, obraId, { marca: maquina.marcaEscrita });
+      candidatos = r.id ? [r.id] : r.candidatos;
+    } else if (e.clase === 'posible_repetido') {
+      candidatos = [maquina.vehiculoId];
+    }
+    return candidatos.length > 0 ? { ...e, datos: { ...maquina, candidatos } } : e;
+  });
 }
 
 /**

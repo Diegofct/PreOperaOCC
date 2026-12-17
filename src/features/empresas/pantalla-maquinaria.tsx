@@ -4,6 +4,8 @@
  * fechas. Se lee de las bitácoras —se llena y se corrige allí—; cada fila lleva a la
  * bitácora de su obra y su día, a quien puede abrir esa obra: el Encargado de OCC no
  * entra a las obras (spec 034, RF-14), así que para él el día es solo texto.
+ *
+ * Lo que el grupo de una obra reportó y no está confirmado va en su propia tabla (spec 060, RF-28).
  */
 
 import { Link, type Href } from 'expo-router';
@@ -13,12 +15,13 @@ import { Pressable, StyleSheet, Text } from 'react-native';
 import { FuentePanel, Panel, TextoPanel } from '@/constants/theme';
 import { api } from '@/features/panel/cliente-api';
 import { ANCHOS_DE_CAMPO, Celda, Formulario, Paginacion, Seccion, Selector, Tabla, type Columna } from '@/features/panel/componentes';
-import type { MaquinaDeLasObrasFila, ObraFila } from '@/features/panel/contratos';
+import type { MaquinaDeLasObrasFila, MaquinariaDeLasObras, ObraFila } from '@/features/panel/contratos';
 import { MarcoPantalla, useListado } from '@/features/panel/marco';
 import { POR_PAGINA } from '@/features/panel/paginas';
 import { usePersona } from '@/features/panel/sesion';
 import { usePaginacion } from '@/features/panel/usar-listado-filtrado';
 import { CamposDeFechas, useFiltroDeFechas } from '@/features/panel/whatsapp/filtro-de-fechas';
+import { SinConfirmarDeLasObras } from '@/features/reportes/sin-confirmar';
 import { fechaDelCorte } from '@/shared/rules/cortes';
 import { alcanzaLaObraDeLaRuta, rutaDeObra } from '@/shared/rules/empresas';
 import { UNIDAD_DE_MEDIDOR } from '@/shared/rules/jornada';
@@ -35,10 +38,11 @@ export function PantallaBitacoraDeMaquinaria() {
   const fechas = useFiltroDeFechas();
   const { desde, hasta } = fechas.consultado;
   const obras = useListado<ObraFila>(useCallback(() => api.obras.listar(), []));
-  const maquinas = useListado<MaquinaDeLasObrasFila>(
-    useCallback(() => api.partes.maquinaria({ obraId, desde, hasta }), [obraId, desde, hasta]),
+  const maquinas = useListado<MaquinariaDeLasObras>(
+    useCallback(async () => [await api.partes.maquinaria({ obraId, desde, hasta })], [obraId, desde, hasta]),
   );
-  const pagina = usePaginacion(maquinas.datos, `${obraId}|${desde}|${hasta}`);
+  const consulta = `${obraId}|${desde}|${hasta}`;
+  const pagina = usePaginacion(maquinas.datos[0]?.maquinas ?? [], consulta);
 
   const columnas: Columna<MaquinaDeLasObrasFila>[] = [
     {
@@ -106,6 +110,7 @@ export function PantallaBitacoraDeMaquinaria() {
         />
         <Paginacion pagina={pagina.paginaActual} porPagina={POR_PAGINA} total={pagina.total} onCambiar={pagina.irAPagina} />
       </Seccion>
+      <SinConfirmarDeLasObras renglones={maquinas.datos[0]?.sinConfirmar ?? []} clave={consulta} />
     </MarcoPantalla>
   );
 }

@@ -5,6 +5,8 @@
  *     equipo (038/D11), y el mensaje siguiente que lo traiga llega reconocido (RF-40).
  *  2. `reevaluarDeEmpresa`: vuelve a leer lo que está sin confirmar en las bitácoras abiertas,
  *     y confirma lo que con los equipos de ahora sí se reconoce.
+ *  3. `reevaluarTodo`: eso mismo en OCC y en las obras (`reevaluar-obras.ts`). Un nombre vale para
+ *     todas, lo enseñe quien lo enseñe (D9).
  *
  * ── Qué no toca ──
  *
@@ -20,10 +22,10 @@
  * que falte lo recoge la siguiente vez que se llame, porque mira todo lo pendiente y no solo el
  * nombre recién aprendido. Un renglón que falla no detiene a los demás.
  */
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
-import { bitacorasEmpresa, vehiculos, whatsappMensajes } from '@/db/servidor/esquema';
+import { bitacorasEmpresa, vehiculos } from '@/db/servidor/esquema';
 import { nombresEnWhatsappOcupados } from '@/features/servidor/placas';
 import { equipoQueAhoraSeReconoce, seIdentifica } from '@/shared/rules/bitacora-occ';
 import type { EmpresaId } from '@/shared/rules/empresas';
@@ -33,7 +35,9 @@ import { EMPRESAS_CON_BITACORA_PROPIA, MAXIMO_DE_NOMBRES_EN_WHATSAPP, type Vehic
 import type { Actor } from './actor';
 import { dejarSinConfirmar, resolverApartado } from './apartados';
 import { completarRenglonDeEmpresa, equiposConocidos } from './empresa';
+import { enProceso } from './obra';
 import { sinConfirmarDeEmpresa } from './por-confirmar';
+import { reevaluarDeObras } from './reevaluar-obras';
 
 /** Cuántos días se corrigen a la vez. Los de un mismo día van uno tras otro: escriben la misma fila. */
 const DIAS_A_LA_VEZ = 5;
@@ -67,16 +71,6 @@ export async function recordarNombre(datos: {
     )
     .returning({ id: vehiculos.id });
   return guardado ? nombre : null;
-}
-
-/** Los que esperan al pulso, de unos mensajes. */
-async function enProceso(mensajes: readonly string[]): Promise<Set<string>> {
-  if (mensajes.length === 0) return new Set();
-  const filas = await baseServidor()
-    .select({ id: whatsappMensajes.id })
-    .from(whatsappMensajes)
-    .where(and(inArray(whatsappMensajes.id, [...new Set(mensajes)]), eq(whatsappMensajes.estado, 'pendiente')));
-  return new Set(filas.map((f) => f.id));
 }
 
 /**
@@ -132,18 +126,25 @@ export async function reevaluarDeEmpresa(empresaId: EmpresaId, actor: Actor): Pr
 }
 
 /**
- * Al registrar un equipo en Vehículos, o cambiar algo con que se le reconoce (RF-44). El equipo
- * ya está guardado: si esto falla se anota y no se responde un error, porque quien lo guardó
- * creería que no quedó. Lo pendiente se corrige la próxima vez.
+ * Lo mismo en todas las bitácoras abiertas, de OCC y de las obras (RF-39). Devuelve cuántos
+ * renglones quedaron confirmados. Se llama después de guardar el equipo o el renglón, así que un
+ * fallo se anota y no se responde: quien guardó creería que no quedó, y lo pendiente se corrige la
+ * próxima vez. Si falla un lado, el otro se corrige igual.
  */
-export async function reevaluarPorElEquipo(actor: Actor): Promise<void> {
-  for (const empresaId of EMPRESAS_CON_BITACORA_PROPIA) {
+export async function reevaluarTodo(actor: Actor): Promise<number> {
+  const partes = [
+    ...EMPRESAS_CON_BITACORA_PROPIA.map((empresaId) => ({ de: empresaId, corregir: () => reevaluarDeEmpresa(empresaId, actor) })),
+    { de: 'las obras', corregir: async () => reevaluarDeObras(actor, await equiposConocidos()) },
+  ];
+  let total = 0;
+  for (const { de, corregir: corregirEsas } of partes) {
     try {
-      await reevaluarDeEmpresa(empresaId, actor);
+      total += await corregirEsas();
     } catch (fallo) {
-      console.error(`No se pudo volver a leer lo pendiente de ${empresaId}`, fallo);
+      console.error(`No se pudo volver a leer lo pendiente de ${de}`, fallo);
     }
   }
+  return total;
 }
 
 /** Un renglón que ahora se reconoce: confirmado, o sin confirmar con su equipo puesto. */

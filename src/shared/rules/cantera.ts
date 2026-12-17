@@ -125,6 +125,12 @@ export function avisoDeValeRepetido<V extends { id: string; vale: string | null;
 export interface FaltaDeViaje {
   campo: CampoDeViaje;
   mensaje: string;
+  /**
+   * El dato está, pero no puede ser (un PR 30, una hora de fin antes del inicio). Sin
+   * esto, el dato falta. De ahí sale si un renglón de WhatsApp queda «por revisar» o «por
+   * completar» (spec 060, RF-9), sin deducirlo del texto del mensaje.
+   */
+  imposible?: true;
 }
 
 /**
@@ -140,7 +146,7 @@ export function validarAbscisa(pr: number | null, metros: number | null): FaltaD
   if (pr === null) {
     faltas.push({ campo: 'pr', mensaje: MENSAJES_DE_VIAJE.sinPr });
   } else if (!Number.isInteger(pr) || pr < 0 || pr > PR_MAXIMO) {
-    faltas.push({ campo: 'pr', mensaje: MENSAJES_DE_VIAJE.prFueraDeRango });
+    faltas.push({ campo: 'pr', mensaje: MENSAJES_DE_VIAJE.prFueraDeRango, imposible: true });
   }
 
   if (metros === null) {
@@ -150,7 +156,7 @@ export function validarAbscisa(pr: number | null, metros: number | null): FaltaD
     metros < 0 ||
     metros > METROS_MAXIMOS
   ) {
-    faltas.push({ campo: 'metros', mensaje: MENSAJES_DE_VIAJE.metrosFueraDeRango });
+    faltas.push({ campo: 'metros', mensaje: MENSAJES_DE_VIAJE.metrosFueraDeRango, imposible: true });
   }
 
   return faltas;
@@ -195,11 +201,13 @@ const HORA = /^([01]\d|2[0-3]):[0-5]\d$/;
 export function validarViaje(viaje: ViajePorValidar, hoy: string): FaltaDeViaje[] {
   const faltas: FaltaDeViaje[] = [];
   const falta = (campo: CampoDeViaje, mensaje: string) => faltas.push({ campo, mensaje });
+  const imposible = (campo: CampoDeViaje, mensaje: string) => faltas.push({ campo, mensaje, imposible: true });
 
   if (!FECHA.test(viaje.fecha)) falta('fecha', MENSAJES_DE_VIAJE.fechaMalEscrita);
-  else if (viaje.fecha > hoy) falta('fecha', MENSAJES_DE_VIAJE.fechaFutura);
+  else if (viaje.fecha > hoy) imposible('fecha', MENSAJES_DE_VIAJE.fechaFutura);
 
-  if (!HORA.test(viaje.hora)) falta('hora', MENSAJES_DE_VIAJE.horaMalEscrita);
+  if (!viaje.hora) falta('hora', MENSAJES_DE_VIAJE.horaMalEscrita);
+  else if (!HORA.test(viaje.hora)) imposible('hora', MENSAJES_DE_VIAJE.horaMalEscrita);
 
   if (!viaje.materialId) falta('materialId', MENSAJES_DE_VIAJE.sinMaterial);
   if (!viaje.vehiculoId) falta('vehiculoId', MENSAJES_DE_VIAJE.sinVolqueta);
@@ -210,7 +218,7 @@ export function validarViaje(viaje: ViajePorValidar, hoy: string): FaltaDeViaje[
   faltas.push(...faltasDelDestino(viaje));
 
   const errorDeVale = faltaDeVale(viaje.vale);
-  if (errorDeVale) falta('vale', errorDeVale);
+  if (errorDeVale) imposible('vale', errorDeVale);
   return faltas;
 }
 
@@ -231,14 +239,14 @@ export function faltasDelDestino(
   const faltas: FaltaDeViaje[] = [];
   // RF-18. Solo entre sitios: la obra nunca es origen (fuera de alcance).
   if (viaje.origenId && viaje.origenId === viaje.destino) {
-    faltas.push({ campo: 'destino', mensaje: MENSAJES_DE_VIAJE.mismoSitio });
+    faltas.push({ campo: 'destino', mensaje: MENSAJES_DE_VIAJE.mismoSitio, imposible: true });
   }
   // RF-15: con otro destino no se guarda abscisa. Se rechaza en vez de descartarla
   // en silencio, porque llegar con ella es señal de un formulario que se quedó con
   // los datos de la obra.
-  if (viaje.pr !== null) faltas.push({ campo: 'pr', mensaje: MENSAJES_DE_VIAJE.abscisaSinObra });
+  if (viaje.pr !== null) faltas.push({ campo: 'pr', mensaje: MENSAJES_DE_VIAJE.abscisaSinObra, imposible: true });
   if (viaje.metros !== null) {
-    faltas.push({ campo: 'metros', mensaje: MENSAJES_DE_VIAJE.abscisaSinObra });
+    faltas.push({ campo: 'metros', mensaje: MENSAJES_DE_VIAJE.abscisaSinObra, imposible: true });
   }
   return faltas;
 }

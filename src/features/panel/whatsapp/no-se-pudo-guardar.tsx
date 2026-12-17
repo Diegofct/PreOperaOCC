@@ -15,8 +15,12 @@ import { Image, StyleSheet, View } from 'react-native';
 
 import { Panel, Radio } from '@/constants/theme';
 import { NOVEDADES_DE_PERSONAL, type NovedadDePersonal } from '@/shared/catalogos/bitacora';
+import { CLAVE_OTRA_ACTIVIDAD } from '@/shared/catalogos/presupuesto';
+import { NOMBRE_DE_SECCION_DE_OBRA } from '@/shared/rules/apartados-de-obra';
 import { NOMBRE_DE_SECCION_DE_EMPRESA } from '@/shared/rules/bitacora-occ';
 import { DESTINO_OBRA, formatearAbscisa, OPCIONES_DE_PR } from '@/shared/rules/cantera';
+import { seCompletaEnObra } from '@/shared/rules/completar-de-obra';
+import { formatearCantidad } from '@/shared/rules/almacen';
 import { CLASES_DE_MANTENIMIENTO, NOMBRE_DE_CLASE } from '@/shared/rules/mantenimiento';
 import { opcionDeActividad } from '@/shared/rules/actividades-de-obra';
 import type { UbicacionPorValidar } from '@/shared/rules/parte';
@@ -68,9 +72,12 @@ import { usePersona } from '../sesion';
 import {
   CampoNumero,
   FaltasDelRenglon,
+  MATERIAL_NUEVO,
   OPCIONES_DE_ACTIVIDAD,
   OPCIONES_DE_CLIMA,
   OPCIONES_DE_ENSAYO,
+  OPCIONES_DE_UNIDAD,
+  OPCIONES_DE_UNIDAD_DE_ALMACEN,
 } from './propuesta-reporte';
 import { VentanaDescartar } from './ventana-descartar';
 import { POR_PAGINA, usePaginacion } from '../usar-listado-filtrado';
@@ -124,22 +131,9 @@ function CampoDeUbicacion({
 
 /** Cómo se nombra cada sección en la lista. */
 const NOMBRE_DE_SECCION: Record<string, string> = {
-  viajes: 'Viaje de cantera',
-  personal: 'Persona',
-  maquinaria: 'Máquina',
-  clima: 'Clima',
-  actividades: 'Actividad',
-  ensayos: 'Ensayo',
-  almacen: 'Almacén',
-  // Spec 030, RF-40.
-  mantenimientos: 'Mantenimiento',
-  fecha: 'Fecha del reporte',
-  bitacora: 'Bitácora',
-  mensaje: 'Mensaje',
-  // Spec 027, RF-21: la foto que llegó con la bitácora de su día ya cerrada.
-  fotos: 'Foto',
   // Spec 038: las del grupo de una empresa.
   ...NOMBRE_DE_SECCION_DE_EMPRESA,
+  ...NOMBRE_DE_SECCION_DE_OBRA,
 };
 
 /**
@@ -155,9 +149,6 @@ function fotoDelApartado(e: ExcepcionFila): string | null {
   const id = (e.datos as { mediaId?: unknown }).mediaId;
   return typeof id === 'string' ? id : null;
 }
-
-/** Las secciones cuyo renglón se completa aquí. */
-const SE_COMPLETAN = ['viajes', 'personal', 'maquinaria', 'clima', 'actividades', 'ensayos', 'almacen', 'mantenimientos'];
 
 function momento(iso: string): string {
   return new Date(iso).toLocaleString('es-CO', {
@@ -258,7 +249,7 @@ export function NoSePudoGuardar({ opcionesDeObra, empresa }: { opcionesDeObra: O
         puedeAtender ? (
           <Acciones>
             {SOLO_SE_DESCARTAN.includes(e.seccion) ? null : e.renglon !== null &&
-              (e.obraId ? SE_COMPLETAN : SE_COMPLETAN_EN_EMPRESA).includes(e.seccion) ? (
+              (e.obraId ? seCompletaEnObra(e.seccion) : SE_COMPLETAN_EN_EMPRESA.includes(e.seccion)) ? (
               <Boton titulo="Completar" onPress={() => setCompletando(e)} />
             ) : (
               <Boton titulo="Reintentar" onPress={() => setReintentando(e)} />
@@ -369,15 +360,21 @@ export function NoSePudoGuardar({ opcionesDeObra, empresa }: { opcionesDeObra: O
 
 type Falta = { seccion: string; renglon: number | null; mensaje: string };
 
-/** Completar un renglón y guardarlo (RF-61, RF-62). */
-function VentanaCompletar({
+/** Completar un renglón y guardarlo (RF-61, RF-62). También se abre desde la bitácora de su día (060). */
+export function VentanaCompletar({
   excepcion,
+  enBitacora = false,
+  avisoDeLaFila,
   alCerrar,
   alGuardar,
 }: {
-  excepcion: ExcepcionFila;
+  excepcion: Pick<ExcepcionFila, 'id' | 'mensajeId' | 'seccion' | 'motivo' | 'datos' | 'fecha'>;
+  /** Se abrió desde la bitácora de su día: puede quedar a medias (060/RF-43). */
+  enBitacora?: boolean;
+  /** Lo que hay que saber antes de guardarlo con esa máquina o esa persona. */
+  avisoDeLaFila?: (id: string) => string | null;
   alCerrar: () => void;
-  alGuardar: () => void;
+  alGuardar: (como: Awaited<ReturnType<typeof api.whatsapp.excepciones.guardar>>) => void;
 }) {
   const detalle = useListado<DetalleDePropuesta>(
     useCallback(() => api.whatsapp.propuestas.ver(excepcion.mensajeId).then((d) => [d]), [excepcion.mensajeId]),
@@ -392,14 +389,15 @@ function VentanaCompletar({
 
   const cambiar = (cambio: Record<string, unknown>) => setDatos((d) => ({ ...d, ...cambio }));
   const opciones = detalle.datos[0]?.opciones;
+  const elegido = datos[excepcion.seccion === 'personal' ? 'usuarioId' : 'vehiculoId'];
+  const aviso = typeof elegido === 'string' ? avisoDeLaFila?.(elegido) : null;
 
   async function guardar() {
     setGuardando(true);
     setError(null);
     setFaltas([]);
     try {
-      await api.whatsapp.excepciones.guardar(excepcion.id, datos, excepcion.fecha ? undefined : fecha);
-      alGuardar();
+      alGuardar(await api.whatsapp.excepciones.guardar(excepcion.id, datos, excepcion.fecha ? undefined : fecha));
     } catch (fallo) {
       const cuerpo = fallo instanceof ErrorApi ? (fallo.cuerpo as { faltas?: Falta[] } | undefined) : undefined;
       setFaltas(cuerpo?.faltas ?? []);
@@ -411,7 +409,7 @@ function VentanaCompletar({
 
   return (
     <Modal titulo={`Completar: ${NOMBRE_DE_SECCION[excepcion.seccion] ?? excepcion.seccion}`} onCerrar={alCerrar}>
-      <Ayuda>{`Por qué no se guardó: ${excepcion.motivo}`}</Ayuda>
+      <Ayuda>{`${enBitacora ? 'Por qué no está confirmado' : 'Por qué no se guardó'}: ${excepcion.motivo}`}</Ayuda>
       {detalle.error ? <Aviso tono="error">{detalle.error}</Aviso> : null}
       {!opciones ? null : (
         <>
@@ -424,6 +422,7 @@ function VentanaCompletar({
             )}
             <CamposDelRenglon seccion={excepcion.seccion} datos={datos} cambiar={cambiar} opciones={opciones} />
           </Formulario>
+          {aviso ? <Aviso tono="info">{aviso}</Aviso> : null}
           <FaltasDelRenglon faltas={faltas} />
           {error ? <Aviso tono="error">{error}</Aviso> : null}
           <AccionesFormulario>
@@ -453,6 +452,7 @@ function CamposDelRenglon({
     valor: e.id,
     etiqueta: e.nombre,
   }));
+  const [operadorDelMensaje] = useState(() => (typeof datos.operadorEscrito === 'string' ? datos.operadorEscrito : null));
   // Lo que decía el reporte, en su propio renglón encima de su campo: entre los campos
   // desordenaba la fila (spec 039, RF-26).
   const escrito = (texto: string | null | undefined, que: string) =>
@@ -595,7 +595,7 @@ function CamposDelRenglon({
           vacio="Elija el equipo"
           ancho={240}
         />
-        {escrito(m.operadorEscrito, 'Operador en el reporte')}
+        {escrito(operadorDelMensaje, 'Operador en el reporte')}
         <Selector
           etiqueta="Operador"
           valor={m.operadorId}
@@ -605,6 +605,14 @@ function CamposDelRenglon({
           permiteVacio
           ancho={240}
         />
+        {/* Un operador que no está registrado frena el renglón: se tiene que poder dejar vacío (026). */}
+        {operadorDelMensaje && !m.operadorId ? (
+          <Casilla
+            etiqueta="Guardar sin operador"
+            marcada={m.operadorEscrito === null}
+            onChange={(x) => cambiar({ operadorEscrito: x ? null : operadorDelMensaje })}
+          />
+        ) : null}
         <CampoNumero lectura etiqueta="Inició" valor={m.medidorInicial} onChange={(n) => cambiar({ medidorInicial: n })} editable />
         <CampoNumero lectura etiqueta="Terminó" valor={m.medidorFinal} onChange={(n) => cambiar({ medidorFinal: n })} editable />
       </>
@@ -634,6 +642,7 @@ function CamposDelRenglon({
     // Spec 031, RF-66: con presupuesto vigente se elige el ítem dentro de su capítulo; el
     // valor lleva «capítulo|ítem», como en la bitácora.
     const conPresupuesto = opciones.actividades.origen === 'presupuesto';
+    const esOtra = a.clave === CLAVE_OTRA_ACTIVIDAD;
     return (
       <>
         {escrito(a.itemEscrito, 'Ítem en el reporte')}
@@ -641,12 +650,16 @@ function CamposDelRenglon({
         {conPresupuesto ? (
           <Selector
             etiqueta="Actividad"
-            valor={a.clave && a.capituloId ? `${a.capituloId}|${a.clave}` : null}
-            opciones={opciones.actividades.actividades.map((x) => {
-              const o = opcionDeActividad(x);
-              return { valor: o.clave, etiqueta: o.etiqueta, detalle: o.detalle };
-            })}
+            valor={esOtra ? CLAVE_OTRA_ACTIVIDAD : a.clave && a.capituloId ? `${a.capituloId}|${a.clave}` : null}
+            opciones={[
+              { valor: CLAVE_OTRA_ACTIVIDAD, etiqueta: 'Otra actividad' },
+              ...opciones.actividades.actividades.map((x) => {
+                const o = opcionDeActividad(x);
+                return { valor: o.clave, etiqueta: o.etiqueta, detalle: o.detalle };
+              }),
+            ]}
             onChange={(x) => {
+              if (x === CLAVE_OTRA_ACTIVIDAD) return cambiar({ clave: x, capituloId: null });
               const [capituloId, clave] = x ? x.split('|') : [null, null];
               cambiar({ clave, capituloId });
             }}
@@ -663,6 +676,19 @@ function CamposDelRenglon({
             ancho={320}
           />
         )}
+        {esOtra ? (
+          <>
+            <Campo etiqueta="Cuál fue" valor={a.texto ?? ''} onChange={(x) => cambiar({ texto: x })} ancho={260} />
+            <Selector
+              etiqueta="Unidad"
+              valor={a.unidad ?? null}
+              opciones={OPCIONES_DE_UNIDAD}
+              onChange={(x) => cambiar({ unidad: x })}
+              vacio="Elija la unidad"
+              ancho={150}
+            />
+          </>
+        ) : null}
         <CampoNumero etiqueta="Cantidad" valor={a.cantidad} onChange={(n) => cambiar({ cantidad: n })} editable />
       </>
     );
@@ -721,11 +747,42 @@ function CamposDelRenglon({
         {escrito(m.escrito, 'Material en el reporte')}
         <Selector
           etiqueta="Material"
-          valor={m.materialId}
-          opciones={opciones.almacen.map((x) => ({ valor: x.id, etiqueta: x.nombre }))}
-          onChange={(x) => cambiar({ materialId: x, materialNuevo: null })}
+          valor={m.materialId ?? (m.materialNuevo ? MATERIAL_NUEVO : null)}
+          opciones={[
+            ...opciones.almacen.map((x) => ({ valor: x.id, etiqueta: x.nombre, detalle: `Hay ${formatearCantidad(x.stock, x.unidad)}` })),
+            { valor: MATERIAL_NUEVO, etiqueta: 'Registrar como material nuevo' },
+          ]}
+          onChange={(x) =>
+            x === MATERIAL_NUEVO
+              ? cambiar({ materialId: null, materialNuevo: { nombre: m.escrito, unidad: m.unidad } })
+              : cambiar({ materialId: x, materialNuevo: null })
+          }
           vacio="Elija el material"
           ancho={260}
+        />
+        {m.materialNuevo ? (
+          <Campo
+            etiqueta="Nombre del material nuevo"
+            valor={m.materialNuevo.nombre}
+            onChange={(x) => cambiar({ materialNuevo: { nombre: x, unidad: m.unidad } })}
+            ancho={260}
+          />
+        ) : null}
+        {/* La cantidad viaja en centésimas, como la guarda el almacén. */}
+        <CampoNumero
+          etiqueta="Cantidad"
+          valor={typeof m.cantidad === 'number' ? m.cantidad / 100 : null}
+          onChange={(n) => cambiar({ cantidad: n === null ? null : Math.round(n * 100) })}
+          editable
+        />
+        <Selector
+          etiqueta="Unidad"
+          valor={m.unidad}
+          opciones={OPCIONES_DE_UNIDAD_DE_ALMACEN}
+          // La del material nuevo es la misma: se registra con la unidad en que llegó.
+          onChange={(x) => cambiar({ unidad: x, ...(m.materialNuevo ? { materialNuevo: { ...m.materialNuevo, unidad: x } } : {}) })}
+          vacio={m.unidadEscrita ? `«${m.unidadEscrita}»: elija la unidad` : 'Elija la unidad'}
+          ancho={200}
         />
         <Campo
           etiqueta={m.tipo === 'salida' ? 'Recibido por' : 'Entregado por'}
@@ -770,6 +827,17 @@ function CamposDelRenglon({
           onChange={(x) => cambiar({ resuelto: x })}
         />
       </>
+    );
+  }
+
+  if (seccion === 'notas') {
+    return (
+      <Campo
+        etiqueta="Nota"
+        valor={typeof datos.notas === 'string' ? datos.notas : ''}
+        onChange={(x) => cambiar({ notas: x })}
+        multilinea
+      />
     );
   }
 

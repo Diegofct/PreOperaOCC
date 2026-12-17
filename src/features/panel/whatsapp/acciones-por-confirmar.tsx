@@ -12,6 +12,7 @@
  */
 import { useState } from 'react';
 
+import { seCompletaEnObra } from '@/shared/rules/completar-de-obra';
 import { accionesDelRenglon, avisoDeGuardado, NOMBRE_DE_ESTADO_SIN_CONFIRMAR, type RenglonDelDiaSinConfirmar } from '@/shared/rules/por-confirmar';
 
 import { useAvisos } from '../avisos';
@@ -19,22 +20,30 @@ import { api } from '../cliente-api';
 import { Acciones, Boton } from '../componentes';
 import { useAccionDeVentana } from '../usar-accion-de-ventana';
 import { SE_COMPLETAN_EN_EMPRESA, VentanaCompletarDeEmpresa } from './completar-de-empresa';
+import { VentanaCompletar } from './no-se-pudo-guardar';
 import { VentanaDescartar } from './ventana-descartar';
 
 export function AccionesPorConfirmar({
   renglon,
   titulo,
   fecha,
-  avisoDelEquipo,
+  deObra = false,
+  sinModulo = false,
+  avisoDelEquipo = () => null,
   alCambiar,
 }: {
   renglon: RenglonDelDiaSinConfirmar;
   /** Cómo se nombra el renglón en la tarjeta. */
   titulo: string;
   fecha: string;
-  /** Lo que hay que saber antes de guardarlo con ese equipo. */
-  avisoDelEquipo: (vehiculoId: string) => string | null;
-  alCambiar: () => void;
+  /** Es de la bitácora de una obra y no de la de OCC: se completa con los datos de esa obra. */
+  deObra?: boolean;
+  /** Su obra no lleva el módulo al que iría: se ve, pero no hay nada que completar (RF-64). */
+  sinModulo?: boolean;
+  /** Lo que hay que saber antes de guardarlo con ese equipo, o con esa persona. */
+  avisoDelEquipo?: (vehiculoId: string) => string | null;
+  /** `guardado`: el renglón se completó, así que su sección puede tener una fila más. */
+  alCambiar: (guardado?: boolean) => void;
 }) {
   const [ventana, setVentana] = useState<'completar' | 'descartar' | null>(null);
   const avisos = useAvisos();
@@ -42,7 +51,7 @@ export function AccionesPorConfirmar({
   // Lo que llegó como mensaje entero no tiene un renglón que tocar: lo vuelve a leer el pulso.
   const suyas = renglon.renglon === null ? [] : accionesDelRenglon(renglon.estado);
   if (suyas.length === 0) return null;
-  const seCompleta = SE_COMPLETAN_EN_EMPRESA.includes(renglon.seccion);
+  const seCompleta = deObra ? seCompletaEnObra(renglon.seccion) && !sinModulo : SE_COMPLETAN_EN_EMPRESA.includes(renglon.seccion);
 
   async function decidir(repetido: boolean) {
     const bien = await accion.ejecutar(async () => {
@@ -54,6 +63,12 @@ export function AccionesPorConfirmar({
       );
     });
     if (bien) alCambiar();
+  }
+
+  function alGuardar(como: Parameters<typeof avisoDeGuardado>[0]) {
+    avisos.exito(avisoDeGuardado(como));
+    setVentana(null);
+    alCambiar(true);
   }
 
   return (
@@ -75,17 +90,21 @@ export function AccionesPorConfirmar({
         ) : null}
         <Boton titulo="Descartar" tono="peligro" deshabilitado={accion.ejecutando} onPress={() => setVentana('descartar')} />
       </Acciones>
-      {ventana === 'completar' ? (
+      {ventana === 'completar' && deObra ? (
+        <VentanaCompletar
+          excepcion={{ ...renglon, fecha }}
+          enBitacora
+          avisoDeLaFila={avisoDelEquipo}
+          alCerrar={() => setVentana(null)}
+          alGuardar={alGuardar}
+        />
+      ) : ventana === 'completar' ? (
         <VentanaCompletarDeEmpresa
           excepcion={{ ...renglon, fecha }}
           enBitacora
           avisoDelEquipo={avisoDelEquipo}
           alCerrar={() => setVentana(null)}
-          alGuardar={(como) => {
-            avisos.exito(avisoDeGuardado(como));
-            setVentana(null);
-            alCambiar();
-          }}
+          alGuardar={alGuardar}
         />
       ) : null}
       {ventana === 'descartar' ? (

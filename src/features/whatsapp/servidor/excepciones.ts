@@ -36,7 +36,8 @@
  * a leer entero y el renglón entraría dos veces.
  *
  * Si el nombre solo puede ser de ese equipo, se recuerda y se corrigen los demás renglones que lo
- * traen (`aprenderElNombre`, RF-39).
+ * traen, en OCC y en las obras (`aprenderElNombre`, RF-39). El residente no puede: identifica solo
+ * su renglón (RF-65).
  *
  * Desde la spec 060, lo que no coincide con lo registrado se ve sin confirmar en la bitácora de
  * su día (`en_bitacora`) y aquí no se lista como pendiente: estaría dos veces. Lo ya resuelto sí
@@ -48,35 +49,25 @@ import { baseServidor } from '@/db/servidor/cliente';
 import { obras, whatsappExcepciones, whatsappGrupos, whatsappMensajes } from '@/db/servidor/esquema';
 import { alcanzaLaEmpresa, nombreDeEmpresa, type EmpresaId } from '@/shared/rules/empresas';
 import { alcanza } from '@/shared/rules/permisos';
-import { lecturasAnteriores } from '@/features/bitacoras/servidor/lecturas';
-import { eleccionesAjenas, opcionesDeLaObra } from '@/features/cantera/servidor/viajes';
-import { reporteCorregido, type ExcepcionFila } from '@/features/panel/contratos';
+import type { ExcepcionFila } from '@/features/panel/contratos';
 import { filtroDeObraEstricto, veTodasLasObras } from '@/features/servidor/alcance';
 import type { PersonaEnSesion } from '@/features/servidor/guardia';
 import { errorDePeticion, noEncontrado } from '@/features/servidor/respuestas';
 import { seIdentifica } from '@/shared/rules/bitacora-occ';
-import { fechaDeJornada } from '@/shared/rules/jornada';
+import { equipoEscritoEnObra, seCompletaEnObra } from '@/shared/rules/completar-de-obra';
 import { candidatosDe, sePuedeDecidirRepetido, type ClaseSinConfirmar, type EstadoSinConfirmar } from '@/shared/rules/por-confirmar';
 import {
   EMPRESAS_CON_GRUPO,
-  faltasDelReporte,
   type EmpresaConGrupo,
-  type ReporteDelDia,
 } from '@/shared/rules/whatsapp';
-import { completarIniciales, type EstadoDeExcepcion } from '@/shared/rules/whatsapp-automatico';
+import type { EstadoDeExcepcion } from '@/shared/rules/whatsapp-automatico';
 
 import { dejarSinConfirmar, marcarRepetido, resolverApartado } from './apartados';
-import { escribirReporteDeAlmacen, faltasDelAlmacen } from './almacen';
-import { guardarEnBitacora, guardarViajes } from './aprobacion';
-import { catalogosDeLaObra } from './catalogos';
-import { guardarMantenimientos } from './mantenimientos';
+import { completarRenglonDeObra } from './completar-de-obra';
 import { completarRenglonDeEmpresa, diaCerrado } from './empresa';
 import { diaDelMensaje, empresaDelMensaje, INTENTOS_MAXIMOS, obraDelMensaje } from './obra';
-import { estadoEnElDia } from './por-confirmar';
-import { recordarNombre, reevaluarDeEmpresa } from './reevaluar';
-
-/** Las secciones de la bitácora que un renglón completado puede llevar. */
-const SECCIONES_DE_BITACORA = ['clima', 'actividades', 'maquinaria', 'personal', 'ensayos'] as const;
+import { estadoEnElDia, parteCerrado } from './por-confirmar';
+import { recordarNombre, reevaluarTodo } from './reevaluar';
 
 const COLUMNAS = {
   id: whatsappExcepciones.id,
@@ -224,30 +215,16 @@ const diaYaCerrado = (fecha: string) =>
  * (060/RF-51), o su mensaje espera al pulso y se va a volver a leer entero.
  */
 async function bloqueado(excepcion: Excepcion): Promise<Response | null> {
-  if (!excepcion.enBitacora || !excepcion.empresaId) return null;
-  if (await diaCerrado(excepcion.empresaId, excepcion.dia)) return diaYaCerrado(excepcion.dia);
+  if (!excepcion.enBitacora) return null;
+  const { obraId, empresaId, dia } = excepcion;
+  const cerrada = obraId ? await parteCerrado(obraId, dia) : !!empresaId && (await diaCerrado(empresaId, dia));
+  if (cerrada) return diaYaCerrado(dia);
   if (!excepcion.mensajeEnProceso) return null;
   return errorDePeticion('Este mensaje se está volviendo a leer. Inténtelo de nuevo en unos 15 minutos.', 409);
 }
 
 function respuestaDeFaltas(faltas: { seccion: string; renglon: number | null; mensaje: string }[]) {
   return Response.json({ error: 'Al renglón le falta información. Complételo antes de guardar.', faltas }, { status: 400 });
-}
-
-/** Un reporte con un solo renglón en una sección, pasado por el contrato de la corrección. */
-function reporteDeUnRenglon(seccion: string, datos: unknown, fecha: string | null): ReporteDelDia {
-  return reporteCorregido.parse({
-    fecha,
-    clima: [],
-    actividades: [],
-    maquinaria: [],
-    personal: [],
-    ensayos: [],
-    viajes: [],
-    notas: '',
-    almacen: [],
-    [seccion]: [datos],
-  }) as ReporteDelDia;
 }
 
 /** Qué pasó con el renglón que alguien guardó. */
@@ -262,6 +239,9 @@ export interface RenglonGuardado {
   tambien?: number;
 }
 
+/** Cómo escribieron el equipo en un renglón de la Bitácora de OCC. */
+const textoEscrito = (datos: Record<string, unknown> | null): string => (typeof datos?.escrito === 'string' ? datos.escrito : '');
+
 /**
  * Recuerda el nombre que se acaba de identificar y corrige los demás renglones que lo traen
  * (060/RF-39 a RF-41). Solo si esa persona puede escribir Vehículos, porque el nombre queda en la
@@ -270,17 +250,16 @@ export interface RenglonGuardado {
  */
 async function aprenderElNombre(
   sesion: PersonaEnSesion,
-  empresaId: EmpresaId,
+  escrito: string,
   datos: Record<string, unknown> | null,
   vehiculoId: unknown,
 ): Promise<Pick<RenglonGuardado, 'recordado' | 'tambien'>> {
   if (typeof vehiculoId !== 'string' || !alcanza(sesion.rol, 'vehiculos', 'escribir')) return {};
   // Si ya lo habían tocado, los candidatos son los de antes de eso.
   const antes = (datos?.original ?? datos) as Record<string, unknown> | null;
-  const escrito = typeof datos?.escrito === 'string' ? datos.escrito : '';
   try {
     const recordado = await recordarNombre({ escrito, vehiculoId, candidatos: candidatosDe(antes) });
-    return { recordado, tambien: recordado ? await reevaluarDeEmpresa(empresaId, sesion) : 0 };
+    return { recordado, tambien: recordado ? await reevaluarTodo(sesion) : 0 };
   } catch (fallo) {
     console.error(`No se pudo recordar «${escrito}»`, fallo);
     return {};
@@ -329,16 +308,17 @@ export async function guardarExcepcion(
   if (!fecha) return errorDePeticion('Diga el día del reporte.', 400);
   if (pedido.datos === undefined) return errorDePeticion('Complete el renglón antes de guardarlo.', 400);
 
+  if (typeof pedido.datos !== 'object' || pedido.datos === null || Array.isArray(pedido.datos)) {
+    return errorDePeticion('El renglón no tiene la forma esperada. Vuelva a abrir la lista.', 400);
+  }
+
   // Spec 038 (RF-11): un renglón del grupo de una empresa va a su bitácora.
   if (!excepcion.obraId) {
     if (!excepcion.empresaId || !seIdentifica(seccion)) {
       return errorDePeticion('Este renglón no se puede completar aquí.', 400);
     }
-    if (typeof pedido.datos !== 'object' || pedido.datos === null || Array.isArray(pedido.datos)) {
-      return errorDePeticion('El renglón no tiene la forma esperada. Vuelva a abrir la lista.', 400);
-    }
     const correccion = pedido.datos as Record<string, unknown>;
-    const aprender = () => aprenderElNombre(sesion, excepcion.empresaId!, excepcion.datos, correccion.vehiculoId);
+    const aprender = () => aprenderElNombre(sesion, textoEscrito(excepcion.datos), excepcion.datos, correccion.vehiculoId);
     const hecho = await completarRenglonDeEmpresa({
       mensajeId,
       empresaId: excepcion.empresaId,
@@ -365,88 +345,33 @@ export async function guardarExcepcion(
     if (!(await resolverApartado(sesion, id, 'guardada'))) return yaResuelta();
     return { ...hecho, ...(await aprender()) };
   }
-  const obraId = excepcion.obraId;
 
-  let reporte: ReporteDelDia;
-  try {
-    reporte = reporteDeUnRenglon(seccion, pedido.datos, fecha);
-  } catch {
-    return errorDePeticion('El renglón no tiene la forma esperada. Vuelva a abrir la lista.', 400);
+  if (!seCompletaEnObra(seccion)) return errorDePeticion('Este renglón no se puede completar aquí.', 400);
+  const correccion = pedido.datos as Record<string, unknown>;
+  const aprender = () => aprenderElNombre(sesion, equipoEscritoEnObra(seccion, excepcion.datos), excepcion.datos, correccion.vehiculoId);
+  const hecho = await completarRenglonDeObra({
+    mensajeId,
+    obraId: excepcion.obraId,
+    fecha,
+    seccion,
+    renglon,
+    guardado: excepcion.datos,
+    correccion,
+    enBitacora: excepcion.enBitacora,
+    repetido: excepcion.repetido,
+    autorNombre: excepcion.autorDelMensaje,
+    enviadoEn: excepcion.enviadoEnDelMensaje,
+    actor: sesion,
+  });
+  if ('respuesta' in hecho) return hecho.respuesta;
+  if ('falta' in hecho) {
+    const { clase, motivo, faltas } = hecho.falta;
+    if (!excepcion.enBitacora) return respuestaDeFaltas(faltas);
+    if (!(await dejarSinConfirmar(sesion, id, hecho.falta))) return yaResuelta();
+    return { guardado: 'sin_confirmar', clase, motivo, ...(await aprender()) };
   }
-  const claveDeIds = `${mensajeId}#excepcion-${seccion}-${renglon}`;
-
-  if (seccion === 'viajes') {
-    const faltas = faltasDelReporte(reporte, { hoy: fechaDeJornada(), claseDeMedidor: () => 'horometro' }).filter(
-      (f) => f.seccion === 'viajes' || f.seccion === 'fecha',
-    );
-    if (faltas.length > 0) return respuestaDeFaltas(faltas);
-    const [v] = reporte.viajes;
-    const ajenas = eleccionesAjenas(await opcionesDeLaObra(obraId), {
-      materialId: v.materialId!,
-      vehiculoId: v.vehiculoId!,
-      conductorId: v.conductorId!,
-      origenId: v.origenId!,
-      destino: v.destino!,
-    });
-    if (ajenas.length > 0) return respuestaDeFaltas(ajenas.map((a) => ({ seccion: 'viajes', renglon: 0, mensaje: a.mensaje })));
-    // El id del renglón original: el mismo que habría tenido guardado solo. Escribir
-    // primero y marcar después: repetir la escritura no duplica.
-    await guardarViajes(mensajeId, reporte, obraId, sesion, [renglon]);
-    if (!(await resolverApartado(sesion, id, 'guardada'))) return yaResuelta();
-    return { guardado: 'cantera' };
-  }
-
-  if (seccion === 'almacen') {
-    const faltas = await faltasDelAlmacen(reporte, obraId);
-    if (faltas.length > 0) return respuestaDeFaltas(faltas);
-    const escrito = await escribirReporteDeAlmacen({ mensajeId, obraId, aprobadoPor: sesion.id, reporte, claveDeIds });
-    if (escrito.resultado !== null) {
-      return errorDePeticion('El stock o un material cambiaron mientras se guardaba. Vuelva a intentarlo.', 409);
-    }
-    if (!(await resolverApartado(sesion, id, 'guardada'))) return yaResuelta();
-    return { guardado: 'almacen' };
-  }
-
-  if (seccion === 'mantenimientos') {
-    const faltas = faltasDelReporte(reporte, { hoy: fechaDeJornada(), claseDeMedidor: () => 'horometro' }).filter(
-      (f) => f.seccion === 'mantenimientos' || f.seccion === 'fecha',
-    );
-    if (faltas.length > 0) return respuestaDeFaltas(faltas);
-    // Escribir primero y marcar después: el id de máquina, clase y día no duplica.
-    await guardarMantenimientos({ mensajeId, obraId, reporte, actor: sesion });
-    if (!(await resolverApartado(sesion, id, 'guardada'))) return yaResuelta();
-    return { guardado: 'mantenimiento' };
-  }
-
-  if ((SECCIONES_DE_BITACORA as readonly string[]).includes(seccion)) {
-    const catalogos = await catalogosDeLaObra(obraId, [fecha]);
-    // Una máquina completada solo con la final empieza donde terminó el día anterior
-    // (spec 029, RF-7), como al guardarse sola.
-    if (seccion === 'maquinaria') reporte = completarIniciales(reporte, await lecturasAnteriores(obraId, fecha));
-    const faltas = faltasDelReporte(reporte, {
-      hoy: fechaDeJornada(),
-      claseDeMedidor: (vehiculoId) => catalogos.claseDe.get(vehiculoId) ?? 'horometro',
-      lecturaDe: catalogos.lecturaDe,
-      actividades: catalogos.catalogos.actividades,
-    }).filter((f) => f.seccion === seccion || f.seccion === 'fecha');
-    if (faltas.length > 0) return respuestaDeFaltas(faltas);
-    const enBitacora = await guardarEnBitacora({
-      mensajeId,
-      reporte,
-      obraId,
-      actor: sesion,
-      autorNombre: excepcion.autorDelMensaje,
-      enviadoEn: excepcion.enviadoEnDelMensaje,
-      fotos: new Map(),
-      viajesPendientes: false,
-      claveDeIds,
-    });
-    if (enBitacora instanceof Response) return enBitacora;
-    if (!(await resolverApartado(sesion, id, 'guardada'))) return yaResuelta();
-    return { guardado: 'bitacora' };
-  }
-
-  return errorDePeticion('Este renglón no se puede completar aquí.', 400);
+  if (!(await resolverApartado(sesion, id, 'guardada'))) return yaResuelta();
+  return { ...hecho, ...(await aprender()) };
 }
 
 /**
@@ -465,8 +390,9 @@ export async function decidirRepetido(
   const bloqueo = await bloqueado(excepcion);
   if (bloqueo) return bloqueo;
 
-  const { empresaId, dia } = excepcion;
-  const comoEsta = async () => (empresaId && excepcion.enBitacora ? estadoEnElDia(empresaId, dia, id) : null);
+  const { obraId, empresaId, dia } = excepcion;
+  const dueno = obraId ? { obraId } : empresaId ? { empresaId } : null;
+  const comoEsta = async () => (dueno && excepcion.enBitacora ? estadoEnElDia(dueno, dia, id) : null);
   if (!sePuedeDecidirRepetido(await comoEsta(), excepcion.repetido)) {
     return errorDePeticion('Este renglón no está marcado como posible repetido. Vuelva a abrir la bitácora.', 409);
   }

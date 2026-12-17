@@ -9,6 +9,7 @@ import { fechaDeJornadaZod } from '@/features/panel/contratos';
 import { filtroDeObra, veTodasLasObras } from '@/features/servidor/alcance';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { errorDePeticion, ok, responder } from '@/features/servidor/respuestas';
+import { sinConfirmarDeObra, traerElAnexo } from '@/features/whatsapp/servidor/por-confirmar';
 import { fechaDeJornada } from '@/shared/rules/jornada';
 
 /**
@@ -64,7 +65,7 @@ export async function GET(peticion: Request) {
     const fecha = pedida ? fechaDeJornadaZod.parse(pedida) : fechaDeJornada();
 
     const filas = await baseServidor()
-      .select({ ...COLUMNAS, anuladoPor: partesDeObra.anuladoPor })
+      .select({ ...COLUMNAS, anuladoPor: partesDeObra.anuladoPor, sinConfirmar: partesDeObra.sinConfirmar })
       .from(partesDeObra)
       .innerJoin(obras, eq(obras.id, partesDeObra.obraId))
       .leftJoin(usuarios, eq(usuarios.id, partesDeObra.usuarioId))
@@ -80,6 +81,8 @@ export async function GET(peticion: Request) {
         anuladoPorNombre: firma(anuladoPor, fila.anuladoEn),
         lecturasAnteriores:
           fila.cerradoEn || fila.anuladoEn ? {} : await lecturasAnteriores(fila.obraId, fila.fecha),
+        // Lo de WhatsApp sin confirmar, y lo que llegó después del cierre (spec 060).
+        ...(await sinConfirmarDeObra(fila)),
       })),
     );
 
@@ -124,13 +127,20 @@ export async function POST(peticion: Request) {
     // de esa obra y ese día, no se crea otro. Es la misma forma que usa la
     // bitácora por máquina, y por la misma razón —dos personas abriendo el
     // parte a la vez desde dos computadores—.
-    await baseServidor()
+    const abierta = await baseServidor()
       .insert(partesDeObra)
       .values({ id, obraId, usuarioId: sesion.id, fecha })
       .onConflictDoNothing({
         target: [partesDeObra.obraId, partesDeObra.fecha],
         where: isNull(partesDeObra.anuladoEn),
-      });
+      })
+      .returning({ id: partesDeObra.id });
+
+    // Si ese día se había anulado, lo que llegó después de cerrarlo entra a esta (060/RF-66). El
+    // pulso lo repite: si falla aquí, la bitácora ya quedó abierta y no hay que decir que no.
+    if (abierta.length > 0) {
+      await traerElAnexo({ obraId, fecha }).catch((fallo) => console.error('No se pudo traer el anexo', fallo));
+    }
 
     const [fila] = await baseServidor()
       .select(COLUMNAS)

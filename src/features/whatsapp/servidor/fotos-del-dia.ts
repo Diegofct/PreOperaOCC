@@ -237,9 +237,7 @@ async function sincronizarFotos(
       )
       .onConflictDoNothing();
   }
-  if (dueno.tipo === "empresa") {
-    await resolverLasApartadas(decididas.filter((d) => d.decision === "agregar").map((d) => d.foto));
-  }
+  await resolverLasApartadas(decididas.filter((d) => d.decision === "agregar").map((d) => d.foto));
 
   const apartadas = opciones.sinApartar
     ? 0
