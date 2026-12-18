@@ -274,6 +274,11 @@ export async function guardarEnBitacora(datos: {
    * porque otra persona pudo ponerla un momento antes.
    */
   revisar?: (parte: FilasDelParte) => Response | null;
+  /**
+   * Las filas del día que este reporte corrige, si es un segundo que alguien decidió (061/RF-15). Vacío
+   * cuando solo complementa: el clima se suma en vez de cambiarse entero.
+   */
+  reemplazadas?: ReadonlySet<string>;
 }): Promise<{ parteId: string } | Response> {
   const db = baseServidor();
   const { mensajeId, reporte, obraId, actor, autorNombre, enviadoEn, fotos, viajesPendientes } = datos;
@@ -378,7 +383,11 @@ export async function guardarEnBitacora(datos: {
     : '';
 
   const delReporte = {
-    maquinaria: await conOrigen(maquinaria.filas, 'maquinaria'),
+    // Las filas van en el orden del reporte. Con lo que escribieron, para verlo junto a la placa (061/RF-36).
+    maquinaria: (await conOrigen(maquinaria.filas, 'maquinaria')).map((fila, i) => {
+      const { escrito } = reporte.maquinaria[i];
+      return escrito ? { ...fila, origen: { ...origen, escrito } } : fila;
+    }),
     personal: await conOrigen(personal.filas, 'personal'),
     actividades: actividades.filas.map((a) => ({ ...a, origen })),
     clima: await conOrigen(clima.filas, 'clima'),
@@ -443,9 +452,9 @@ export async function guardarEnBitacora(datos: {
       const reparo = datos.revisar?.(parte);
       if (reparo) return reparo;
       const deUnRenglon = datos.claveDeIds !== undefined;
-      const fusion = fusionarReporteEnParte(parte, delReporte, deUnRenglon);
-      // Un tramo completado a mano se suma a los del día: no puede cruzarse con ellos.
-      const cruce = deUnRenglon && delReporte.clima.length > 0 ? validarFranjas(fusion.clima) : null;
+      const fusion = fusionarReporteEnParte(parte, delReporte, deUnRenglon, datos.reemplazadas ?? null);
+      // Un tramo completado a mano, o de un segundo reporte, se suma a los del día: no puede cruzarse.
+      const cruce = (deUnRenglon || datos.reemplazadas) && delReporte.clima.length > 0 ? validarFranjas(fusion.clima) : null;
       if (cruce) return errorDePeticion(`Con los tramos que ya tiene el día: ${mensajeDeFranja(cruce)}`, 400);
       // La inicial que puso `completarIniciales` no pisa una ya escrita (039/RF-22).
       fusion.maquinaria = respetarInicialesEscritas(parte.maquinaria, fusion.maquinaria, completadas);

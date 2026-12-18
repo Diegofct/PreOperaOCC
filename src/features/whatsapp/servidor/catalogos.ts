@@ -123,7 +123,7 @@ export async function catalogosDeLaObra(
   opciones: DetalleDePropuesta['opciones'];
 }> {
   const db = baseServidor();
-  const [equipos, personas, cantera, almacen, preoperacionalesDelDia, ultimosViajes, actividades] = await Promise.all([
+  const [equipos, deOtrasObras, personas, cantera, almacen, preoperacionalesDelDia, ultimosViajes, actividades] = await Promise.all([
     db
       .select({
         id: vehiculos.id,
@@ -154,6 +154,19 @@ export async function catalogosDeLaObra(
           or(eq(vehiculos.obraId, obraId), isNull(vehiculos.obraId)),
         ),
       ),
+    // Solo para decir que la placa incompleta es de una máquina de otra obra (061/RF-66). Van
+    // aparte para que no salgan en las listas de donde se elige.
+    db
+      .select({
+        id: vehiculos.id,
+        codigoInterno: vehiculos.codigoInterno,
+        placa: vehiculos.placa,
+        obraId: vehiculos.obraId,
+        tipoId: vehiculos.tipoVehiculoId,
+        marca: vehiculos.marca,
+      })
+      .from(vehiculos)
+      .where(and(isNull(vehiculos.eliminadoEn), ne(vehiculos.obraId, obraId), isNotNull(vehiculos.placa))),
     db
       .select({
         id: usuarios.id,
@@ -173,7 +186,7 @@ export async function catalogosDeLaObra(
   return {
     catalogos: {
       obraId,
-      vehiculos: equipos,
+      vehiculos: [...equipos, ...deOtrasObras],
       personas,
       sitios: cantera.sitios,
       materiales: cantera.materiales,

@@ -140,6 +140,8 @@ export interface OrigenWhatsapp {
   aprobadoPor: string;
   /** ISO 8601. */
   aprobadoEn: string;
+  /** Cómo nombraron la máquina en el mensaje (061/RF-36). Falta en lo de antes y en las demás secciones. */
+  escrito?: string;
 }
 
 /** Una persona que trabajó ese día, con su horario. */

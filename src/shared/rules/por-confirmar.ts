@@ -201,15 +201,26 @@ const EN_LA_CUENTA: Record<EstadoSinConfirmar, { uno: string; varios: string }> 
   repetido: { uno: 'repetido', varios: 'repetidos' },
 };
 
-/** Lo que se le dice a quien va a cerrar el día, o `null` si no queda nada sin confirmar (RF-49). */
-export function avisoDeSinConfirmar(renglones: readonly { estado: EstadoSinConfirmar | null }[]): string | null {
+/**
+ * Lo que se le dice a quien va a cerrar el día, o `null` si no queda nada sin confirmar (RF-49).
+ * Los segundos reportes se nombran aparte (061/RF-26): son un día entero que nadie ha mirado.
+ */
+export function avisoDeSinConfirmar(
+  renglones: readonly { estado: EstadoSinConfirmar | null; mensajeId?: string; segundoDe?: string }[],
+): string | null {
   const conteo = conteoPorEstado(renglones);
   if (conteo.total === 0) return null;
   const partes = ([...CLASES_SIN_CONFIRMAR, 'repetido'] as const)
     .filter((e) => conteo[e] > 0)
     .map((e) => `${conteo[e]} ${conteo[e] === 1 ? EN_LA_CUENTA[e].uno : EN_LA_CUENTA[e].varios}`);
   const lista = partes.length > 1 ? `${partes.slice(0, -1).join(', ')} y ${partes.at(-1)}` : partes[0];
-  return `Hay ${conteo.total} ${conteo.total === 1 ? 'renglón' : 'renglones'} sin confirmar: ${lista}.`;
+  const aviso = `Hay ${conteo.total} ${conteo.total === 1 ? 'renglón' : 'renglones'} sin confirmar: ${lista}.`;
+  const deSegundos = renglones.filter((r) => r.segundoDe);
+  if (deSegundos.length === 0) return aviso;
+  const reportes = new Set(deSegundos.map((r) => r.mensajeId)).size;
+  return `${aviso} ${deSegundos.length === 1 ? 'Uno es' : `${deSegundos.length} son`} de ${
+    reportes === 1 ? 'un segundo reporte del mismo día' : `${reportes} reportes más del mismo día`
+  }, y nadie ha decidido qué hacer con ${reportes === 1 ? 'él' : 'ellos'}.`;
 }
 
 /* ── Lo que llega después del cierre (RF-52) ───────────────────────────── */
@@ -339,7 +350,7 @@ export function nombreRecordable(
   const equipo = vehiculos.find((v) => v.id === vehiculoId);
   // La lista del día pone la cantidad delante («1 Vibrocompactador dynapac»), y quien conversa, el
   // artículo. Se busca dentro de lo escrito: «la Pajarita vía» no estaría en «Pajarita vía».
-  const sinCantidad = texto.trim().replace(/^\d+\s+(?=[^\d\s])/, '');
+  const sinCantidad = texto.trim().replace(/^\d{1,2}\s+(?=[^\d\s])/, '');
   const [nombre] = limpiarNombresEnWhatsapp([sinCantidad.replace(/^(el|la|los|las|un|una)\s+/i, '')]);
   if (!equipo || !nombre || nombre.length > LARGO_MAXIMO_DE_NOMBRE_EN_WHATSAPP) return null;
   if ((equipo.nombresWhatsapp?.length ?? 0) >= MAXIMO_DE_NOMBRES_EN_WHATSAPP) return null;
@@ -419,6 +430,11 @@ export interface RenglonDelDiaSinConfirmar {
   enviadoEn: string;
   /** ISO de cuándo llegó a Kontrola: un mensaje escrito sin señal llega más tarde (RF-53). */
   recibidoEn: string;
+  /**
+   * Es de un segundo reporte del día que nadie ha decidido (spec 061): el mensaje del primero. Se
+   * decide el reporte entero, así que el renglón no se toca por separado (061/RF-9).
+   */
+  segundoDe?: string;
 }
 
 /* ── Repartir lo de un día (RF-1 a RF-3, RF-51 a RF-53) ────────────────── */

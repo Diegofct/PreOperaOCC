@@ -17,6 +17,7 @@ import {
   type RenglonDeEmpresaApartado,
   type SeccionesDeLaBitacoraOcc,
 } from './bitacora-occ';
+import { llaveDeMantenimiento } from './mantenimiento';
 import { candidatosDe, type ClaseSinConfirmar } from './por-confirmar';
 import type { VehiculoConocido } from './whatsapp';
 
@@ -106,6 +107,12 @@ export function recuperarRenglon(
   };
 }
 
+interface MantenimientoDelEnsayo {
+  vehiculoId: string;
+  clase: string;
+  descripcion: string;
+}
+
 /**
  * Qué pasaría al confirmar esos renglones en su día, en orden (RF-61): cuántos quedan confirmados,
  * cuántos como posible repetido, y qué mantenimientos salen. Uno puede repetir a otro de los mismos,
@@ -114,20 +121,22 @@ export function recuperarRenglon(
 export function ensayarElDia(
   dia: SeccionesDeLaBitacoraOcc,
   renglones: readonly { datos: Record<string, unknown> | null; lectura: LecturaDelMensaje; origen: Origen }[],
-): { confirmados: number; repetidos: number; mantenimientos: { vehiculoId: string; clase: string }[] } {
+): { confirmados: number; repetidos: number; mantenimientos: MantenimientoDelEnsayo[]; dia: SeccionesDeLaBitacoraOcc } {
   let bitacora = dia;
   let repetidos = 0;
-  const mantenimientos = new Map<string, { vehiculoId: string; clase: string }>();
+  const mantenimientos = new Map<string, MantenimientoDelEnsayo>();
   for (const { datos, lectura, origen } of renglones) {
     if (faltaPorRepetido(bitacora, lectura, { datos, repetido: null, origen })) {
       repetidos++;
       continue;
     }
     bitacora = llevarRenglonAlDia(bitacora, lectura, { origen, ahora: '' });
-    for (const { vehiculoId, clase } of mantenimientosDelMensaje(lectura)) {
-      // Uno por equipo, clase y día: el mismo cambio de aceite contado dos veces es uno (030/RF-42).
-      if (vehiculoId && clase) mantenimientos.set(`${vehiculoId}|${clase}`, { vehiculoId, clase });
+    for (const { vehiculoId, clase, descripcion } of mantenimientosDelMensaje(lectura)) {
+      // El mismo cambio de aceite contado dos veces es uno; dos daños distintos, dos (061/RF-45, RF-48).
+      if (vehiculoId && clase) {
+        mantenimientos.set(`${vehiculoId}|${llaveDeMantenimiento({ clase, descripcion })}`, { vehiculoId, clase, descripcion });
+      }
     }
   }
-  return { confirmados: renglones.length - repetidos, repetidos, mantenimientos: [...mantenimientos.values()] };
+  return { confirmados: renglones.length - repetidos, repetidos, mantenimientos: [...mantenimientos.values()], dia: bitacora };
 }

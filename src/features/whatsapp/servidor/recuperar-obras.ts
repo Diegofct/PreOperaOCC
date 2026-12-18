@@ -19,7 +19,7 @@
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
-import { mantenimientos, partesDeObra, whatsappExcepciones, whatsappGrupos, whatsappMensajes } from '@/db/servidor/esquema';
+import { partesDeObra, whatsappExcepciones, whatsappGrupos, whatsappMensajes } from '@/db/servidor/esquema';
 import { reporteCorregido } from '@/features/panel/contratos';
 import { equipoQueAhoraSeReconoceEnObra, seCompletaEnObra, type SeccionQueSeCompleta } from '@/shared/rules/completar-de-obra';
 import { fechaDeJornada } from '@/shared/rules/jornada';
@@ -35,7 +35,7 @@ import { anotarFalloDelProceso, procesarMensaje } from './automatico';
 import { completarRenglonDeObra, mirarRenglonDeObra, type RenglonDeObra } from './completar-de-obra';
 import { leerSinCrear, SECCIONES_DE_LA_BITACORA } from './dias';
 import { equiposConocidos } from './empresa';
-import { idDeMantenimiento } from './mantenimientos';
+import { conSuRegistro } from './mantenimientos';
 import { diaDelMensaje, enProceso, obraDelMensaje } from './obra';
 
 /** Lo que se vuelve a leer con el mensaje: los viajes y el almacén no, que van a su módulo. */
@@ -80,7 +80,7 @@ export interface GrupoDeObrasDelPlan {
   porCrear: string[];
 }
 
-async function enTandas<T, R>(lista: readonly T[], hacer: (uno: T) => Promise<R>): Promise<R[]> {
+export async function enTandas<T, R>(lista: readonly T[], hacer: (uno: T) => Promise<R>): Promise<R[]> {
   const hechos: R[] = [];
   for (let i = 0; i < lista.length; i += A_LA_VEZ) hechos.push(...(await Promise.all(lista.slice(i, i + A_LA_VEZ).map(hacer))));
   return hechos;
@@ -246,7 +246,7 @@ export async function planDeObras(): Promise<GrupoDeObrasDelPlan[]> {
     return { p, obraId, fecha, seccion, deRelectura, conCandidatos, vehiculoId, pedido, hecho: await mirarRenglonDeObra(pedido) };
   });
 
-  const nuevos: { grupo: GrupoDeObrasDelPlan; id: string }[] = [];
+  const nuevos: { grupo: GrupoDeObrasDelPlan; vehiculoId: string; clase: string; fecha: string; descripcion: string }[] = [];
   for (const { p, obraId, fecha, seccion, deRelectura, conCandidatos, vehiculoId, pedido, hecho } of mirados) {
     const grupo = grupoDe(p);
     const base = { id: p.id, fecha };
@@ -268,16 +268,20 @@ export async function planDeObras(): Promise<GrupoDeObrasDelPlan[]> {
       }
       grupo.confirmados++;
     }
-    const { vehiculoId: equipo, clase: deMantenimiento } = hecho.corregido;
+    const { vehiculoId: equipo, clase: deMantenimiento, descripcion } = hecho.corregido;
     if (seccion === 'mantenimientos' && typeof equipo === 'string' && typeof deMantenimiento === 'string') {
-      nuevos.push({ grupo, id: await idDeMantenimiento(equipo, deMantenimiento, fecha) });
+      nuevos.push({
+        grupo,
+        vehiculoId: equipo,
+        clase: deMantenimiento,
+        fecha,
+        descripcion: typeof descripcion === 'string' ? descripcion : '',
+      });
     }
   }
-  const ids = [...new Set(nuevos.map((n) => n.id))];
-  const ya = ids.length > 0 ? await db.select({ id: mantenimientos.id }).from(mantenimientos).where(inArray(mantenimientos.id, ids)) : [];
-  const contados = new Set(ya.map((m) => m.id));
-  for (const { grupo, id } of nuevos) {
-    if (contados.has(id)) continue;
+  const contados = new Set<string>();
+  for (const { grupo, id, registrado } of await conSuRegistro(nuevos)) {
+    if (registrado || contados.has(id)) continue;
     contados.add(id);
     grupo.mantenimientos++;
   }

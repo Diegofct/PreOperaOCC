@@ -47,6 +47,7 @@ import {
   type TrabajoDeMantenimiento,
 } from '@/shared/rules/bitacora-occ';
 import type { RenglonDelDiaSinConfirmar } from '@/shared/rules/por-confirmar';
+import type { AccionDeLaVista, DecisionDePersona, SegundoDelDia } from '@/shared/rules/segundo-reporte';
 import type { RenglonSinConfirmar } from '@/shared/rules/reportes-sin-confirmar';
 import type { TipoDeDocumento } from '@/shared/rules/almacen-importacion';
 import type { EnsayoDeObra } from '@/shared/rules/ensayos-de-obra';
@@ -1285,6 +1286,8 @@ export interface ParteFila {
    * `lecturasAnteriores`, lo trae el listado del día. */
   sinConfirmar: RenglonDelDiaSinConfirmar[];
   anexo: RenglonDelDiaSinConfirmar[];
+  /** Spec 061: los segundos reportes del día que esperan una decisión. Sus renglones van arriba. */
+  segundos: SegundoDelDia[];
 }
 
 /** Lo que devuelve la consulta de un día: el parte y con qué llenarlo. */
@@ -2881,6 +2884,8 @@ export interface ResultadoDelMensaje {
   sinConfirmar?: number;
   /** Spec 060: llegó con el día cerrado, y lo suyo está en el anexo de esa bitácora. */
   anexo?: boolean;
+  /** Spec 061: dice lo mismo que otro reporte de ese día, y no se guardó nada de él. */
+  identico?: boolean;
   creados?: number;
   /** La bitácora a la que fue, si fue a una. */
   parteId?: string | null;
@@ -3107,6 +3112,53 @@ export const excepcionDescartada = z.object({
 export const excepcionRepetida = z.object({
   repetido: z.boolean({ error: 'Diga si el renglón es repetido o no.' }),
 });
+
+/** Un renglón en la vista previa de un segundo reporte, con lo que se haría con él (061/RF-22). */
+export interface RenglonDeLaVista {
+  seccion: string;
+  /** Su posición en el reporte. */
+  renglon: number;
+  titulo: string;
+  detalle: string;
+  accion: AccionDeLaVista;
+  /** Lo que ya está en el día y coincide con él, si es uno solo. */
+  sobre: { titulo: string; detalle: string } | null;
+  /** Por qué queda por revisar. */
+  motivo: string | null;
+}
+
+/** `GET /api/panel/whatsapp/segundos/:id?decision=&dia=` (061/RF-22). */
+export interface VistaDeSegundo {
+  decision: DecisionDePersona;
+  /** El día en el que quedaría. */
+  dia: string;
+  /** La que hay que mandar al decidir. */
+  version: number;
+  renglones: RenglonDeLaVista[];
+}
+
+/**
+ * `POST /api/panel/whatsapp/segundos/:id` (061/RF-9 a RF-25). `version` es la de la vista previa. El día lo
+ * revisa el servidor, que sabe en cuál está.
+ */
+export const segundoDecidido = z
+  .object({
+    decision: z.enum(['otro_dia', 'corrige', 'complementa', 'descarta'], { error: 'Elija qué hacer con el reporte.' }),
+    version: z.number().int(),
+    dia: z.string().nullish(),
+    motivo: z.string().trim().max(500, 'El motivo es demasiado largo.').nullish(),
+  })
+  .refine((d) => d.decision !== 'descarta' || !!d.motivo, { path: ['motivo'], message: 'Escriba por qué lo descarta.' });
+
+/** Lo que se hizo con un segundo reporte. */
+export interface SegundoResuelto {
+  decision: DecisionDePersona;
+  dia: string;
+  /** Cuántos renglones de cada acción. */
+  renglones: Partial<Record<AccionDeLaVista, number>>;
+  /** Quedó decidido pero no se pudo leer ahora: entra solo en unos 15 minutos. */
+  enProceso: boolean;
+}
 
 /** Un registro creado automáticamente, para la lista (RF-33). */
 export interface CreadoFila {

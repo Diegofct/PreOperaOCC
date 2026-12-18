@@ -134,6 +134,8 @@ async function apartadosPorFecha(delDueno: SQL, fechas: readonly string[]): Prom
       autorId: whatsappMensajes.autorId,
       enviadoEn: whatsappMensajes.enviadoEn,
       recibidoEn: whatsappMensajes.recibidoEn,
+      // Spec 061: su reporte espera una decisión.
+      segundoDe: whatsappMensajes.segundoDe,
       // Como texto: es lo que se compara con la fecha de la bitácora.
       fecha: sql<string>`(${diaDelMensaje})::text`,
     })
@@ -151,12 +153,13 @@ async function apartadosPorFecha(delDueno: SQL, fechas: readonly string[]): Prom
     .orderBy(asc(whatsappMensajes.enviadoEn), asc(whatsappExcepciones.seccion), asc(whatsappExcepciones.renglon));
 
   const porFecha = new Map<string, RenglonApartadoDelDia[]>();
-  for (const { fecha, autorNombre, autorId, enviadoEn, recibidoEn, ...fila } of filas) {
+  for (const { fecha, autorNombre, autorId, enviadoEn, recibidoEn, segundoDe, ...fila } of filas) {
     const renglon = {
       ...fila,
       reportadoPor: autorNombre?.trim() || autorId,
       enviadoEn: enviadoEn.toISOString(),
       recibidoEn: recibidoEn.toISOString(),
+      ...(segundoDe ? { segundoDe } : {}),
     };
     porFecha.set(fecha, [...(porFecha.get(fecha) ?? []), renglon]);
   }

@@ -44,6 +44,7 @@ import {
 import { lecturasAnteriores } from '@/features/bitacoras/servidor/lecturas';
 import { reporteCorregido } from '@/features/panel/contratos';
 import { fechaDeJornada } from '@/shared/rules/jornada';
+import { motivoDelSegundo } from '@/shared/rules/segundo-reporte';
 import {
   candidatosDeVehiculo,
   equiposTomados,
@@ -60,21 +61,24 @@ import {
   esperaArchivo,
   loReconocidoDeObra,
   placaDeLaMaquina,
+  placaRegistrable,
   renglonesGuardados,
   separarRenglones,
   soloLasSecciones,
+  todoPorRevisar,
   type RenglonApartado,
   type ReporteEsperado,
 } from '@/shared/rules/whatsapp-automatico';
 
 import { ACTOR_SISTEMA, type Actor } from './actor';
-import { guardarEnBitacora, marcarMensaje } from './aprobacion';
+import { abrirBitacora, guardarEnBitacora, marcarMensaje } from './aprobacion';
 import { aNoSePudoGuardar, apartar, MOTIVO_DEL_ANEXO, retirarLosReconocidos } from './apartados';
 import { catalogosDeLaObra, equiposDeOtraObra } from './catalogos';
 import { crearMaquina, crearPersona, crearVolqueta } from './creacion';
 import { diaDeLaFoto, sincronizarFotosDeEmpresa, sincronizarFotosDelDia } from './fotos-del-dia';
 import { guardarMantenimientos, type MantenimientosGuardados } from './mantenimientos';
 import { empresaDelMensaje, obraDelMensaje } from './obra';
+import { buscarElPrimero, marcarLoQueEs } from './segundo-reporte';
 
 /** Cómo se armó la bitácora: con todo, por la hora límite, o con «Guardar con lo que hay». */
 export type MotivoDelArmado = 'completo' | 'vencido' | 'a_mano';
@@ -100,6 +104,11 @@ async function mensajesEnEspera(obraId: string, fecha: string) {
       enviadoEn: whatsappMensajes.enviadoEn,
       propuesta: whatsappMensajes.propuesta,
       resultado: whatsappMensajes.resultado,
+      estado: whatsappMensajes.estado,
+      propuestaIa: whatsappMensajes.propuestaIa,
+      parteId: whatsappMensajes.parteId,
+      segundoDe: whatsappMensajes.segundoDe,
+      decisionesDeSegundo: whatsappMensajes.decisionesDeSegundo,
     })
     .from(whatsappMensajes)
     .innerJoin(whatsappGrupos, eq(whatsappGrupos.id, whatsappMensajes.grupoId))
@@ -148,6 +157,8 @@ async function marcarLlevado(
   datos: { obraId: string; reporte: ReporteDelDia; parteId: string | null; apartados: number; sinConfirmar?: number;
     /** Llegó con el día cerrado (060/RF-52). */
     enAnexo?: boolean;
+    /** Dice lo mismo que otro reporte de ese día (061/RF-61). */
+    identico?: boolean;
     mantenimientos?: MantenimientosGuardados;
   },
 ): Promise<void> {
@@ -172,6 +183,7 @@ async function marcarLlevado(
         apartados: Number(antes.apartados ?? 0) + datos.apartados,
         sinConfirmar: Number(antes.sinConfirmar ?? 0) + (datos.sinConfirmar ?? 0),
         ...(datos.enAnexo ? { anexo: true } : {}),
+        ...(datos.identico ? { identico: true } : {}),
         ...(datos.mantenimientos ? { mantenimientos: datos.mantenimientos } : {}),
       },
     })
@@ -182,14 +194,22 @@ async function marcarLlevado(
  * El id de lo que se crearía al llevar el mensaje a una bitácora abierta, mientras está cerrada:
  * deja revisar el renglón como si existiera. No se guarda (`sinLoNoCreado`).
  */
-const SIN_CREAR = 'sin-crear:';
+export const SIN_CREAR = 'sin-crear:';
+
+/**
+ * Lo que daría `crearVolqueta` con esa placa: el equipo que ya la tiene, aunque sea de otra obra, o uno por
+ * crear. Sin mirarlo se diría que entra, y al guardarlo quedaría por revisar.
+ */
+export function placaSinCrear(placa: string, catalogos: Awaited<ReturnType<typeof catalogosDeLaObra>>): string {
+  return catalogos.catalogos.vehiculos.find((v) => placaRegistrable(v.placa) === placa)?.id ?? `${SIN_CREAR}${placa}`;
+}
 
 /**
  * El reporte con las personas, volquetas y máquinas que se reconocen o se crean (RF-22 a RF-26,
  * RF-30). Con `crear` en falso no registra a nadie: es para un mensaje que va al anexo, que no
  * cambia nada fuera de él (060/RF-56).
  */
-async function conLoQueFalta(
+export async function conLoQueFalta(
   reporte: ReporteDelDia,
   datos: {
     obraId: string;
@@ -229,12 +249,14 @@ async function conLoQueFalta(
       const registrada = reconocerMaquina(m.escrito, catalogos.catalogos.vehiculos, obraId);
       if (registrada.como !== 'tipo_marca') vehiculoId = registrada.id;
     }
-    if (!vehiculoId && m.escrito && !m.conflicto) {
+    // Sin ninguna lectura no se registra: nombrarla no basta para crear un equipo (061/RF-43).
+    const traeLectura = m.medidorInicial !== null || m.medidorFinal !== null;
+    if (!vehiculoId && m.escrito && !m.conflicto && traeLectura) {
       const placa = placaDeLaMaquina(m.escrito);
       if (placa && candidatosDeVehiculo(m.escrito, catalogos.catalogos.vehiculos, obraId).length === 0) {
         vehiculoId = crear
           ? await crearVolqueta({ obraId, placa, mensajeId, tipoId: m.tipoId, marca: m.marcaEscrita })
-          : `${SIN_CREAR}${placa}`;
+          : placaSinCrear(placa, catalogos);
       } else if (!placa && m.tipoId) {
         // Sin placa, con tipo y sin ningún candidato: la máquina se registra (026/RF-8, RF-13).
         const reconocida = reconocerMaquina(
@@ -272,7 +294,7 @@ async function conLoQueFalta(
 }
 
 /** Un renglón sin los ids de lo que no se creó: queda lo que escribieron. */
-function sinLoNoCreado<T>(renglon: T): T {
+export function sinLoNoCreado<T>(renglon: T): T {
   if (typeof renglon !== 'object' || renglon === null) return renglon;
   return Object.fromEntries(
     Object.entries(renglon).map(([k, v]) => [k, typeof v === 'string' && v.startsWith(SIN_CREAR) ? null : v]),
@@ -323,10 +345,21 @@ export async function leerSinCrear(
  * `secciones` son las que no tienen otro camino: los viajes y el almacén completos entran a su
  * módulo aunque el día esté cerrado (RF-57, RF-69).
  */
-export async function dejarEnElAnexo(datos: ParaLeer): Promise<{ sinConfirmar: number; enAnexo: boolean }> {
-  const { mensajeId, secciones } = datos;
+export async function dejarEnElAnexo(
+  datos: ParaLeer & {
+    /** Las que aquí no se revisan: solo se ven con el mensaje entero, y su módulo las revisa al entrar. */
+    sinRevisar?: readonly string[];
+  },
+): Promise<{ sinConfirmar: number; enAnexo: boolean }> {
+  const { mensajeId, sinRevisar = [] } = datos;
+  const secciones = [...datos.secciones, ...sinRevisar];
   const { guardable, apartados } = await leerSinCrear(datos);
-  const tarde = guardable ? loReconocidoDeObra(guardable).map((r) => ({ ...r, datos: sinLoNoCreado(r.datos) })) : [];
+  const tarde = guardable
+    ? [...loReconocidoDeObra(guardable), ...loReconocidoDeObra(soloLasSecciones(datos.reporte, sinRevisar))].map((r) => ({
+        ...r,
+        datos: sinLoNoCreado(r.datos),
+      }))
+    : [];
   const todos = [
     ...apartados,
     ...(tarde.length > 0
@@ -339,13 +372,15 @@ export async function dejarEnElAnexo(datos: ParaLeer): Promise<{ sinConfirmar: n
 }
 
 /** Lo que les falta a esas secciones de un reporte, con los catálogos de la obra. */
-async function faltasDeLaBitacora(
+export async function faltasDeLaBitacora(
   reporte: ReporteDelDia,
   obraId: string,
   catalogos: Awaited<ReturnType<typeof catalogosDeLaObra>>,
   secciones: readonly string[],
 ) {
-  const equipos = reporte.maquinaria.map((m) => m.vehiculoId).filter((id) => !id?.startsWith(SIN_CREAR));
+  const equipos = [...reporte.maquinaria, ...(reporte.mantenimientos ?? [])]
+    .map((m) => m.vehiculoId)
+    .filter((id) => !id?.startsWith(SIN_CREAR));
   return faltasDelReporte(reporte, {
     hoy: fechaDeJornada(),
     claseDeMedidor: (vehiculoId) => catalogos.claseDe.get(vehiculoId) ?? 'horometro',
@@ -361,8 +396,17 @@ async function faltasDeLaBitacora(
  * guardar» o sigue en espera (un choque, o un archivo que no ha llegado).
  */
 async function llevarABitacora(mensaje: MensajeEnEspera, obraId: string, fecha: string): Promise<string | null> {
+  const parte = await bitacoraDelDia(obraId, fecha);
+  const catalogos = await catalogosDeLaObra(obraId, [fecha]);
+  // Dos reportes que llegan en el mismo instante no se ven uno al otro al guardarse: aquí se vuelve a
+  // mirar, antes de escribir el día (061/RF-1).
+  const es = await buscarElPrimero(mensaje, { obraId, fecha, parteId: parte?.id ?? null }, catalogos.catalogos);
+  if (es) {
+    await dejarComoSegundo(mensaje, es, obraId, fecha);
+    return null;
+  }
   // Cerrada: al anexo, sin registrar nada (060/RF-52, RF-56). Se mira antes de crear a nadie.
-  if ((await bitacoraDelDia(obraId, fecha))?.cerradoEn) return llevarAlAnexo(mensaje, obraId, fecha);
+  if (parte?.cerradoEn) return llevarAlAnexo(mensaje, obraId, fecha);
   // Su archivo todavía no llega: sigue en espera (026/RF-46).
   if (await faltaUnArchivo(mensaje.id, Date.now())) return null;
 
@@ -370,7 +414,6 @@ async function llevarABitacora(mensaje: MensajeEnEspera, obraId: string, fecha: 
   // Los viajes se guardaron al llegar (RF-52).
   let reporte: ReporteDelDia = { ...enEspera, viajes: [] };
 
-  const catalogos = await catalogosDeLaObra(obraId, [fecha]);
   reporte = await conLoQueFalta(reporte, { obraId, mensajeId: mensaje.id, catalogos, crear: true });
   // La máquina que trae solo la lectura final empieza donde terminó el día anterior
   // (spec 029, RF-7). Si así no cuadra, las faltas la apartan como a una escrita (RF-8).
@@ -440,6 +483,38 @@ async function llevarABitacora(mensaje: MensajeEnEspera, obraId: string, fecha: 
 /** ¿Los mantenimientos de este mensaje ya se registraron, o apartaron, al procesarlo? */
 function yaRegistroMantenimientos(mensaje: MensajeEnEspera): boolean {
   return !!(mensaje.resultado as { mantenimientos?: unknown } | null)?.mantenimientos;
+}
+
+/**
+ * Un mensaje que ya esperaba a la bitácora y resultó ser el segundo reporte del día: queda por revisar,
+ * como el que se detecta al llegar. Sus viajes y sus mantenimientos ya se registraron al llegar, y no se
+ * apartan otra vez: saldrían confirmados y por revisar a la vez. Se anulan en su módulo si sobran.
+ */
+async function dejarComoSegundo(
+  mensaje: MensajeEnEspera,
+  es: NonNullable<Awaited<ReturnType<typeof buscarElPrimero>>>,
+  obraId: string,
+  fecha: string,
+): Promise<void> {
+  if (!(await marcarLoQueEs(mensaje, es, fecha))) return;
+  const reporte = reporteCorregido.parse(mensaje.propuesta) as ReporteDelDia;
+  const secciones = [
+    ...SECCIONES_DE_LA_BITACORA,
+    'almacen',
+    ...(yaRegistroMantenimientos(mensaje) ? [] : ['mantenimientos']),
+  ];
+  const identico = es.tipo === 'identico';
+  const resumen = String((mensaje.propuestaIa as { resumen?: string | null }).resumen ?? '');
+  const porRevisar = identico
+    ? []
+    : todoPorRevisar(soloLasSecciones(reporte, secciones), motivoDelSegundo(fecha), resumen);
+  await apartar(mensaje.id, porRevisar);
+  await retirarLosReconocidos(mensaje.id, porRevisar, identico ? undefined : secciones);
+  if (!identico) await abrirBitacora(obraId, fecha, ACTOR_SISTEMA);
+  const enAnexo = !identico && !!(await bitacoraDelDia(obraId, fecha))?.cerradoEn;
+  await marcarLlevado(mensaje, {
+    obraId, reporte, parteId: null, apartados: 0, sinConfirmar: porRevisar.length, enAnexo, identico,
+  });
 }
 
 /** El mensaje entero al anexo de su día, y guardado. Devuelve `null`: no fue a la bitácora. */
@@ -590,7 +665,7 @@ async function llevarLoQueEspera(obraId: string, fecha: string): Promise<void> {
 
   const parte = await bitacoraDelDia(obraId, fecha);
   if (parte?.cerradoEn) {
-    for (const mensaje of mensajes) await llevarAlAnexo(mensaje, obraId, fecha);
+    for (const mensaje of mensajes) await llevarABitacora(mensaje, obraId, fecha);
     return;
   }
 

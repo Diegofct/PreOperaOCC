@@ -87,6 +87,8 @@ const COLUMNAS = {
   estado: whatsappExcepciones.estado,
   enBitacora: whatsappExcepciones.enBitacora,
   repetido: whatsappExcepciones.repetido,
+  /** Spec 061: es de un segundo reporte que nadie ha decidido. */
+  segundoDe: whatsappMensajes.segundoDe,
   /** El día en cuya bitácora está. */
   dia: sql<string>`(${diaDelMensaje})::text`,
   mensajeEnProceso: sql<boolean>`(${whatsappMensajes.estado} = 'pendiente' and ${whatsappMensajes.intentos} < ${INTENTOS_MAXIMOS})`,
@@ -212,13 +214,20 @@ const diaYaCerrado = (fecha: string) =>
 
 /**
  * Por qué un renglón de la bitácora no se puede tocar ahora, o `null`: su día está cerrado
- * (060/RF-51), o su mensaje espera al pulso y se va a volver a leer entero.
+ * (060/RF-51), es de un segundo reporte que se decide entero (061/RF-9), o su mensaje espera al
+ * pulso y se va a volver a leer entero.
  */
 async function bloqueado(excepcion: Excepcion): Promise<Response | null> {
   if (!excepcion.enBitacora) return null;
   const { obraId, empresaId, dia } = excepcion;
   const cerrada = obraId ? await parteCerrado(obraId, dia) : !!empresaId && (await diaCerrado(empresaId, dia));
   if (cerrada) return diaYaCerrado(dia);
+  if (excepcion.segundoDe) {
+    return errorDePeticion(
+      'Este renglón es de un segundo reporte del mismo día. Decida primero qué hacer con el reporte completo, en la bitácora.',
+      409,
+    );
+  }
   if (!excepcion.mensajeEnProceso) return null;
   return errorDePeticion('Este mensaje se está volviendo a leer. Inténtelo de nuevo en unos 15 minutos.', 409);
 }

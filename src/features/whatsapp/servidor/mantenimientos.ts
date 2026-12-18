@@ -12,7 +12,8 @@
  *
  * El id sale de la máquina, la clase y el día, no del mensaje: el mismo cambio de
  * aceite contado en dos mensajes, o el mismo mensaje procesado dos veces, es un solo
- * registro (`on conflict do nothing`). Marcar resuelto solo toca los correctivos que
+ * registro (`on conflict do nothing`). El de un correctivo lleva además lo que dice: dos
+ * daños el mismo día son dos (061/RF-45), y antes el segundo se perdía. Marcar resuelto solo toca los correctivos que
  * siguen pendientes.
  */
 import { and, eq, inArray, isNull, lte } from 'drizzle-orm';
@@ -21,18 +22,20 @@ import { baseServidor } from '@/db/servidor/cliente';
 import { mantenimientos, tiposVehiculo, vehiculos } from '@/db/servidor/esquema';
 import { lecturasAnteriores } from '@/features/bitacoras/servidor/lecturas';
 import { fechaDeJornada, medidorDeClase, sumarDias } from '@/shared/rules/jornada';
+import { correctivoYaRegistrado, llaveDeMantenimiento } from '@/shared/rules/mantenimiento';
 import { faltasDelReporte, type ReporteDelDia } from '@/shared/rules/whatsapp';
 import { separarRenglones } from '@/shared/rules/whatsapp-automatico';
 
 import { ACTOR_SISTEMA, type Actor } from './actor';
 import { aNoSePudoGuardar, apartar, retirarLosReconocidos } from './apartados';
+import { equiposDeOtraObra } from './catalogos';
 import { idDeterminista } from './ids';
 
 /** Lo que pasó con los mantenimientos de un mensaje. */
 export interface MantenimientosGuardados {
   /** Los ids de los registros nuevos. */
   guardados: string[];
-  /** Los que ya estaban registrados: la misma máquina, clase y día (RF-42). */
+  /** Los que ya estaban registrados (RF-42; 061/RF-46, RF-48 a RF-50). */
   repetidos: number;
   /** Los correctivos que quedaron resueltos (RF-41). */
   resueltos: number;
@@ -44,9 +47,47 @@ export interface MantenimientosGuardados {
 
 const NADA: MantenimientosGuardados = { guardados: [], repetidos: 0, resueltos: 0, apartados: 0, sinConfirmar: 0 };
 
-/** El id fijo del mantenimiento de esa máquina, clase y día (RF-42). */
-export function idDeMantenimiento(vehiculoId: string, clase: string, fecha: string): Promise<string> {
-  return idDeterminista(vehiculoId, `mantenimiento-${clase}`, fecha);
+/** Un mantenimiento por registrar. */
+interface MantenimientoPorRegistrar {
+  vehiculoId: string;
+  clase: string;
+  fecha: string;
+  descripcion: string;
+}
+
+/** El id fijo del mantenimiento de esa máquina, clase y día, y del texto si es un correctivo (RF-42; 061/RF-45). */
+function idDeMantenimiento(m: MantenimientoPorRegistrar): Promise<string> {
+  return idDeterminista(m.vehiculoId, `mantenimiento-${llaveDeMantenimiento(m)}`, m.fecha);
+}
+
+/**
+ * El id de cada uno y si ya está registrado, también si se anuló (061/RF-46, RF-50), en el mismo
+ * orden. Lo usan el guardado y las cuentas de la recuperación, para que digan lo mismo.
+ */
+export async function conSuRegistro<M extends MantenimientoPorRegistrar>(
+  lista: readonly M[],
+): Promise<(M & { id: string; registrado: boolean })[]> {
+  if (lista.length === 0) return [];
+  const [ids, registrados] = await Promise.all([
+    Promise.all(lista.map(idDeMantenimiento)),
+    baseServidor()
+      .select({
+        id: mantenimientos.id,
+        vehiculoId: mantenimientos.vehiculoId,
+        clase: mantenimientos.clase,
+        fecha: mantenimientos.fecha,
+        nota: mantenimientos.nota,
+      })
+      .from(mantenimientos)
+      .where(
+        and(
+          inArray(mantenimientos.vehiculoId, [...new Set(lista.map((m) => m.vehiculoId))]),
+          inArray(mantenimientos.fecha, [...new Set(lista.map((m) => m.fecha))]),
+        ),
+      ),
+  ]);
+  const yaEstan = new Set(registrados.map((r) => r.id));
+  return lista.map((m, i) => ({ ...m, id: ids[i], registrado: yaEstan.has(ids[i]) || correctivoYaRegistrado(m, registrados) }));
 }
 
 /**
@@ -100,9 +141,12 @@ export async function guardarMantenimientos(datos: {
   if (lista.length === 0 || !fecha || fecha > fechaDeJornada()) return NADA;
 
   // Solo las faltas de esta sección: las demás las aparta el día al armarse.
-  const faltas = faltasDelReporte(reporte, { hoy: fechaDeJornada(), claseDeMedidor: () => 'horometro' }).filter(
-    (f) => f.seccion === 'mantenimientos',
-  );
+  const faltas = faltasDelReporte(reporte, {
+    hoy: fechaDeJornada(),
+    claseDeMedidor: () => 'horometro',
+    // El grupo de una empresa sí habla de equipos de todas las obras.
+    deOtraObra: obraId ? await equiposDeOtraObra(obraId, lista.map((m) => m.vehiculoId)) : undefined,
+  }).filter((f) => f.seccion === 'mantenimientos');
   const { excepciones } = separarRenglones(reporte, faltas);
   // Los del grupo de una empresa ya pasaron por su bitácora: aquí no deja nada sin confirmar.
   await apartar(mensajeId, obraId ? excepciones : aNoSePudoGuardar(excepciones));
@@ -116,6 +160,13 @@ export async function guardarMantenimientos(datos: {
     ? null
     : await obraYLecturaDeLosEquipos(lista.flatMap((m) => (m.vehiculoId ? [m.vehiculoId] : [])));
 
+  const porRegistrar = lista.flatMap((m, renglon) =>
+    !fuera.has(renglon) && m.vehiculoId && m.clase
+      ? [{ renglon, vehiculoId: m.vehiculoId, clase: m.clase, fecha, descripcion: m.descripcion }]
+      : [],
+  );
+  const registroDe = new Map((await conSuRegistro(porRegistrar)).map((m) => [m.renglon, m]));
+
   const db = baseServidor();
   const resultado: MantenimientosGuardados = {
     ...NADA,
@@ -125,11 +176,13 @@ export async function guardarMantenimientos(datos: {
   for (const [renglon, m] of lista.entries()) {
     if (fuera.has(renglon) || !m.vehiculoId) continue;
 
-    if (m.clase) {
+    const registro = registroDe.get(renglon);
+    if (m.clase && registro?.registrado) resultado.repetidos++;
+    else if (m.clase && registro) {
       const [nuevo] = await db
         .insert(mantenimientos)
         .values({
-          id: await idDeMantenimiento(m.vehiculoId, m.clase, fecha),
+          id: registro.id,
           vehiculoId: m.vehiculoId,
           obraId: obraId ?? deLosEquipos?.get(m.vehiculoId)?.obraId ?? null,
           clase: m.clase,

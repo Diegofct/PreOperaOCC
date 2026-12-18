@@ -12,6 +12,7 @@
  */
 import { UNIDAD_DE_MEDIDOR, type ClaseDeMedidor } from './jornada';
 import { mostrarLectura } from './lecturas';
+import { normalizar } from './texto';
 
 export const CLASES_DE_MANTENIMIENTO = ['aceite', 'preventivo', 'correctivo'] as const;
 
@@ -30,6 +31,44 @@ export const NOMBRE_DE_CLASE: Record<ClaseDeMantenimiento, string> = {
 
 export function esClaseDeMantenimiento(valor: unknown): valor is ClaseDeMantenimiento {
   return typeof valor === 'string' && (CLASES_DE_MANTENIMIENTO as readonly string[]).includes(valor);
+}
+
+/**
+ * Lo que dice un correctivo, para saber si dos son el mismo daño (061/RF-46, RF-47): sin
+ * mayúsculas, tildes, puntuación ni espacios. Con otras palabras son dos, y alguien anula uno.
+ */
+export function claveDelCorrectivo(descripcion: string | null | undefined): string {
+  return normalizar(descripcion ?? '').replace(/[^a-z0-9]/g, '');
+}
+
+/**
+ * Lo que distingue un mantenimiento de otro de la misma máquina el mismo día. Un cambio de aceite
+ * o un preventivo es uno (061/RF-48, RF-49); dos daños distintos son dos correctivos (RF-45).
+ */
+export function llaveDeMantenimiento(m: { clase: string; descripcion: string | null | undefined }): string {
+  const texto = m.clase === 'correctivo' ? claveDelCorrectivo(m.descripcion) : '';
+  return texto === '' ? m.clase : `${m.clase}-${texto}`;
+}
+
+/**
+ * ¿Ese correctivo ya está entre los registrados? (061/RF-46, RF-50). Se compara por lo que dice, y
+ * no solo por su id: los de antes de la spec 061 llevan un id sin texto, y los del panel, uno al
+ * azar. `registrados` trae también los anulados.
+ */
+export function correctivoYaRegistrado(
+  m: { vehiculoId: string; clase: string; fecha: string; descripcion: string },
+  registrados: readonly { vehiculoId: string; clase: string; fecha: string; nota: string }[],
+): boolean {
+  return (
+    m.clase === 'correctivo' &&
+    registrados.some(
+      (r) =>
+        r.clase === 'correctivo' &&
+        r.vehiculoId === m.vehiculoId &&
+        r.fecha === m.fecha &&
+        claveDelCorrectivo(r.nota) === claveDelCorrectivo(m.descripcion),
+    )
+  );
 }
 
 export interface Intervalo {

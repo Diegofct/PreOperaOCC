@@ -262,11 +262,12 @@ export function reconocerVolqueta(
 ): string | null {
   const porPlaca = candidatosDeVehiculo(texto, vehiculos, obraId);
   if (porPlaca.length > 0 || !texto?.trim()) return porPlaca.length === 1 ? porPlaca[0] : null;
-  const porNombre = candidatosPorNombreEnWhatsapp(
-    texto,
-    vehiculos.filter((v) => v.obraId === null || v.obraId === obraId),
-  );
-  return porNombre.length === 1 ? porNombre[0] : null;
+  const deLaObra = vehiculos.filter((v) => v.obraId === null || v.obraId === obraId);
+  const exactos = candidatosPorNombreEnWhatsapp(texto, deLaObra);
+  const porNombre = exactos.length > 0 ? exactos : candidatosSinPlural(texto, deLaObra).ids;
+  if (porNombre.length > 0) return porNombre.length === 1 ? porNombre[0] : null;
+  const porCifras = porPlacaIncompleta(texto, vehiculos, obraId, null);
+  return porCifras.length === 1 ? porCifras[0] : null;
 }
 
 /**
@@ -459,7 +460,7 @@ export interface MaquinaReconocidaPorNombre {
   /** El equipo, o `null` si no hay uno solo. */
   id: string | null;
   /** Por dónde se reconoció; `tipo_marca` es el que puede chocar entre renglones (RF-6). */
-  como: 'placa' | 'nombre_whatsapp' | 'modelo' | 'tipo_marca' | null;
+  como: 'placa' | 'nombre_whatsapp' | 'modelo' | 'placa_incompleta' | 'tipo_marca' | null;
   /** Los equipos que pueden ser, si son dos o más (RF-5). */
   candidatos: string[];
   /** El tipo reconocido en lo escrito, aunque no haya equipo: con él se registra (RF-8). */
@@ -475,7 +476,9 @@ export interface MaquinaReconocidaPorNombre {
  *     vuelve a preguntar (060/RF-40);
  *  3. por el modelo, cuando es exactamente lo escrito: es como queda registrada una
  *     máquina que creó el sistema, para reconocerla en el reporte siguiente (RF-14);
- *  4. por tipo y marca (RF-1 a RF-4). La IA puede traer el tipo y la marca aparte;
+ *  4. por su nombre o su modelo sin mirar el plural (061/RF-28, RF-29);
+ *  5. por las tres cifras de su placa, en la obra y después en las demás (061/RF-30, RF-66);
+ *  6. por tipo y marca (RF-1 a RF-4). La IA puede traer el tipo y la marca aparte;
  *     si no, salen de lo escrito.
  *
  * Dos o más candidatos en un paso son ninguno, y se dicen (RF-5).
@@ -513,6 +516,15 @@ export function reconocerMaquina(
   if (modeloDentro.length === 1) return { id: modeloDentro[0].id, como: 'modelo', candidatos: [], tipoId };
   if (modeloDentro.length > 1) return { ...ninguno, candidatos: modeloDentro.map((v) => v.id) };
 
+  const { ids: enPlural, como } = candidatosSinPlural(texto, deLaObra);
+  if (enPlural.length === 1) return { id: enPlural[0], como, candidatos: [], tipoId };
+  if (enPlural.length > 1) return { ...ninguno, candidatos: enPlural };
+
+  // Antes que el tipo y la marca: si dijeron el número, no vale cualquier otra Foton de la obra.
+  const porCifras = porPlacaIncompleta(texto, vehiculos, obraId, tipoId);
+  if (porCifras.length === 1) return { id: porCifras[0], como: 'placa_incompleta', candidatos: [], tipoId };
+  if (porCifras.length > 1) return { ...ninguno, candidatos: porCifras };
+
   if (!tipoId) return ninguno;
   const conMarca = compacto([texto, ia.marca ?? ''].join(' '));
   const porTipoYMarca = deLaObra.filter(
@@ -535,6 +547,15 @@ export const LARGO_MAXIMO_DE_NOMBRE_EN_WHATSAPP = 60;
  */
 export function claveDeNombreEnWhatsapp(nombre: string): string {
   return compacto(nombre);
+}
+
+/**
+ * Lo que escribieron de una máquina ya confirmada, si no trae su placa o su código (061/RF-36): «Volqueta
+ * 918» se muestra junto a ZZD918, para que se note si era otra. `null` si la nombraron completa.
+ */
+export function escritoDistinto(escrito: string | null | undefined, codigo: string): string | null {
+  const texto = escrito?.trim();
+  return texto && !claveDeNombreEnWhatsapp(texto).includes(claveDeNombreEnWhatsapp(codigo)) ? texto : null;
 }
 
 /**
@@ -578,11 +599,123 @@ function candidatosPorNombreEnWhatsapp(texto: string, vehiculos: readonly Vehicu
   return unicos(contenidos.filter((n) => n.nombre.length === masLargo));
 }
 
+/**
+ * Las palabras sin plural (061/RF-28, RF-29). No busca el singular correcto, sino que las dos
+ * formas den lo mismo: «motores» y «motor» dan «motor»; «aceites» y «aceite», «aceit». Las
+ * palabras cortas y las que llevan cifras quedan igual.
+ */
+function sinPlural(texto: string): string[] {
+  return palabras(texto).map((p) => (p.length > 3 && !/\d/.test(p) ? p.replace(/s$/, '').replace(/e$/, '') : p));
+}
+
+/**
+ * Los equipos que nombra lo escrito si no se mira el plural: por uno de sus nombres en WhatsApp o
+ * por su modelo, que es donde queda el nombre de una máquina que registró el sistema. «Montacargas
+ * a Diesel» es «Montacarga a Diesel».
+ *
+ * Solo se pregunta cuando nada coincidió exacto (RF-33). Dentro de un texto más largo se busca
+ * por palabras enteras, y un modelo de una sola palabra no: suele ser el tipo, y se quedaría con
+ * todos los de ese tipo.
+ */
+function candidatosSinPlural(texto: string, vehiculos: readonly VehiculoConocido[]): { ids: string[]; como: 'nombre_whatsapp' | 'modelo' } {
+  const escrito = sinPlural(texto).join(' ');
+  const buscar = (nombresDe: (v: VehiculoConocido) => readonly string[], minimoDePalabras: number) => {
+    const nombres = vehiculos.flatMap((v) =>
+      nombresDe(v).map((n) => ({ id: v.id, palabras: sinPlural(n) })).filter((n) => n.palabras.length > 0),
+    );
+    const coinciden = nombres.filter(({ palabras: suyas }) => {
+      const nombre = suyas.join(' ');
+      if (nombre === escrito) return true;
+      return suyas.length >= minimoDePalabras && nombre.length >= LARGO_MINIMO_DE_NOMBRE && ` ${escrito} `.includes(` ${nombre} `);
+    });
+    const masLargo = Math.max(0, ...coinciden.map((n) => n.palabras.join(' ').length));
+    return [...new Set(coinciden.filter((n) => n.palabras.join(' ').length === masLargo).map((n) => n.id))];
+  };
+  const porNombre = buscar((v) => v.nombresWhatsapp ?? [], 1);
+  if (porNombre.length > 0) return { ids: porNombre, como: 'nombre_whatsapp' };
+  return { ids: buscar((v) => (v.modelo ? [v.modelo] : []), 2), como: 'modelo' };
+}
+
+/** Lo que puede ir antes de las tres cifras de una placa sin cambiar lo que son. */
+const ENLACES_DE_PLACA = new Set(['el', 'la', 'los', 'las', 'un', 'una', 'de', 'del', 'y', 'e', 'placa', 'no', 'nro', 'num', 'numero', 'vol', 'equipo', 'vehiculo']);
+
+/** Lo que va después de una lectura o una cantidad (061/RF-35). */
+const UNIDADES = new Set([
+  'km', 'kms', 'kilometros', 'h', 'hr', 'hrs', 'hora', 'horas', 'min', 'minutos', 'dia', 'dias', 'm', 'mt', 'mts', 'metros', 'ml', 'm2', 'm3',
+  'kg', 'kilos', 'ton', 'toneladas', 'gl', 'gal', 'galon', 'galones', 'lt', 'lts', 'litros', 'bultos', 'sacos', 'unidades', 'und', 'viajes', 'hp', 'psi',
+]);
+
+/** Las palabras de los tipos de equipo, sin plural: «volqueta», «taller», «oruga». */
+const PALABRAS_DE_TIPO = new Set(TIPOS_VEHICULO.flatMap((t) => sinPlural(t.nombre)));
+
+/**
+ * Los equipos cuya placa termina en las tres cifras escritas: «429» es TFO429 (061/RF-30, D9).
+ *
+ * Un número de tres cifras puede ser muchas cosas, así que se mira lo que lo acompaña: antes solo
+ * puede ir el tipo de equipo, la marca de **ese** equipo o un enlace, y después nunca una unidad.
+ * «GD 555» es un modelo, «LVY 429» es otra placa y «K1+429» una abscisa (RF-35). Si se escribió
+ * un tipo, tiene que ser el suyo (RF-34).
+ *
+ * Con dos números se habla de dos equipos: salen los dos, o ninguno si solo uno está registrado.
+ */
+function candidatosPorPlacaIncompleta(
+  texto: string,
+  vehiculos: readonly VehiculoConocido[],
+  tipoEscrito: string | null,
+): string[] {
+  const limpio = normalizar(texto);
+  const sueltos = [...limpio.matchAll(/(?<![a-z0-9ñ]|\d[.,:/-]|[+/-])\d{3}(?![a-z0-9ñ+]|[.,:/-]\d)/g)].map((m) => ({
+    cifras: m[0],
+    antes: palabras(limpio.slice(0, m.index)).at(-1) ?? null,
+    despues: palabras(limpio.slice(m.index + 3))[0] ?? null,
+  }));
+  // «la volqueta 429» y «429 volqueta» también dicen el tipo, aunque no empiecen por él.
+  const tipo = tipoEscrito ?? tipoDeEquipo(limpio.replace(/^[^a-zñ]+/, '').replace(/^(el|la|los|las|un|una)\s+/, ''));
+
+  const acompana = (palabra: string, v: VehiculoConocido) =>
+    ENLACES_DE_PLACA.has(palabra) ||
+    /^\d{3}$/.test(palabra) ||
+    sinPlural(palabra).some((p) => PALABRAS_DE_TIPO.has(p)) ||
+    tipoDeEquipo(palabra) !== null ||
+    palabras(v.marca ?? '').includes(palabra);
+  const coinciden = vehiculos.filter((v) => {
+    const placa = compacto(v.placa ?? '');
+    if (!FORMA_DE_PLACA.test(placa) || (tipo && v.tipoId && v.tipoId !== tipo)) return false;
+    return sueltos.some(
+      ({ cifras, antes, despues }) =>
+        placa.endsWith(cifras) &&
+        !UNIDADES.has(despues ?? '') &&
+        // Si el número va de primero, es lo que sigue lo que dice de qué se habla.
+        (antes ? acompana(antes, v) : !despues || acompana(despues, v)),
+    );
+  });
+  const numeros = new Set(sueltos.map((s) => s.cifras)).size;
+  return numeros > 1 && coinciden.length < 2 ? [] : coinciden.map((v) => v.id);
+}
+
+/**
+ * Lo mismo, primero entre los equipos de la obra y, si ninguno coincide, entre los demás (RF-65,
+ * RF-66, D10). Uno de otra obra no se confirma: el servidor lo aparta
+ * (`equiposDeOtraObra`, y `eleccionesAjenas` en los viajes).
+ */
+function porPlacaIncompleta(
+  texto: string,
+  vehiculos: readonly VehiculoConocido[],
+  obraId: string,
+  tipoEscrito: string | null,
+): string[] {
+  const esDeLaObra = (v: VehiculoConocido) => v.obraId === null || v.obraId === obraId;
+  const enLaObra = candidatosPorPlacaIncompleta(texto, vehiculos.filter(esDeLaObra), tipoEscrito);
+  return enLaObra.length > 0
+    ? enLaObra
+    : candidatosPorPlacaIncompleta(texto, vehiculos.filter((v) => !esDeLaObra(v)), tipoEscrito);
+}
+
 /** El equipo que nombra un renglón del grupo de una empresa (spec 038, RF-12 a RF-12c). */
 export interface EquipoDeEmpresa {
   /** El equipo ligado, o `null` si no hay uno solo. */
   vehiculoId: string | null;
-  como: 'placa' | 'nombre_whatsapp' | 'modelo' | 'tipo_marca' | 'parecida' | null;
+  como: 'placa' | 'nombre_whatsapp' | 'modelo' | 'placa_incompleta' | 'tipo_marca' | 'parecida' | null;
   /** Solo con `como: 'parecida'`: la placa de la nota «Posiblemente sea…» (RF-12a). */
   posiblePlaca: PlacaParecida | null;
   /** Los que pueden ser, si son dos o más: se elige en «No se pudo guardar». */
@@ -596,7 +729,7 @@ export interface EquipoDeEmpresa {
  *
  *  1. la placa o el código, como siempre (`candidatosDeVehiculo`);
  *  2. uno de sus nombres en WhatsApp (D11);
- *  3. el modelo, o el tipo y la marca (spec 026, `reconocerMaquina`);
+ *  3. el modelo, el nombre sin plural, o el tipo y la marca (026 y 061, `reconocerMaquina`);
  *  4. si nada de eso, una placa mal escrita parecida a una sola registrada: el renglón
  *     **no** se liga y lleva la nota (RF-12a, D5).
  *
@@ -613,8 +746,8 @@ export function reconocerEquipoDeEmpresa(
   // Sin obra: el filtro por obra de las reglas de la 021 y la 026 deja pasar los que no tienen.
   const todos = vehiculos.map((v) => ({ ...v, obraId: null }));
   // La lista del día pone la cantidad delante («1 Vibrocompactador dynapac»), y el tipo
-  // se reconoce por cómo empieza lo escrito.
-  const escrito = texto?.replace(/^\s*\d+\s+(?=[^\d\s])/, '') ?? '';
+  // se reconoce por cómo empieza lo escrito. Tres cifras son una placa: «429 volqueta».
+  const escrito = texto?.replace(/^\s*\d{1,2}\s+(?=[^\d\s])/, '') ?? '';
   const tipoId = tipoDeEquipo(ia.tipo) ?? tipoDeEquipo(escrito);
   const ninguno: EquipoDeEmpresa = { vehiculoId: null, como: null, posiblePlaca: null, candidatos: [], tipoId };
   if (!escrito.trim()) return ninguno;
@@ -651,6 +784,43 @@ export function equiposTomados(
     if (reconocida.id && reconocida.como !== 'tipo_marca') tomados.add(reconocida.id);
   }
   return tomados;
+}
+
+/** Lo que se escribe para no decir nada. */
+const SIN_DECIR_NADA = /^(sin novedad(es)?|sin observacion(es)?|sin operador|normal|ningun[oa]?|ok|n ?a|no aplica)$/;
+
+/** La máquina estuvo quieta. «Reparada» no es «parada»: se buscan palabras enteras. */
+const ESTUVO_QUIETA =
+  /\b(var(o|ad[oa]s?)|par(o|ad[oa]s?)|estacionad[oa]s?|en (el )?taller|dan(o|ad[oa]s?)|averiad[oa]s?|inoperativ[oa]s?|fuera de servicio|(sin|no) (se )?(oper|trabaj|labor)\w*)\b/;
+
+/** «8 horas», «4,5 h». «Desde las 10 horas» es una hora del día. */
+const DICE_HORAS = /(?<!\blas )(?<![\d.,])\d+([.,]\d+)? ?(h|hr|hrs|hora|horas)\b/;
+
+/**
+ * Si un renglón sin ninguna lectura dice que la máquina trabajó (061/RF-37 a RF-41, D4, D12): trae
+ * operador, horas o una observación de trabajo. Solo nombrada no basta: hay reportes que listan
+ * todo el parque.
+ *
+ * Parada o varada no entra, ni con operador, salvo que diga cuántas horas trabajó. Esas horas se
+ * buscan en su propia frase, porque «varada 3 horas» son horas de no trabajar.
+ */
+export function trabajoSinLectura(renglon: {
+  equipo?: string | null;
+  operador?: string | null;
+  observacion?: string | null;
+}): boolean {
+  const dice = (texto: string | null | undefined) => {
+    const t = palabras(texto ?? '').join(' ');
+    return t !== '' && !SIN_DECIR_NADA.test(t);
+  };
+  if (!dice(renglon.equipo)) return false;
+  const limpio = normalizar(`${renglon.equipo}. ${renglon.observacion ?? ''}`)
+    .replace(/ñ/g, 'n')
+    .replace(/\bsin (varad|parad|dan)[oa]s?\b/g, '');
+  if (!ESTUVO_QUIETA.test(limpio)) return dice(renglon.operador) || dice(renglon.observacion);
+  return limpio
+    .split(/[;\n()]|[.,](?!\d)| y /)
+    .some((frase) => !ESTUVO_QUIETA.test(frase) && DICE_HORAS.test(frase) && /\b(trabaj|labor|oper)/.test(frase));
 }
 
 /**
@@ -1318,7 +1488,13 @@ export function faltasDelReporte(
       // El punto siempre es decimal (spec 039, RF-15): ya no se sugiere quitarlo.
       if (error) {
         const marca = error === 'falta_inicial' || error === 'falta_final' ? 'por_completar' : 'por_revisar';
-        falta('maquinaria', i, marca, mensajeDeAvance(clase, error, maquina.medidorInicial));
+        const ninguna = maquina.medidorInicial === null && maquina.medidorFinal === null;
+        falta(
+          'maquinaria',
+          i,
+          marca,
+          ninguna ? 'Falta la lectura de la máquina.' : mensajeDeAvance(clase, error, maquina.medidorInicial),
+        );
       }
       // Contra lo registrado en Vehículos: ni hacia atrás ni más de lo posible (026/RF-18, RF-19).
       const contraElVehiculo =
@@ -1353,6 +1529,14 @@ export function faltasDelReporte(
         m.conflicto
           ? `«${m.escrito}» puede ser más de una máquina de la obra: elija cuál es.`
           : `No se reconoció la máquina «${m.escrito}»: elíjala de la lista.`,
+      );
+    } else if (contexto.deOtraObra?.has(m.vehiculoId)) {
+      // Se registraría en esta obra el taller de una máquina que está en otra (061/RF-66).
+      falta(
+        'mantenimientos',
+        i,
+        'sin_identificar',
+        `«${m.escrito}» está registrada, pero no en esta obra: elija otra máquina o trasládela en Vehículos.`,
       );
     }
     if (!m.clase && !m.resuelto) {
@@ -1925,7 +2109,8 @@ function cumpleDeTexto(texto: string | null | undefined): 'si' | 'no' | null {
  *    avisa (RF-61, RF-62).
  *  · Cada ítem de pago de una actividad es una actividad de la bitácora (RF-31),
  *    con las abscisas en la descripción y las medidas de la actividad (RF-34).
- *  · Las máquinas sin lecturas no entran: ese día no trabajaron (RF-69).
+ *  · Las máquinas sin lecturas entran si el reporte dice que trabajaron (061/RF-37 a RF-41), y
+ *    después de las demás.
  *  · El conductor de un viaje sale del primer camino de `conductorPropuesto`
  *    (RF-94, RF-104 a RF-106), y un renglón con «4 viajes» son cuatro viajes (RF-87).
  *  · Las novedades van a las notas (RF-38); un mensaje de notas sin novedades
@@ -2003,11 +2188,8 @@ export function resolverPropuesta(
   const conLecturas = (propuesta.maquinaria ?? []).filter(
     (m) => leerLectura(m.medidor_inicial) !== null || leerLectura(m.medidor_final) !== null,
   );
-  // Primera pasada: lo que cada renglón toma por placa, código o modelo no es candidato por
-  // tipo y marca de los demás (cambio 2026-10-13, RF-50).
-  const tomados = equiposTomados(conLecturas, catalogos);
-  const maquinaria: MaquinaDelReporte[] = conLecturas
-    .map((m) => {
+  const resolverMaquinas = (renglones: typeof conLecturas, tomados: ReadonlySet<string>): MaquinaDelReporte[] => {
+    const maquinas: (MaquinaDelReporte & { porTipoYMarca?: boolean })[] = renglones.map((m) => {
       const operadorEscrito = textoLimpio(m.operador) || null;
       const marcaEscrita = textoLimpio(m.marca) || null;
       const reconocida = reconocerMaquina(
@@ -2034,18 +2216,30 @@ export function resolverPropuesta(
         ...(reconocida.como === 'tipo_marca' ? { porTipoYMarca: true } : {}),
       };
     });
-  // Dos renglones que son el mismo equipo por tipo y marca: ninguno se asigna (026/RF-6).
-  const porTipoYMarca = new Map<string, number>();
-  for (const m of maquinaria as (MaquinaDelReporte & { porTipoYMarca?: boolean })[]) {
-    if (m.porTipoYMarca && m.vehiculoId) porTipoYMarca.set(m.vehiculoId, (porTipoYMarca.get(m.vehiculoId) ?? 0) + 1);
-  }
-  for (const m of maquinaria as (MaquinaDelReporte & { porTipoYMarca?: boolean })[]) {
-    if (m.porTipoYMarca && m.vehiculoId && (porTipoYMarca.get(m.vehiculoId) ?? 0) > 1) {
-      m.vehiculoId = null;
-      m.conflicto = true;
+    // Dos renglones que son el mismo equipo por tipo y marca: ninguno se asigna (026/RF-6).
+    const porTipoYMarca = new Map<string, number>();
+    for (const m of maquinas) {
+      if (m.porTipoYMarca && m.vehiculoId) porTipoYMarca.set(m.vehiculoId, (porTipoYMarca.get(m.vehiculoId) ?? 0) + 1);
     }
-    delete m.porTipoYMarca;
-  }
+    for (const m of maquinas) {
+      if (m.porTipoYMarca && m.vehiculoId && (porTipoYMarca.get(m.vehiculoId) ?? 0) > 1) {
+        m.vehiculoId = null;
+        m.conflicto = true;
+      }
+      delete m.porTipoYMarca;
+    }
+    return maquinas;
+  };
+  // Primera pasada: lo que cada renglón toma por placa, código o modelo no es candidato por
+  // tipo y marca de los demás (cambio 2026-10-13, RF-50).
+  const medidas = resolverMaquinas(conLecturas, equiposTomados(conLecturas, catalogos));
+  // Las que no traen lectura se resuelven aparte y van después: el id de un renglón sale de su
+  // posición, y una sin lectura no le quita el equipo a la que sí la trae (061/RF-37 a RF-44).
+  const sinLecturas = (propuesta.maquinaria ?? []).filter((m) => !conLecturas.includes(m) && trabajoSinLectura(m));
+  const maquinaria: MaquinaDelReporte[] = [
+    ...medidas,
+    ...resolverMaquinas(sinLecturas, equiposTomados([...conLecturas, ...sinLecturas], catalogos)),
+  ];
 
   const personal: PersonaDelReporte[] = (propuesta.personal ?? []).map((p) => ({
     usuarioId: reconocerPersona(p.nombre, catalogos.personas),
@@ -2106,7 +2300,8 @@ export function resolverPropuesta(
     // El conductor por el primer camino que lo dé (cambio 2026-10-08, RF-105).
     const propuesto = conductorPropuesto(viaje, {
       fecha,
-      maquinas: maquinaria,
+      // Como hasta ahora, solo las que traen lectura: de una varada no sale el conductor.
+      maquinas: medidas,
       personas: catalogos.personas,
       preoperacionales: catalogos.preoperacionales,
       ultimosViajes: catalogos.ultimosViajes,
@@ -2472,13 +2667,27 @@ export interface SeccionesParaFusionar<
  *    persona: se suma en su orden, o los demás tramos del día se perderían (spec 060).
  *  · Actividades, ensayos y notas **se suman**: es normal que lleguen por partes.
  *
+ * Con `reemplazadas` es un segundo reporte que una persona ya decidió (spec 061): esas filas
+ * del día salen y las del reporte entran, también en actividades y ensayos, o el avance
+ * quedaría doble. El clima cambia solo en los tramos reemplazados, y de una máquina se conserva
+ * lo que la corrección no dice (061/RF-17). Vacío es «complementa»: nada sale. Quien llama solo
+ * pone la fila cuyo reemplazo de verdad entra; si no, se perdería la vieja sin ganar la nueva.
+ *
  * **Aplicarla dos veces da lo mismo que una.** Las filas del reporte llegan con
  * ids deterministas (del id del mensaje), así que lo que ya está no se vuelve a
  * añadir, y las notas no se repiten. Es lo que hace seguro reintentar una
  * aprobación cortada a mitad de camino sin transacciones (plan, paso 5).
  */
 export function fusionarReporteEnParte<
-  M extends { id: string; vehiculoId: string; medidorInicial?: number | null; medidorFinal?: number | null },
+  M extends {
+    id: string;
+    vehiculoId: string;
+    medidorInicial?: number | null;
+    medidorFinal?: number | null;
+    operadorId?: string | null;
+    operadorNombre?: string | null;
+    observaciones?: string;
+  },
   P extends { id: string; usuarioId: string },
   A extends { id: string },
   F extends { id: string; desde: string },
@@ -2487,6 +2696,7 @@ export function fusionarReporteEnParte<
   parte: SeccionesParaFusionar<M, P, A, F, E>,
   reporte: SeccionesParaFusionar<M, P, A, F, E>,
   deUnRenglon = false,
+  reemplazadas: ReadonlySet<string> | null = null,
 ): SeccionesParaFusionar<M, P, A, F, E> {
   const reemplazarOAnadir = <T>(
     filas: T[],
@@ -2507,7 +2717,14 @@ export function fusionarReporteEnParte<
     ...nueva,
     ...(nueva.medidorInicial == null && antes.medidorInicial != null ? { medidorInicial: antes.medidorInicial } : {}),
     ...(nueva.medidorFinal == null && antes.medidorFinal != null ? { medidorFinal: antes.medidorFinal } : {}),
+    // El operador va con su nombre: los dos son de la misma persona.
+    ...(reemplazadas && !nueva.operadorId && antes.operadorId
+      ? { operadorId: antes.operadorId, operadorNombre: antes.operadorNombre }
+      : {}),
+    ...(reemplazadas && !nueva.observaciones?.trim() && antes.observaciones ? { observaciones: antes.observaciones } : {}),
   });
+  const lasQueSiguen = <T extends { id: string }>(filas: T[]) =>
+    reemplazadas ? filas.filter((f) => !reemplazadas.has(f.id)) : filas;
   const anadirLasQueFaltan = <T extends { id: string }>(filas: T[], nuevas: T[]) => {
     const ids = new Set(filas.map((f) => f.id));
     return [...filas, ...nuevas.filter((n) => !ids.has(n.id))];
@@ -2533,11 +2750,11 @@ export function fusionarReporteEnParte<
     clima:
       reporte.clima.length === 0
         ? parte.clima
-        : deUnRenglon
-          ? anadirLasQueFaltan(parte.clima, reporte.clima).sort((a, b) => a.desde.localeCompare(b.desde))
+        : deUnRenglon || reemplazadas
+          ? anadirLasQueFaltan(lasQueSiguen(parte.clima), reporte.clima).sort((a, b) => a.desde.localeCompare(b.desde))
           : reporte.clima,
-    actividades: anadirLasQueFaltan(parte.actividades, reporte.actividades),
-    laboratorio: anadirLasQueFaltan(parte.laboratorio, reporte.laboratorio),
+    actividades: anadirLasQueFaltan(lasQueSiguen(parte.actividades), reporte.actividades),
+    laboratorio: anadirLasQueFaltan(lasQueSiguen(parte.laboratorio), reporte.laboratorio),
     notas,
   };
 }

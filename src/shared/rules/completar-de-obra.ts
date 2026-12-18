@@ -189,20 +189,23 @@ export function equipoEscritoEnObra(seccion: string, datos: Datos | null): strin
  * nombre en WhatsApp.
  */
 export function equipoQueAhoraSeReconoceEnObra(
-  renglon: { seccion: string; estado: EstadoSinConfirmar | ClaseSinConfirmar | null; datos: Datos | null },
+  renglon: { seccion: string; estado: EstadoSinConfirmar | ClaseSinConfirmar | null; datos: Datos | null; segundoDe?: string },
   vehiculos: readonly VehiculoConocido[],
   obraId: string,
 ): string | null {
   const { seccion, estado, datos } = renglon;
-  if (estado === null || estado === 'por_revisar' || estado === 'repetido') return null;
+  // Identificar un equipo no decide por nadie qué es un segundo reporte (061/RF-27).
+  if (renglon.segundoDe || estado === null || estado === 'por_revisar' || estado === 'repetido') return null;
   const escrito = equipoEscritoEnObra(seccion, datos);
   if (escrito === '' || typeof datos?.vehiculoId === 'string') return null;
-  if (seccion === 'viajes') return reconocerVolqueta(escrito, vehiculos, obraId);
+  // Uno de otra obra se reconoce por las cifras de su placa, pero aquí no se puede confirmar (061/RF-66).
+  const deLaObra = vehiculos.filter((v) => v.obraId === null || v.obraId === obraId);
+  if (seccion === 'viajes') return reconocerVolqueta(escrito, deLaObra, obraId);
 
   const marca = typeof datos?.marcaEscrita === 'string' ? datos.marcaEscrita : null;
-  const { id, como } = reconocerMaquina(escrito, vehiculos, obraId, { marca });
+  const { id, como } = reconocerMaquina(escrito, deLaObra, obraId, { marca });
   if (!id) return null;
-  const loDiceElNombre = como === 'placa' || como === 'nombre_whatsapp';
+  const loDiceElNombre = como === 'placa' || como === 'placa_incompleta' || como === 'nombre_whatsapp';
   const dudoso = datos?.conflicto === true || candidatosDe(datos).length > 0;
   return loDiceElNombre || !dudoso ? id : null;
 }

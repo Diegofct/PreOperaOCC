@@ -343,6 +343,8 @@ export interface ConteosDelParte {
   sinConfirmar?: readonly ApartadoDeSeccion[];
   /** Cuántos reportes llegaron después del cierre (060/RF-52). Ausente es ninguno. */
   anexo?: number;
+  /** Cuántos segundos reportes esperan una decisión (spec 061). Sus renglones sí van en `sinConfirmar`. */
+  segundos?: number;
 }
 
 /**
@@ -355,6 +357,8 @@ export interface ConteosDelParte {
  * uso se retiró.
  */
 export const IDS_DE_SECCION = [
+  // Spec 061: los segundos reportes del día, mientras nadie decida qué son.
+  'segundos',
   'maquinaria',
   'personal',
   'actividades',
@@ -384,6 +388,8 @@ export interface ApartadoDeSeccion {
   /** La del reporte: `ensayos` es Control Calidad de Obra. */
   seccion: string;
   estado: EstadoSinConfirmar | null;
+  /** Es de un segundo reporte: se ve en el suyo y no en la sección (spec 061). */
+  segundoDe?: string;
 }
 
 /**
@@ -393,6 +399,16 @@ export interface ApartadoDeSeccion {
  */
 function queLlenan(apartados: readonly ApartadoDeSeccion[] | undefined, seccion: string): number {
   return (apartados ?? []).filter((r) => r.seccion === seccion && r.estado !== null && r.estado !== 'repetido').length;
+}
+
+/**
+ * Qué dice el índice de una sección que solo tiene renglones sin confirmar. Los de un segundo
+ * reporte también la llenan, porque el cierre los cuenta igual (060/RF-50), pero se ven arriba: sin
+ * decirlo, se buscarían en una sección donde no están.
+ */
+function detalleSinConfirmar(apartados: readonly ApartadoDeSeccion[] | undefined, seccion: string): string {
+  const propios = queLlenan((apartados ?? []).filter((r) => !r.segundoDe), seccion);
+  return propios > 0 ? `${propios} sin confirmar` : `${queLlenan(apartados, seccion)} en el segundo reporte`;
 }
 
 /** Algo escrito de verdad: los espacios y saltos que quedan al borrar no cuentan. */
@@ -430,6 +446,9 @@ export const SECCIONES_SOLO_SIN_CONFIRMAR = {
   mantenimientos: 'Mantenimientos',
   otros: 'Otros reportes de WhatsApp',
 } as const;
+
+/** Los segundos reportes del día, aparte de lo que ya está en la bitácora (061/RF-5). */
+export const TITULO_DE_LOS_SEGUNDOS = 'Segundo reporte del mismo día';
 
 /** El anexo, que no es parte de la bitácora cerrada (060/RF-52, RF-54). */
 export const TITULO_DEL_ANEXO = 'Llegó después del cierre';
@@ -474,18 +493,21 @@ export function seccionesDelParte(conteos: ConteosDelParte): SeccionDelParte[] {
     const porConfirmar = queLlenan(conteos.sinConfirmar, apartados);
     // Solo con renglones sin confirmar: llena, y se dice que falta confirmarlos (060/RF-50).
     if (cuantos === 0 && porConfirmar > 0) {
-      return { id, titulo, estado: 'lleno', cuantos: 0, detalle: `${porConfirmar} sin confirmar` };
+      return { id, titulo, estado: 'lleno', cuantos: 0, detalle: detalleSinConfirmar(conteos.sinConfirmar, apartados) };
     }
     return (conteos.sinTrabajo || noAplica) && cuantos === 0
       ? { id, titulo, estado: 'no_aplica', cuantos: null }
       : porCuantos(id, titulo, cuantos);
   };
   const notasPorConfirmar = queLlenan(conteos.sinConfirmar, 'notas');
-  // Estas cuentan todo lo que muestran, también el repetido: sin la entrada no se llegaría a él.
+  // Estas cuentan todo lo que muestran, también el repetido: sin la entrada no se llegaría a él. Lo
+  // de un segundo reporte no, que se muestra en el suyo.
   const cuantosEn = (id: IdDeSeccion) =>
-    (conteos.sinConfirmar ?? []).filter((r) => seccionDelApartadoDeObra(r.seccion) === id).length;
+    (conteos.sinConfirmar ?? []).filter((r) => !r.segundoDe && seccionDelApartadoDeObra(r.seccion) === id).length;
 
   const secciones: SeccionDelParte[] = [
+    // De primeras: lo que se decida cambia lo que dicen las demás (061/RF-5).
+    ...(conteos.segundos ? [porCuantos('segundos', TITULO_DE_LOS_SEGUNDOS, conteos.segundos)] : []),
     exigible('maquinaria', TITULO_DE_SECCION.maquinaria, conteos.maquinaria, conteos.noAplican?.maquinaria),
     exigible('personal', TITULO_DE_SECCION.personal, conteos.personal, conteos.noAplican?.personal),
     exigible('actividades', TITULO_DE_SECCION.actividades, conteos.actividades, conteos.actividadesNoAplican),
@@ -517,7 +539,7 @@ export function seccionesDelParte(conteos: ConteosDelParte): SeccionDelParte[] {
       estado:
         hayTexto(conteos.notas) || notasPorConfirmar > 0 ? 'lleno' : conteos.noAplican?.notas ? 'no_aplica' : 'vacio',
       cuantos: null,
-      ...(!hayTexto(conteos.notas) && notasPorConfirmar > 0 ? { detalle: `${notasPorConfirmar} sin confirmar` } : {}),
+      ...(!hayTexto(conteos.notas) && notasPorConfirmar > 0 ? { detalle: detalleSinConfirmar(conteos.sinConfirmar, 'notas') } : {}),
     },
     conteos.fotos === 0 && conteos.noAplican?.fotografia
       ? { id: 'fotografia', titulo: TITULO_DE_SECCION.fotografia, estado: 'no_aplica', cuantos: null }

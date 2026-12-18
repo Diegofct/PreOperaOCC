@@ -83,6 +83,7 @@ import type { RangoDeFechas } from '@/shared/rules/rango';
 import type { Periodo } from '@/shared/rules/jornada';
 import type { ClaseSinConfirmar, EstadoSinConfirmar } from '@/shared/rules/por-confirmar';
 import type { ResumenDeOcc } from '@/shared/rules/resumen-occ';
+import type { DecisionDePersona } from '@/shared/rules/segundo-reporte';
 import type { PasoDeLaCadena, TipoDeRequisicion } from '@/shared/rules/requisiciones';
 
 import type { z } from 'zod';
@@ -210,9 +211,12 @@ import type {
   PersonaFila,
   PersonaEditada,
   PersonaNueva,
+  segundoDecidido,
+  SegundoResuelto,
   TipoVehiculoFila,
   VehiculoFila,
   VehiculoNuevo,
+  VistaDeSegundo,
 } from './contratos';
 import type { EstadoMensajeWhatsapp, ReporteDelDia } from '@/shared/rules/whatsapp';
 
@@ -1203,6 +1207,15 @@ reportes: {
         panelEnviar<{ descartado: true }>(`/whatsapp/excepciones/${encodeURIComponent(id)}/descartar`, 'POST', {
           motivo,
         }),
+    },
+    /** Un segundo reporte del mismo día: qué pasaría con cada decisión, y aplicarla (spec 061, RF-9, RF-22). */
+    segundos: {
+      ver: (id: string, decision: DecisionDePersona, dia: string | null) =>
+        panel<VistaDeSegundo>(
+          `/whatsapp/segundos/${encodeURIComponent(id)}?${new URLSearchParams({ decision, ...(dia ? { dia } : {}) }).toString()}`,
+        ),
+      decidir: (id: string, pedido: z.input<typeof segundoDecidido>) =>
+        panelEnviar<SegundoResuelto>(`/whatsapp/segundos/${encodeURIComponent(id)}`, 'POST', pedido),
     },
     /** Los reportes que la bitácora de cada día de una obra espera (spec 024, RF-37 a RF-42). */
     esperados: {
