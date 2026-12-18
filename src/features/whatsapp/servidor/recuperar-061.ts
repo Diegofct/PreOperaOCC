@@ -336,7 +336,7 @@ export interface HechoDeLa061 {
   fallos: string[];
 }
 
-export async function aplicarLa061(plan: readonly GrupoDeLa061[]): Promise<HechoDeLa061> {
+export async function aplicarLa061(plan: readonly GrupoDeLa061[], fuera: ReadonlySet<string> = new Set()): Promise<HechoDeLa061> {
   const fallos: string[] = [];
   const intentar = async (que: string, hacer: () => Promise<boolean>) => {
     try {
@@ -361,9 +361,12 @@ export async function aplicarLa061(plan: readonly GrupoDeLa061[]): Promise<Hecho
     ),
   );
 
-  // Los de siempre, sin Berrio. Un renglón que falla lo anotan ellos y no detiene a los demás.
+  // Los de siempre, sin Berrio ni los grupos que se dejaron `fuera`: estos dos no leen el plan. Un renglón que falla lo anotan ellos y no detiene a los demás.
   const delGrupo = await gruposDeLosMensajes();
-  const entra = (mensajeId: string) => (delGrupo.get(mensajeId)?.nombre ?? GRUPO_QUE_NO_SE_RECUPERA) !== GRUPO_QUE_NO_SE_RECUPERA;
+  const entra = (mensajeId: string) => {
+    const grupo = delGrupo.get(mensajeId)?.nombre ?? GRUPO_QUE_NO_SE_RECUPERA;
+    return grupo !== GRUPO_QUE_NO_SE_RECUPERA && !fuera.has(grupo);
+  };
   let nombres = 0;
   for (const empresaId of EMPRESAS_CON_BITACORA_PROPIA) nombres += await reevaluarDeEmpresa(empresaId, ACTOR_SISTEMA, entra);
   nombres += await reevaluarDeObras(ACTOR_SISTEMA, await equiposConocidos(), entra);

@@ -6,6 +6,9 @@
  *   npx tsx --env-file=.env scripts/recuperar-061.ts --produccion              # producción, solo cuenta
  *   npx tsx --env-file=.env scripts/recuperar-061.ts --produccion --aplicar    # producción, lo hace
  *
+ * Con `--sin="<grupo>"` ese grupo se queda como está; se puede repetir. El nombre va como sale en el conteo, y uno que no
+ * está en él es un error: mal escrito, se recuperaría lo que se quería dejar fuera.
+ *
  * Por defecto **solo lee**. Dice por grupo y por tema cuántos renglones cambiarían en las bitácoras abiertas, y al final
  * la lista de los reportes que ya reemplazaron a otro del mismo día: esos no se deshacen, los revisa la
  * gerencia con cada residente. En producción se muestra ese conteo y se aplica cuando la gerencia lo confirme.
@@ -19,17 +22,25 @@ import { apuntarAProduccion } from './produccion';
 
 const aplicar = process.argv.includes('--aplicar');
 const enProduccion = process.argv.includes('--produccion');
+const SIN = '--sin=';
+const fuera = new Set(process.argv.filter((a) => a.startsWith(SIN)).map((a) => a.slice(SIN.length)));
 
 async function principal() {
   // Una opción mal escrita no puede pasar por «solo contar» ni por «desarrollo» sin que nadie lo note.
-  const raro = process.argv.slice(2).find((a) => a !== '--produccion' && a !== '--aplicar');
+  const raro = process.argv.slice(2).find((a) => a !== '--produccion' && a !== '--aplicar' && !a.startsWith(SIN));
   if (raro) throw new Error(`No se conoce la opción «${raro}».`);
   if (enProduccion) apuntarAProduccion(aplicar ? 'Recuperando' : 'Contando');
   console.log(aplicar ? 'Modo: APLICAR\n' : 'Modo: solo contar (agregue --aplicar para hacerlo)\n');
 
   // Después de apuntar: un `import` estático leería la cadena de antes (ver produccion.ts).
   const { aplicarLa061, planDeLa061, reemplazosYaHechos } = await import('@/features/whatsapp/servidor/recuperar-061');
-  const plan = await planDeLa061();
+  const completo = await planDeLa061();
+  for (const grupo of fuera) {
+    if (!completo.some((g) => g.grupo === grupo)) throw new Error(`El grupo «${grupo}» no está en el conteo.`);
+    console.log(`Se deja fuera: ${grupo}`);
+  }
+  const losQueEntran = (grupos: readonly GrupoDeLa061[]) => grupos.filter((g) => !fuera.has(g.grupo));
+  const plan = losQueEntran(completo);
   const reemplazos = await reemplazosYaHechos();
 
   const total = mostrar(plan);
@@ -37,11 +48,11 @@ async function principal() {
   listar(reemplazos);
 
   if (aplicar) {
-    const hecho = await aplicarLa061(plan);
+    const hecho = await aplicarLa061(plan, fuera);
     console.log(`\nHecho: ${hecho.nombres} nombre(s) confirmado(s), ${hecho.maquinas} máquina(s) y ${hecho.correctivos} correctivo(s).`);
     for (const f of hecho.fallos) console.error(`  No se pudo — ${f}`);
     console.log('\nConteo después de aplicar:');
-    const quedan = mostrar(await planDeLa061());
+    const quedan = mostrar(losQueEntran(await planDeLa061()));
     console.log(`Quedan: ${quedan}.`);
     if (quedan > 0 || hecho.fallos.length > 0) process.exitCode = 1;
   }

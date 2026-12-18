@@ -57,9 +57,9 @@ leer y mostrar un segundo reporte (T10, T11), y solo después se empieza a marca
       Hecho cuando: el conteo siguiente da 0.
 - [x] T20. Demo completa de la spec y revisión de secretos en `dist/client`.
       Hecho cuando: sus cinco pasos están en verde y los datos de prueba, borrados.
-- [ ] T21. Contar en producción los días con dos reportes, migrar y desplegar, con tu sí.
+- [x] T21. Contar en producción los días con dos reportes, migrar y desplegar, con tu sí.
       Hecho cuando: alguien inicia sesión y la cookie inventada da 401.
-- [ ] T22. Recuperar en producción, con tu sí tras ver el conteo (RF-51 a RF-58).
+- [x] T22. Recuperar en producción, con tu sí tras ver el conteo (RF-51 a RF-58).
       Hecho cuando: el conteo siguiente da 0 y ninguna bitácora cerrada cambió.
 - [ ] T23. Validación final, RF por RF.
       Hecho cuando: los 73 tienen resultado y la spec queda Cumplida.
@@ -225,3 +225,16 @@ leer y mostrar un segundo reporte (T10, T11), y solo después se empieza a marca
 - T21 (en curso): conteo de producción hecho el 2026-12-18, sin escribir. Del 19-oct al 18-dic, 60 días con reporte diario y 4 con más de
   uno: 5 segundos reportes, ninguno idéntico. Cartagena, 26-nov (dos, bitácora abierta); Magdalena, 27-oct, 29-oct y 13-nov
   (cerradas). 3 de los 5 se enviaron al día siguiente o después. Falta migrar (solo la 0057) y desplegar.
+- T21: desplegada el 2026-12-18 (commit `f673b89`, imagen `92401eef962f`, reserva `1098b69ee36c`). Migración 0057 aplicada. Vecino y
+  panel 200; cookie inventada y entrega sin token, 401. **Falta que alguien inicie sesión** para marcarla.
+- T22: conteo tras desplegar, sin aplicar: 141 renglones. OCC: 52 nombres y 48 correctivos (37 ya resueltos). BQ 3730: 32 máquinas sin
+  lectura, todas sin identificar. Magdalena: 7 máquinas sin lectura y 2 correctivos. Hay 6 reemplazos ya hechos, que no se deshacen.
+- T22: las 32 de BQ 3730 (Consorcio Cartagena) son 3 equipos repetidos: «RETROEXCAVADORA LIUGONG 922D» (11, horómetro dañado),
+  «Minicompactador alquilado» (11) y «Benitin manual» (10). Los alquilados no están registrados. La única LiuGong del sistema es EXC-01,
+  registrada como de oruga y modelo 2013. 9 de las 32 son del 26-nov, donde hay tres reportes con esa fecha.
+- T22: aplicada en producción el 2026-12-18 con `--sin="BQ- CONTRATO 3730 INVIAS"` (opción nueva, probada antes en `neondb`): 52 nombres,
+  7 máquinas y 50 correctivos; quedan 0. BQ 3730, Berrio, los partes de Cartagena y los cerrados, idénticos antes y después.
+- T22: entraron 54 mantenimientos y no 50, porque 4 de los nombres confirmados registraron su correctivo. El conteo no los anunciaba. A
+  esos 4 no se les buscó un cierre posterior: VOL-MAG-03 (26-nov) y VOL-MAG-07 (2-dic) pueden estar ya reparados.
+- T22: BQ 3730 queda sin recuperar, por decisión de Diego, hasta un cambio de spec para las máquinas sin horómetro.
+- T21: cerrada el 2026-12-18: Diego inició sesión en producción y la bitácora cargó bien.
