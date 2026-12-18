@@ -1,6 +1,6 @@
 # Spec 061 — WhatsApp: segundo reporte, nombres de equipos, máquinas sin lectura y correctivos
 
-> Estado: Aprobada el 2026-12-18 · Fecha: 2026-12-18 · Entrevista del 18-dic: D1 a D14, abajo · Cambia la 021 (RF-69, RF-88,
+> Estado: Cumplida (2026-12-18, validacion.md) · Aprobada el 2026-12-18 · Fecha: 2026-12-18 · Entrevista del 18-dic: D1 a D15, abajo · Cambia la 021 (RF-69, RF-88,
 > RF-92, RF-93), la 030 (RF-42) y, para un segundo reporte, la 060 (RF-57, RF-69)
 
 ## Contexto y objetivo
@@ -118,7 +118,8 @@ Esta spec los corrige sin pedirle nada nuevo a quien reporta.
 - RF-34: SI lo escrito nombra un tipo de equipo distinto al de la placa incompleta, ENTONCES EL SISTEMA no reconocerá el
   equipo por ella.
 - RF-35: EL SISTEMA no tomará como placa incompleta una cifra que sea una lectura, una cantidad, una fecha o una abscisa.
-- RF-36: EL SISTEMA mostrará el nombre como lo escribieron en los renglones reconocidos por placa incompleta.
+- RF-36: EL SISTEMA mostrará el nombre como lo escribieron en los renglones reconocidos por placa incompleta de la maquinaria
+  de una obra y de la Bitácora de OCC (D15).
 - RF-65: EL SISTEMA buscará la placa incompleta primero entre los equipos de la obra (D10).
 - RF-66: SI ningún equipo de la obra coincide con la placa incompleta, ENTONCES EL SISTEMA la buscará entre todos los equipos
   registrados (D10).
@@ -211,6 +212,7 @@ Esta spec los corrige sin pedirle nada nuevo a quien reporta.
 - Reconocer de otra forma a personas, materiales o ítems del presupuesto.
 - Escribir nombres en Vehículos, cargar el presupuesto de Cartagena y corregir el kilometraje de LLQ376 y TAY153: le toca a
   la gerencia.
+- Mostrar lo que escribieron en los viajes y los mantenimientos reconocidos por placa incompleta (D15).
 - Cambiar cómo n8n recibe y clasifica los mensajes, o la aplicación del celular.
 
 ## Criterios de finalización
@@ -245,6 +247,8 @@ Esta spec los corrige sin pedirle nada nuevo a quien reporta.
   demás entra como hoy.
 - D14 (2026-12-18, al planificar): «corrige» también reemplaza la misma actividad y el mismo ensayo, para no duplicar el avance.
   Los viajes, el almacén y los mantenimientos ya registrados no se tocan.
+- D15 (2026-12-18, al validar): RF-36 vale para la maquinaria de las obras y la Bitácora de OCC. Un viaje o un mantenimiento no
+  dice qué escribieron; para saberlo está el mensaje original, que se conserva.
 
 ## Dudas abiertas
 

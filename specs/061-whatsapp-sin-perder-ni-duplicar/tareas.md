@@ -61,7 +61,7 @@ leer y mostrar un segundo reporte (T10, T11), y solo después se empieza a marca
       Hecho cuando: alguien inicia sesión y la cookie inventada da 401.
 - [x] T22. Recuperar en producción, con tu sí tras ver el conteo (RF-51 a RF-58).
       Hecho cuando: el conteo siguiente da 0 y ninguna bitácora cerrada cambió.
-- [ ] T23. Validación final, RF por RF.
+- [x] T23. Validación final, RF por RF.
       Hecho cuando: los 73 tienen resultado y la spec queda Cumplida.
 
 ## Notas de ejecución
@@ -238,3 +238,5 @@ leer y mostrar un segundo reporte (T10, T11), y solo después se empieza a marca
   esos 4 no se les buscó un cierre posterior: VOL-MAG-03 (26-nov) y VOL-MAG-07 (2-dic) pueden estar ya reparados.
 - T22: BQ 3730 queda sin recuperar, por decisión de Diego, hasta un cambio de spec para las máquinas sin horómetro.
 - T21: cerrada el 2026-12-18: Diego inició sesión en producción y la bitácora cargó bien.
+- T23: los 73 tienen resultado en `validacion.md`. Se repitieron en `neondb` las pruebas de T12 a T16 y T18. RF-36 estaba a medias y se
+  limitó con D15. No se repitió hoy lo visto en pantalla.
