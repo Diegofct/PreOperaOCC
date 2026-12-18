@@ -11,16 +11,16 @@
  * El renglón es la misma fila y solo cambia de lista: no hay qué duplicar. Los que ya pasaron no se
  * vuelven a encontrar, y lo que faltara por confirmar lo recoge la siguiente corrida.
  */
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
-import { bitacorasEmpresa, mantenimientos, whatsappExcepciones, whatsappGrupos, whatsappMensajes } from '@/db/servidor/esquema';
+import { bitacorasEmpresa, whatsappExcepciones, whatsappGrupos, whatsappMensajes } from '@/db/servidor/esquema';
 import { horaDeColombia, seIdentifica, type RenglonDeEmpresaApartado } from '@/shared/rules/bitacora-occ';
 import { ensayarElDia, porQueSeDeja, recuperarRenglon, type MotivoDeDejar, type RenglonRecuperado } from '@/shared/rules/recuperar-occ';
 
 import { ACTOR_SISTEMA } from './actor';
 import { equiposConocidos } from './empresa';
-import { idDeMantenimiento } from './mantenimientos';
+import { conSuRegistro } from './mantenimientos';
 import { diaDelMensaje, empresaDelMensaje } from './obra';
 import { reevaluarDeEmpresa } from './reevaluar';
 
@@ -109,9 +109,8 @@ export async function planDeRecuperacion(): Promise<GrupoDelPlan[]> {
     const ensayo = ensayarElDia(diaDe.get(fecha)!, renglones);
     grupo.confirmados += ensayo.confirmados;
     grupo.repetidos += ensayo.repetidos;
-    const ids = await Promise.all(ensayo.mantenimientos.map((m) => idDeMantenimiento(m.vehiculoId, m.clase, fecha)));
-    const ya = ids.length > 0 ? await db.select({ id: mantenimientos.id }).from(mantenimientos).where(inArray(mantenimientos.id, ids)) : [];
-    grupo.mantenimientos += ids.length - ya.length;
+    const registros = await conSuRegistro(ensayo.mantenimientos.map((m) => ({ ...m, fecha })));
+    grupo.mantenimientos += registros.filter((m) => !m.registrado).length;
   }
   return [...grupos.values()].sort((a, b) => a.grupo.localeCompare(b.grupo, 'es'));
 }

@@ -50,7 +50,7 @@ import {
   type OrigenDeLaBandeja,
 } from '@/shared/rules/whatsapp';
 
-import { catalogosDeLaObra } from './catalogos';
+import { catalogosDeLaObra, equiposDeOtraObra } from './catalogos';
 import { diaDelMensaje, empresaDelMensaje, obraDelMensaje } from './obra';
 
 const COLUMNAS_DE_LA_FILA = {
@@ -372,6 +372,10 @@ export async function leerDetalle(
         ? faltasDelReporte(reporte, {
             hoy: fechaDeJornada(),
             claseDeMedidor: (vehiculoId) => claseDe.get(vehiculoId) ?? 'horometro',
+            deOtraObra: await equiposDeOtraObra(
+              obraId,
+              [...reporte.maquinaria, ...(reporte.mantenimientos ?? [])].map((m) => m.vehiculoId),
+            ),
             almacen: { materiales: opciones.almacen },
             actividades: catalogos.actividades,
           })

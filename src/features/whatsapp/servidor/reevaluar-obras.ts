@@ -13,12 +13,12 @@ import type { VehiculoConocido } from '@/shared/rules/whatsapp';
 
 import type { Actor } from './actor';
 import { dejarSinConfirmar, resolverApartado } from './apartados';
-import { completarRenglonDeObra } from './completar-de-obra';
+import { completarRenglonDeObra, type RenglonDeObra } from './completar-de-obra';
 import { enProceso } from './obra';
 import { sinConfirmarDeLasAbiertas } from './por-confirmar';
 
-/** Devuelve cuántos renglones quedaron confirmados. Los de una obra van uno tras otro. */
-export async function reevaluarDeObras(actor: Actor, equipos: readonly VehiculoConocido[]): Promise<number> {
+/** Lo que está sin confirmar en las bitácoras abiertas y ahora sí se reconoce. No escribe nada. */
+export async function porCorregirEnObras(equipos: readonly VehiculoConocido[]) {
   const porCorregir = (await sinConfirmarDeLasAbiertas()).flatMap(({ obraId, fecha, renglones }) =>
     renglones.flatMap((renglon) => {
       const vehiculoId = equipoQueAhoraSeReconoceEnObra(renglon, equipos, obraId);
@@ -28,27 +28,47 @@ export async function reevaluarDeObras(actor: Actor, equipos: readonly VehiculoC
     }),
   );
   const esperan = await enProceso(porCorregir.map((r) => r.renglon.mensajeId));
+  return porCorregir.filter((r) => !esperan.has(r.renglon.mensajeId));
+}
+
+type PorCorregir = Awaited<ReturnType<typeof porCorregirEnObras>>[number];
+
+/** El renglón con el equipo que ahora se reconoce, como lo piden `mirarRenglonDeObra` y `completarRenglonDeObra`. */
+export function conSuEquipo({ obraId, fecha, renglon, seccion, numero, vehiculoId }: PorCorregir, actor: Actor): RenglonDeObra {
+  return {
+    mensajeId: renglon.mensajeId,
+    obraId,
+    fecha,
+    seccion,
+    renglon: numero,
+    guardado: renglon.datos,
+    correccion: { vehiculoId, ...(renglon.datos?.conflicto === true ? { conflicto: false } : {}) },
+    enBitacora: true,
+    // Lo que hubieran decidido fue sin saber qué equipo era: si repite a otro, se pregunta.
+    repetido: null,
+    autorNombre: renglon.reportadoPor,
+    enviadoEn: new Date(renglon.enviadoEn),
+    actor,
+  };
+}
+
+/**
+ * Devuelve cuántos renglones quedaron confirmados. Los de una obra van uno tras otro. `entra` deja por
+ * fuera los de algunos mensajes (061/RF-57).
+ */
+export async function reevaluarDeObras(
+  actor: Actor,
+  equipos: readonly VehiculoConocido[],
+  entra: (mensajeId: string) => boolean = () => true,
+): Promise<number> {
+  const porCorregir = (await porCorregirEnObras(equipos)).filter((r) => entra(r.renglon.mensajeId));
 
   const deLaObra = async (suyos: typeof porCorregir): Promise<number> => {
     let confirmados = 0;
-    for (const { obraId, fecha, renglon, seccion, numero, vehiculoId } of suyos) {
-      if (esperan.has(renglon.mensajeId)) continue;
+    for (const uno of suyos) {
+      const { renglon } = uno;
       try {
-        const hecho = await completarRenglonDeObra({
-          mensajeId: renglon.mensajeId,
-          obraId,
-          fecha,
-          seccion,
-          renglon: numero,
-          guardado: renglon.datos,
-          correccion: { vehiculoId, ...(renglon.datos?.conflicto === true ? { conflicto: false } : {}) },
-          enBitacora: true,
-          // Lo que hubieran decidido fue sin saber qué equipo era: si repite a otro, se pregunta.
-          repetido: null,
-          autorNombre: renglon.reportadoPor,
-          enviadoEn: new Date(renglon.enviadoEn),
-          actor,
-        });
+        const hecho = await completarRenglonDeObra(conSuEquipo(uno, actor));
         if ('falta' in hecho) await dejarSinConfirmar(actor, renglon.id, hecho.falta);
         else if ('guardado' in hecho && (await resolverApartado(actor, renglon.id, 'guardada'))) confirmados++;
       } catch (fallo) {

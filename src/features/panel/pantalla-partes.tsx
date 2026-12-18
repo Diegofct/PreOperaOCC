@@ -90,11 +90,13 @@ import {
   type CatalogoDeActividades,
 } from "@/shared/rules/actividades-de-obra";
 import { identificacionDeFila } from "@/shared/rules/vehiculos";
+import { escritoDistinto } from "@/shared/rules/whatsapp";
 import { leerLectura, mostrarLectura } from "@/shared/rules/lecturas";
 import { alcanza } from "@/shared/rules/permisos";
 import { lecturaDelApartadoDeObra, NOMBRE_DE_SECCION_DE_OBRA } from "@/shared/rules/apartados-de-obra";
 import { avisoDeFilaRepetida } from "@/shared/rules/completar-de-obra";
 import { avisoDeSinConfirmar, type RenglonDelDiaSinConfirmar } from "@/shared/rules/por-confirmar";
+import type { SegundoDelDia } from "@/shared/rules/segundo-reporte";
 import { seOfreceEnSelectores } from "@/shared/rules/ficha";
 import {
   bloqueosDelCierre,
@@ -108,6 +110,7 @@ import {
   seccionesDelParte,
   textoSinRegistro,
   TITULO_DE_SECCION,
+  TITULO_DE_LOS_SEGUNDOS,
   TITULO_DEL_ANEXO,
   type IdDeSeccion,
   type CampoDeActividad,
@@ -121,6 +124,8 @@ import { useObraDeLaRuta } from "@/features/empresas/contexto-empresa";
 import { useAvisos } from './avisos';
 import { AccionesPorConfirmar } from "./whatsapp/acciones-por-confirmar";
 import { RenglonesPorConfirmar, type LecturaDeRenglon } from "./whatsapp/renglon-por-confirmar";
+import { DecisionesDeSegundo } from "./whatsapp/decisiones-de-segundo";
+import { SegundoReporte } from "./whatsapp/segundo-reporte";
 import { api, ErrorApi, mensajeDe } from "./cliente-api";
 import {
   Acciones,
@@ -543,6 +548,12 @@ export default function PantallaPartes() {
    * entrada por algo escrito y sin guardar sería decir que está lista cuando
    * todavía se pierde al cerrar el navegador.
    */
+  // Spec 061: los segundos reportes van aparte, y sus renglones no salen también en las secciones.
+  // Los que llegaron con el día cerrado se leen en el anexo.
+  const segundosDelDia = (parte?.segundos ?? []).filter((s) => parte?.sinConfirmar.some((r) => s.renglones.includes(r.id)));
+  const segundosDelAnexo = (parte?.segundos ?? []).filter((s) => parte?.anexo.some((r) => s.renglones.includes(r.id)));
+  const deSegundos = new Set((parte?.segundos ?? []).flatMap((s) => s.renglones));
+
   const secciones = seccionesDelParte({
     maquinaria: parte?.maquinaria.length ?? 0,
     personal: parte?.personal.length ?? 0,
@@ -568,6 +579,7 @@ export default function PantallaPartes() {
     anulado,
     // Spec 060: una sección con solo renglones sin confirmar no está vacía.
     sinConfirmar: parte?.sinConfirmar,
+    segundos: segundosDelDia.length,
     anexo: parte?.anexo.length,
     // Solo hay sección de cantera con una bitácora en pantalla, y solo si la obra la
     // lleva o si la bitácora ya fijó sus viajes (spec 017, RF-12).
@@ -616,17 +628,45 @@ export default function PantallaPartes() {
    * Completar un renglón le añade una fila a su sección **en el servidor**, y cada sección guarda
    * entera la lista que tiene en pantalla: sin volver a montarla, el siguiente «Guardar» borraría lo
    * recién confirmado. Se monta cuando llega el día con esa fila, y solo esa sección, para no
-   * perder lo que se esté escribiendo en las demás.
+   * perder lo que se esté escribiendo en las demás. Un segundo reporte puede cambiarlas todas (061).
    */
   const [vueltas, setVueltas] = useState<Partial<Record<IdDeSeccion, number>>>({});
-  const [porMontar, setPorMontar] = useState<{ id: IdDeSeccion; antes: ParteFila } | null>(null);
+  const [porMontar, setPorMontar] = useState<{ ids: readonly IdDeSeccion[]; antes: ParteFila } | null>(null);
   if (porMontar && parte && parte !== porMontar.antes) {
     setPorMontar(null);
-    setVueltas((v) => ({ ...v, [porMontar.id]: (v[porMontar.id] ?? 0) + 1 }));
+    setVueltas((v) => ({ ...v, ...Object.fromEntries(porMontar.ids.map((id) => [id, (v[id] ?? 0) + 1])) }));
   }
 
   const apartadosDe = (id: IdDeSeccion) =>
-    (parte?.sinConfirmar ?? []).filter((r) => seccionDelApartadoDeObra(r.seccion) === id);
+    (parte?.sinConfirmar ?? []).filter((r) => !deSegundos.has(r.id) && seccionDelApartadoDeObra(r.seccion) === id);
+  /** Cada segundo reporte, con los renglones suyos que estén en esa lista (spec 061). */
+  const losSegundos = (lista: readonly SegundoDelDia[], renglones: readonly RenglonDelDiaSinConfirmar[], titulo?: string) =>
+    parte
+      ? lista.map((s) => (
+          <SegundoReporte
+            key={s.id}
+            segundo={s}
+            renglones={renglones.filter((r) => s.renglones.includes(r.id))}
+            fecha={parte.fecha}
+            leer={leerApartado}
+            titulo={titulo}
+            decisiones={
+              puedeAtender ? (
+                <DecisionesDeSegundo
+                  segundo={s}
+                  fecha={parte.fecha}
+                  alDecidir={() => {
+                    setPorMontar({ ids: [...SECCIONES_QUE_SE_MONTAN, "notas"], antes: parte });
+                    if (muestraCantera) cantera.recargar();
+                    seccionDeFotos.recargar();
+                    dia.recargar();
+                  }}
+                />
+              ) : null
+            }
+          />
+        ))
+      : null;
   const porConfirmar = (id: IdDeSeccion, nota?: string) =>
     parte ? (
       <RenglonesPorConfirmar
@@ -652,7 +692,7 @@ export default function PantallaPartes() {
                   titulo={lectura.titulo}
                   fecha={parte.fecha}
                   alCambiar={(guardado) => {
-                    if (guardado) setPorMontar({ id, antes: parte });
+                    if (guardado) setPorMontar({ ids: [id], antes: parte });
                     if (guardado && id === "cantera") cantera.recargar();
                     dia.recargar();
                   }}
@@ -793,6 +833,14 @@ export default function PantallaPartes() {
           }
         >
           <MarcoDeSecciones>
+          {segundosDelDia.length > 0 ? (
+            <SeccionEnMarco id="segundos" titulo={TITULO_DE_LOS_SEGUNDOS} alMedir={salto.alMedirBanda}>
+              <Aviso tono="info">
+                Este día ya tenía su reporte. Nada de lo que sigue cambia la bitácora mientras no se decida qué hacer con él.
+              </Aviso>
+              {losSegundos(segundosDelDia, parte.sinConfirmar)}
+            </SeccionEnMarco>
+          ) : null}
           <SeccionMaquinaria
             key={`maquinaria-${parte.id}-${vueltas.maquinaria ?? 0}`}
             sinConfirmar={porConfirmar('maquinaria')}
@@ -889,12 +937,16 @@ export default function PantallaPartes() {
           />
           {parte.anexo.length > 0 ? (
             <SeccionEnMarco id="anexo" titulo={TITULO_DEL_ANEXO} alMedir={salto.alMedirBanda}>
+              <Ayuda>Esto no es parte de la bitácora cerrada ni la cambia.</Ayuda>
+              {segundosDelAnexo.length > 0 && !anulado ? (
+                <Ayuda>Para decidir qué hacer con un segundo reporte hay que anular la bitácora y abrir otra.</Ayuda>
+              ) : null}
+              {losSegundos(segundosDelAnexo, parte.anexo, TITULO_DE_LOS_SEGUNDOS)}
               <RenglonesPorConfirmar
                 anexo
-                renglones={parte.anexo}
+                renglones={parte.anexo.filter((r) => !deSegundos.has(r.id))}
                 fecha={parte.fecha}
                 leer={leerApartado}
-                nota="Esto no es parte de la bitácora cerrada ni la cambia."
               />
             </SeccionEnMarco>
           ) : null}
@@ -1152,6 +1204,12 @@ function MarcaWhatsapp({ origen }: { origen?: OrigenWhatsapp }) {
   return <Etiqueta tono="neutro">Desde WhatsApp</Etiqueta>;
 }
 
+/** El nombre del mensaje, si no era la placa completa (061/RF-36): quien revisa nota si era otra máquina. */
+function ComoLaEscribieron({ maquina }: { maquina?: { codigo: string } }) {
+  const escrito = maquina ? escritoDistinto(origenDe(maquina)?.escrito, maquina.codigo) : null;
+  return escrito ? <Text style={estilos.apoyo}>{`Escribieron «${escrito}»`}</Text> : null;
+}
+
 /** El `origen` de una fila guardada, si lo tiene: los materiales anteriores no. */
 function origenDe(fila: object | undefined): OrigenWhatsapp | undefined {
   return fila && "origen" in fila ? (fila.origen as OrigenWhatsapp | undefined) : undefined;
@@ -1313,6 +1371,7 @@ function SeccionMaquinaria({
                     <MarcaWhatsapp
                       origen={origenDe(parte.maquinaria.find((m) => m.vehiculoId === fila.vehiculoId))}
                     />
+                    <ComoLaEscribieron maquina={parte.maquinaria.find((m) => m.vehiculoId === fila.vehiculoId)} />
                   </>
                 }
                 final={

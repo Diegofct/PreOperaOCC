@@ -171,6 +171,13 @@ function dondeQuedo(p: PropuestaFila): { renglones: string[]; enlace: Enlace | n
         enlace: viajes ? { titulo: 'Ver viajes', ruta: enLaObra('cantera') } : null,
       };
     case 'guardado':
+      // Solo queda en el historial (061/RF-61).
+      if (r.identico) {
+        return {
+          renglones: [`Dice lo mismo que otro reporte del ${p.fechaHecho ?? 'mismo día'}: no se guardó otra vez`],
+          enlace: { titulo: 'Ver bitácora', ruta: enLaObra('bitacoras') },
+        };
+      }
       if (r.modulo === 'cantera') {
         return {
           renglones: [`Control Cantera: ${cuenta(viajes, 'viaje', 'viajes')}`, ...extra],

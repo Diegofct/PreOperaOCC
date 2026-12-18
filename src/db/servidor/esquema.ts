@@ -85,6 +85,7 @@ import { IDS_DE_ESTADOS_DE_PAGO } from '../../shared/rules/pagos';
 import { PASOS_DE_LA_CADENA } from '../../shared/rules/requisiciones';
 import { ESTADOS_CERRADOS_OCC, IDS_DE_ESTADOS_DE_REQUISICION_OCC } from '../../shared/rules/requisicion-occ';
 import type { PropuestaDeRequisicionOcc } from '../../shared/rules/requisicion-occ-ia';
+import type { DecisionDeSegundo } from '../../shared/rules/segundo-reporte';
 import type {
   AclaracionDelAsistente,
   AdjuntoGuardado,
@@ -1545,6 +1546,13 @@ export const whatsappMensajes = pgTable(
     intentos: integer('intentos').notNull().default(0),
     errorProceso: text('error_proceso'),
     resultado: jsonb('resultado').$type<Record<string, unknown>>(),
+    /*
+     * Spec 061: el segundo reporte de un día. `segundo_de` es el primero, y con valor el mensaje
+     * espera una decisión; al decidir vuelve a nula. La historia guarda cada decisión, con quién y
+     * cuándo (RF-24, RF-25), y la última manda si el mensaje se vuelve a leer.
+     */
+    segundoDe: text('segundo_de').references((): AnyPgColumn => whatsappMensajes.id),
+    decisionesDeSegundo: jsonb('decisiones_de_segundo').$type<DecisionDeSegundo[]>(),
     actualizadoEn: actualizadoEn(),
   },
   (t) => [

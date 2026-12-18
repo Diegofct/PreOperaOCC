@@ -10,6 +10,7 @@ import { filtroDeObra, veTodasLasObras } from '@/features/servidor/alcance';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { errorDePeticion, ok, responder } from '@/features/servidor/respuestas';
 import { sinConfirmarDeObra, traerElAnexo } from '@/features/whatsapp/servidor/por-confirmar';
+import { segundosDeLaBitacora } from '@/features/whatsapp/servidor/segundo-reporte';
 import { fechaDeJornada } from '@/shared/rules/jornada';
 
 /**
@@ -76,14 +77,19 @@ export async function GET(peticion: Request) {
     const firma = await firmasConAcceso(filas.map((f) => f.anuladoPor));
 
     const partes = await Promise.all(
-      filas.map(async ({ anuladoPor, ...fila }) => ({
-        ...fila,
-        anuladoPorNombre: firma(anuladoPor, fila.anuladoEn),
-        lecturasAnteriores:
-          fila.cerradoEn || fila.anuladoEn ? {} : await lecturasAnteriores(fila.obraId, fila.fecha),
+      filas.map(async ({ anuladoPor, ...fila }) => {
         // Lo de WhatsApp sin confirmar, y lo que llegó después del cierre (spec 060).
-        ...(await sinConfirmarDeObra(fila)),
-      })),
+        const porConfirmar = await sinConfirmarDeObra(fila);
+        return {
+          ...fila,
+          anuladoPorNombre: firma(anuladoPor, fila.anuladoEn),
+          lecturasAnteriores:
+            fila.cerradoEn || fila.anuladoEn ? {} : await lecturasAnteriores(fila.obraId, fila.fecha),
+          ...porConfirmar,
+          // Una anulada ya no se decide (spec 061).
+          segundos: fila.anuladoEn ? [] : await segundosDeLaBitacora(porConfirmar),
+        };
+      }),
     );
 
     return ok({ fecha, partes });

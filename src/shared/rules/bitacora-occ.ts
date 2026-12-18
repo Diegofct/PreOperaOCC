@@ -1003,7 +1003,7 @@ export function equipoQueAhoraSeReconoce(
   const { vehiculoId, como } = reconocerEquipoDeEmpresa(datos.escrito, vehiculos);
   if (!vehiculoId) return null;
   const candidatos = candidatosDe(datos);
-  const loDiceElNombre = como === 'placa' || como === 'nombre_whatsapp';
+  const loDiceElNombre = como === 'placa' || como === 'placa_incompleta' || como === 'nombre_whatsapp';
   return loDiceElNombre || candidatos.length === 0 || candidatos.includes(vehiculoId) ? vehiculoId : null;
 }
 

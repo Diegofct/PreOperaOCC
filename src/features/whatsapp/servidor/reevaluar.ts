@@ -73,12 +73,8 @@ export async function recordarNombre(datos: {
   return guardado ? nombre : null;
 }
 
-/**
- * Corrige lo que está sin confirmar en las bitácoras abiertas de una empresa y ahora sí se
- * reconoce (RF-39, RF-44). Devuelve cuántos renglones quedaron confirmados. `actor` es quien
- * identificó el nombre o guardó el equipo, y queda como quien los identificó (RF-45).
- */
-export async function reevaluarDeEmpresa(empresaId: EmpresaId, actor: Actor): Promise<number> {
+/** Lo que está sin confirmar en las bitácoras abiertas de una empresa y ahora sí se reconoce, por día. No escribe nada. */
+export async function porCorregirEnEmpresa(empresaId: EmpresaId, equipos: readonly VehiculoConocido[]) {
   const dias = await baseServidor()
     .select({
       fecha: bitacorasEmpresa.fecha,
@@ -89,23 +85,38 @@ export async function reevaluarDeEmpresa(empresaId: EmpresaId, actor: Actor): Pr
     })
     .from(bitacorasEmpresa)
     .where(and(eq(bitacorasEmpresa.empresaId, empresaId), isNull(bitacorasEmpresa.anuladoEn), isNull(bitacorasEmpresa.cerradoEn)));
-  const [equipos, apartados] = await Promise.all([equiposConocidos(), sinConfirmarDeEmpresa(empresaId, dias)]);
-
-  const porDia = dias
-    .map((dia) => ({
-      fecha: dia.fecha,
-      renglones: apartados.get(dia.fecha)!.sinConfirmar.flatMap((renglon) => {
-        const vehiculoId = equipoQueAhoraSeReconoce(renglon, equipos);
-        return vehiculoId ? [{ renglon, vehiculoId }] : [];
-      }),
-    }))
-    .filter((dia) => dia.renglones.length > 0);
+  const apartados = await sinConfirmarDeEmpresa(empresaId, dias);
+  const porDia = dias.map((dia) => ({
+    fecha: dia.fecha,
+    renglones: apartados.get(dia.fecha)!.sinConfirmar.flatMap((renglon) => {
+      const vehiculoId = equipoQueAhoraSeReconoce(renglon, equipos);
+      return vehiculoId ? [{ renglon, vehiculoId }] : [];
+    }),
+  }));
   const esperan = await enProceso(porDia.flatMap((dia) => dia.renglones.map((r) => r.renglon.mensajeId)));
+  return porDia
+    .map((dia) => ({ ...dia, renglones: dia.renglones.filter((r) => !esperan.has(r.renglon.mensajeId)) }))
+    .filter((dia) => dia.renglones.length > 0);
+}
+
+/**
+ * Corrige lo que está sin confirmar en las bitácoras abiertas de una empresa y ahora sí se
+ * reconoce (RF-39, RF-44). Devuelve cuántos renglones quedaron confirmados. `actor` es quien
+ * identificó el nombre o guardó el equipo, y queda como quien los identificó (RF-45). `entra` deja por
+ * fuera los de algunos mensajes (061/RF-57).
+ */
+export async function reevaluarDeEmpresa(
+  empresaId: EmpresaId,
+  actor: Actor,
+  entra: (mensajeId: string) => boolean = () => true,
+): Promise<number> {
+  const equipos = await equiposConocidos();
+  const porDia = await porCorregirEnEmpresa(empresaId, equipos);
 
   const delDia = async ({ fecha, renglones }: (typeof porDia)[number]): Promise<number> => {
     let confirmados = 0;
     for (const { renglon, vehiculoId } of renglones) {
-      if (esperan.has(renglon.mensajeId)) continue;
+      if (!entra(renglon.mensajeId)) continue;
       try {
         const hecho = await corregir({ empresaId, fecha, renglon, vehiculoId, equipos, actor });
         if (hecho === 'cerrada') return confirmados;

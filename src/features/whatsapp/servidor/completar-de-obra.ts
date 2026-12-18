@@ -114,7 +114,13 @@ async function faltasDelRenglon(d: RenglonDeObra, reporte: ReporteDelDia): Promi
       return seccion === 'viajes' ? faltasDelViaje(d, reporte, sinCatalogo()) : suyas(await faltasDelAlmacen(reporte, obraId));
     }
     case 'mantenimientos':
-      return sinCatalogo();
+      return suyas(
+        faltasDelReporte(reporte, {
+          hoy,
+          claseDeMedidor: () => 'horometro',
+          deOtraObra: await equiposDeOtraObra(obraId, (reporte.mantenimientos ?? []).map((m) => m.vehiculoId)),
+        }),
+      );
     default: {
       const catalogos = await catalogosDeLaObra(obraId, [fecha]);
       return suyas(

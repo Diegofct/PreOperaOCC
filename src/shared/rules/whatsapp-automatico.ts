@@ -674,9 +674,6 @@ export function separarRenglones(
  * el caso. Suele ser un plan o un error al escribir la fecha, así que **nada** de él se
  * confirma: cada renglón queda «por revisar» en el día del envío, sin registrar personas,
  * máquinas, viajes ni mantenimientos. Quien llama no debe pasarlo por lo que crea.
- *
- * Las notas van en su propio renglón: muchas veces el plan es solo un texto, y sin él el
- * mensaje no se vería en ningún lado. `resumen` es lo que se muestra si no trae nada más.
  */
 export function reporteDeUnDiaPosterior(
   reporte: ReporteDelDia,
@@ -684,7 +681,17 @@ export function reporteDeUnDiaPosterior(
   resumen: string,
 ): RenglonApartado[] | null {
   if (!reporte.fecha || reporte.fecha <= diaDeEnvio) return null;
-  const motivo = motivoDeFechaPosterior(reporte.fecha, diaDeEnvio);
+  return todoPorRevisar(reporte, motivoDeFechaPosterior(reporte.fecha, diaDeEnvio), resumen);
+}
+
+/**
+ * Cada renglón de un reporte, «por revisar» con el mismo motivo: nada de él se confirma mientras una
+ * persona no lo mire. Es lo del reporte de un día posterior y lo del segundo reporte de un día (061/RF-1).
+ *
+ * Las notas van en su propio renglón: muchas veces el mensaje es solo un texto, y sin él no se vería en
+ * ningún lado. `resumen` es lo que se muestra si no trae nada más.
+ */
+export function todoPorRevisar(reporte: ReporteDelDia, motivo: string, resumen: string): RenglonApartado[] {
   const apartado = (seccion: string, renglon: number, datos: unknown): RenglonApartado => ({
     seccion,
     renglon,
@@ -743,14 +750,17 @@ export function conCandidatosDeMaquina(
   vehiculos: readonly VehiculoConocido[],
   obraId: string,
 ): RenglonApartado[] {
+  // Los de otra obra no: no se pueden elegir en esta.
+  const deLaObra = vehiculos.filter((v) => v.obraId === null || v.obraId === obraId);
   return excepciones.map((e) => {
     if (e.seccion !== 'maquinaria' || e.renglon === null) return e;
     const maquina = e.datos as ReporteDelDia['maquinaria'][number];
     let candidatos: string[] = [];
     if (!maquina.vehiculoId) {
-      const r = reconocerMaquina(maquina.escrito, vehiculos, obraId, { marca: maquina.marcaEscrita });
+      const r = reconocerMaquina(maquina.escrito, deLaObra, obraId, { marca: maquina.marcaEscrita });
       candidatos = r.id ? [r.id] : r.candidatos;
-    } else if (e.clase === 'posible_repetido') {
+    } else if (e.clase === 'posible_repetido' || (maquina.medidorInicial === null && maquina.medidorFinal === null)) {
+      // Sin lectura, lo más probable es que su fila venga en otro reporte del día (061/RF-44).
       candidatos = [maquina.vehiculoId];
     }
     return candidatos.length > 0 ? { ...e, datos: { ...maquina, candidatos } } : e;
