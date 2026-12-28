@@ -1,6 +1,7 @@
 import { reportesEsperadosDeEmpresaPedido, reportesEsperadosPedido } from '@/features/panel/contratos';
+import { jsonDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirAdmin, requerirPermiso, requerirSesion } from '@/features/servidor/guardia';
-import { cuerpoJson, ok, responder } from '@/features/servidor/respuestas';
+import { CuerpoNoJson, ok, responder } from '@/features/servidor/respuestas';
 import { guardarEsperadosDeEmpresa, leerEsperadosDeEmpresa } from '@/features/whatsapp/servidor/dias-empresa';
 import { guardarEsperados, leerEsperados } from '@/features/whatsapp/servidor/estado-dias';
 
@@ -38,18 +39,20 @@ export async function GET(peticion: Request) {
 
 export async function PUT(peticion: Request) {
   return responder(async () => {
-    const cuerpo = (await peticion.clone().json().catch(() => null)) as { empresaId?: unknown } | null;
+    // Se lee una sola vez: de lo que trae depende qué permiso se pide.
+    const cuerpo = await jsonDelCuerpo(peticion);
     if (cuerpo && typeof cuerpo === 'object' && 'empresaId' in cuerpo) {
       const deEmpresa = await requerirSesion(peticion);
       if (deEmpresa instanceof Response) return deEmpresa;
-      const lista = await guardarEsperadosDeEmpresa(deEmpresa, await cuerpoJson(peticion, reportesEsperadosDeEmpresaPedido));
+      const lista = await guardarEsperadosDeEmpresa(deEmpresa, reportesEsperadosDeEmpresaPedido.parse(cuerpo));
       return lista instanceof Response ? lista : ok(lista);
     }
 
     const sesion = await requerirAdmin(peticion);
     if (sesion instanceof Response) return sesion;
 
-    const lista = await guardarEsperados(sesion, await cuerpoJson(peticion, reportesEsperadosPedido));
+    if (cuerpo === undefined) throw new CuerpoNoJson();
+    const lista = await guardarEsperados(sesion, reportesEsperadosPedido.parse(cuerpo));
     return lista instanceof Response ? lista : ok(lista);
   });
 }

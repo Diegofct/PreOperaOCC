@@ -7,6 +7,7 @@ import { firmasConAcceso } from '@/features/auth/servidor/accesos';
 import { lecturasAnteriores } from '@/features/bitacoras/servidor/lecturas';
 import { fechaDeJornadaZod } from '@/features/panel/contratos';
 import { filtroDeObra, veTodasLasObras } from '@/features/servidor/alcance';
+import { jsonDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { errorDePeticion, ok, responder } from '@/features/servidor/respuestas';
 import { sinConfirmarDeObra, traerElAnexo } from '@/features/whatsapp/servidor/por-confirmar';
@@ -101,7 +102,7 @@ export async function POST(peticion: Request) {
     const sesion = await requerirPermiso(peticion, 'bitacoras', 'escribir');
     if (sesion instanceof Response) return sesion;
 
-    const cuerpo = (await peticion.json().catch(() => ({}))) as {
+    const cuerpo = ((await jsonDelCuerpo(peticion)) ?? {}) as {
       fecha?: unknown;
       obraId?: unknown;
     };

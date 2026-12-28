@@ -1,5 +1,6 @@
 import { copiaDePlanificacion } from '@/features/panel/planificacion';
 import { copiarVigente } from '@/features/planificacion/servidor/borradores';
+import { textoDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { errorDePeticion, errorDeValidacion, ok, responder } from '@/features/servidor/respuestas';
 
@@ -18,7 +19,7 @@ export async function POST(peticion: Request, { id }: { id: string }) {
     if (sesion instanceof Response) return sesion;
 
     let cuerpo: unknown = {};
-    const texto = await peticion.text();
+    const texto = await textoDelCuerpo(peticion);
     if (texto.trim() !== '') {
       try {
         cuerpo = JSON.parse(texto);

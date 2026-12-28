@@ -29,6 +29,16 @@ services:
     # un reinicio no se lo devuelve encendido a la espalda.
     restart: unless-stopped
 
+    # Lo más que puede usar de memoria (spec 062, RF-57). El VPS se comparte con
+    # LicitApp: sin tope, un problema de aquí le quitaría la memoria al vecino. En
+    # uso normal gasta unos 200 MB. Al agotarla, el sistema mata el proceso y
+    # `restart` lo levanta de nuevo (RF-58); lo que estuviera en curso se corta.
+    #
+    # Los dos valores van juntos: con solo `mem_limit`, Docker deja usar otro
+    # tanto del disco como memoria, y el tope real serían 4 GB, y muy lentos.
+    mem_limit: 2g
+    memswap_limit: 2g
+
     # **Solo en el bucle local.** Publicado en todas las interfaces, el panel
     # quedaría accesible por `http://IP:puerto` saltándose el cifrado y el proxy,
     # que es justo lo que prohíbe RF-2. La única puerta es el proxy del VPS.

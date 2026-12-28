@@ -13,6 +13,7 @@
  */
 import type { MensajeDelAsistente } from '@/features/panel/contratos';
 import { PIE_PARA_IMPRIMIR } from '@/features/panel/pie-para-imprimir';
+import { BOTON_DE_IMPRIMIR } from '@/features/panel/boton-de-imprimir';
 import { MARCA } from '@/shared/catalogos/marca';
 import { LEYENDA_DEL_ARCHIVO } from '@/shared/rules/archivos-del-asistente';
 
@@ -105,7 +106,7 @@ export function paginaDeLaRespuesta(datos: {
   @media print { .acciones { display: none; } }${PIE_PARA_IMPRIMIR.css}
 </style></head>
 <body>
-<div class="acciones"><button onclick="window.print()">Imprimir o guardar como PDF</button></div>
+${BOTON_DE_IMPRIMIR}
 <h1>Asistente · ${MARCA.sistema}</h1>
 <dl class="datos">
   <dt>Obra</dt><dd>${escapar(obra)}</dd>

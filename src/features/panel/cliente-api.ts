@@ -126,6 +126,7 @@ import type {
   FotosDelDiaFila,
   ClaveNueva,
   ClaveTemporalFila,
+  CelularFila,
   CodigosFila,
   ConsultaDeEnsayos,
   ConsultaDeEnsayosDeObra,
@@ -490,6 +491,11 @@ export const api = {
     /** Los dos códigos de un operador. También se leen una sola vez. */
     generarCodigos: (id: string) =>
       panelEnviar<CodigosFila>(`/personas/${id}/activacion`, 'POST'),
+    /** Los celulares que siguen con acceso (spec 062, RF-66). */
+    celulares: (id: string) => panel<CelularFila[]>(`/personas/${id}/celulares`),
+    /** Corta uno solo; los demás de esa persona siguen (RF-68, RF-69). */
+    darDeBajaCelular: (id: string, celularId: string) =>
+      panelEnviar<{ id: string }>(`/personas/${id}/celulares/${celularId}`, 'DELETE'),
   },
 
   vehiculos: {

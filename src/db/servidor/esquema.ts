@@ -3990,9 +3990,19 @@ export const dispositivos = pgTable(
      * cookie del panel.
      */
     hashRefresh: text('hash_refresh'),
+    /**
+     * SHA-256 del refresh token que se acaba de reemplazar (spec 062, D1).
+     *
+     * Si la señal se corta mientras el teléfono renueva, la respuesta se pierde
+     * y él se queda con el anterior. Por eso sigue sirviendo hasta que el equipo
+     * use el nuevo, y en ese momento vuelve a quedar nulo.
+     */
+    hashRefreshAnterior: text('hash_refresh_anterior'),
     altaEn: creadoEn(),
     ultimaVistaEn: timestamp('ultima_vista_en', { withTimezone: true, mode: 'date' }),
     revocadoEn: timestamp('revocado_en', { withTimezone: true, mode: 'date' }),
+    /** Quién dio de baja el equipo. Nulo en las bajas anteriores a la spec 062. */
+    revocadoPor: text('revocado_por').references(() => usuarios.id),
   },
   (t) => [index('ix_dispositivos_usuario').on(t.usuarioId, t.revocadoEn)],
 );

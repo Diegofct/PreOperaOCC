@@ -4,6 +4,7 @@ import { baseServidor } from '@/db/servidor/cliente';
 import {
   almacenImportaciones,
   asistenteConversaciones,
+  asistenteMensajes,
   bitacoras,
   contratos,
   driveArchivos,
@@ -18,13 +19,14 @@ import {
 import { adjuntoDelCorreoAlAlcance } from '@/features/correo/servidor/buzones';
 import { archivoGeneradoAlAlcance } from '@/features/asistente/servidor/conversaciones';
 import { disposicionDelArchivo, documentoAlAlcance } from '@/features/documentos/servidor/documentos';
-import { leer } from '@/features/media/servidor/almacen';
+import { extensionConocida, leer } from '@/features/media/servidor/almacen';
 import { alcanzaLaImagen, alcanzaLaObra, esDeSusObras, veTodasLasObras } from '@/features/servidor/alcance';
 import { modulosDeLaObra } from '@/features/servidor/modulos-de-obra';
 import { requerirSesion, type PersonaEnSesion } from '@/features/servidor/guardia';
 import { errorDePeticion, noEncontrado, responder } from '@/features/servidor/respuestas';
 import { planillaImportadaAlAlcance } from '@/features/requisiciones/servidor/importar-obra';
 import { obraDeUnMensaje } from '@/features/whatsapp/servidor/obra';
+import { entregaDelArchivo, nombreParaGuardar } from '@/shared/rules/entrega-de-archivos';
 import { alcanza, type ModuloConPermiso } from '@/shared/rules/permisos';
 import { veRequisicionesOcc } from '@/shared/rules/requisicion-occ';
 
@@ -45,6 +47,12 @@ import { veRequisicionesOcc } from '@/shared/rules/requisicion-occ';
  * Los documentos de Elemental, OCC, Geolab y las obras (spec 034) salen con su nombre
  * original: para abrirlos en otra pestaña (RF-35) o, con `?descargar=1`, para guardarlos
  * (RF-36).
+ *
+ * **El tipo con que llegó el archivo no se le repite al navegador** (spec 062, RF-40 a RF-47). Lo
+ * declara quien lo mandó, y un correo o un WhatsApp con una página web dentro se abriría como
+ * página del panel, con la sesión de quien le dio clic. Decide `entregaDelArchivo`: PDF, imagen,
+ * audio y video se muestran; todo lo demás se descarga. Va aquí, a la salida, y no al recibirlo,
+ * para que valga también para lo guardado antes y para quien abra la dirección directa.
  */
 export async function GET(peticion: Request, { id }: { id: string }) {
   return responder(async () => {
@@ -73,7 +81,7 @@ export async function GET(peticion: Request, { id }: { id: string }) {
     // teléfono lo tiene en la cola esperando una WiFi. No es un error.
     if (!fila?.claveR2) return noEncontrado('esa imagen');
 
-    /** Solo los documentos (spec 034) llevan nombre: lo demás son fotos sin él. */
+    /** El nombre original, si se guardó. Las fotos y lo que llega por WhatsApp no lo tienen. */
     let nombreArchivo: string | null = null;
     /** Spec 040: un archivo del asistente se descarga siempre, y no se guarda en caché (vence). */
     let generado = false;
@@ -92,6 +100,7 @@ export async function GET(peticion: Request, { id }: { id: string }) {
     } else if (fila.duenoTipo === 'asistente') {
       // Spec 028, RF-40 y RF-71: un adjunto al asistente lo ve solo quien hizo la pregunta.
       if (!(await esSuConversacion(sesion, fila.duenoId))) return noEncontrado('esa imagen');
+      nombreArchivo = await nombreDelAdjunto(fila.duenoId, id);
     } else if (fila.duenoTipo === 'repositorio') {
       // Spec 034, RF-35, RF-51: el de su empresa u obra, con las reglas de su lugar.
       const documento = await documentoAlAlcance(sesion, fila.duenoId);
@@ -123,6 +132,7 @@ export async function GET(peticion: Request, { id }: { id: string }) {
       // Spec 047, RF-15, RF-68, RF-73: el RUT, la cuenta y la planilla importada, a quien ve las
       // requisiciones de OCC; una planilla sin confirmar, solo a quien la subió.
       if (!(await alcanzaLaRequisicionOcc(sesion, fila.duenoId))) return noEncontrado('ese archivo');
+      nombreArchivo = await nombreDeLaPlanillaOcc(id);
     } else if (fila.duenoTipo === 'requisicion_obra') {
       // Spec 056, RF-7, RF-77, RF-83: la planilla importada a una requisición de obra. Confirmada, a
       // quien ve la requisición; sin confirmar, a quien la subió; nunca al Almacenista.
@@ -138,22 +148,27 @@ export async function GET(peticion: Request, { id }: { id: string }) {
     const archivo = await leer(fila.claveR2);
     if (!archivo) return noEncontrado('esa imagen');
 
+    const declarado = archivo.mime || fila.mime;
+    const entrega = entregaDelArchivo(declarado);
+    const descargar =
+      entrega.modo === 'descargar' ||
+      generado ||
+      new URL(peticion.url).searchParams.get('descargar') === '1';
+
     return new Response(archivo.contenido, {
       headers: {
-        'Content-Type': archivo.mime || fila.mime,
+        'Content-Type': entrega.tipo,
+        // Sin esto el navegador mira los bytes y puede decidir que un «PDF» es una página (RF-44).
+        'X-Content-Type-Options': 'nosniff',
         'Content-Length': String(archivo.contenido.byteLength),
         // La imagen no cambia nunca: su clave sale de un id que no se reutiliza.
         // `private` importa tanto como el tiempo — sin él, un proxy compartido
         // podría guardar el acta de un operador y servírsela a otro.
         'Cache-Control': generado ? 'private, no-store' : 'private, max-age=86400',
-        ...(nombreArchivo
-          ? {
-              'Content-Disposition': disposicionDelArchivo(
-                nombreArchivo,
-                generado || new URL(peticion.url).searchParams.get('descargar') === '1',
-              ),
-            }
-          : {}),
+        'Content-Disposition': disposicionDelArchivo(
+          nombreParaGuardar(nombreArchivo, id, extensionConocida(declarado)),
+          descargar,
+        ),
       },
     });
   });
@@ -270,6 +285,25 @@ async function esSuConversacion(sesion: PersonaEnSesion, conversacionId: string)
     .where(eq(asistenteConversaciones.id, conversacionId))
     .limit(1);
   return fila?.usuarioId === sesion.id;
+}
+
+/** El nombre con que se adjuntó a la pregunta; está en el mensaje, no en `media`. */
+async function nombreDelAdjunto(conversacionId: string, mediaId: string): Promise<string | null> {
+  const mensajes = await baseServidor()
+    .select({ adjuntos: asistenteMensajes.adjuntos })
+    .from(asistenteMensajes)
+    .where(eq(asistenteMensajes.conversacionId, conversacionId));
+  return mensajes.flatMap((m) => m.adjuntos).find((a) => a.mediaId === mediaId)?.nombre ?? null;
+}
+
+/** El de la planilla importada. El RUT, la cuenta y el comprobante se guardan sin su nombre. */
+async function nombreDeLaPlanillaOcc(mediaId: string): Promise<string | null> {
+  const [fila] = await baseServidor()
+    .select({ nombre: requisicionOccImportaciones.nombreArchivo })
+    .from(requisicionOccImportaciones)
+    .where(eq(requisicionOccImportaciones.mediaId, mediaId))
+    .limit(1);
+  return fila?.nombre ?? null;
 }
 
 /**

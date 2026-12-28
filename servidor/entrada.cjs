@@ -40,6 +40,8 @@ const path = require('node:path');
 
 const { createRequestHandler } = require('expo-server/adapter/http');
 
+const { cabecerasDeProteccion } = require('./cabeceras.cjs');
+
 const RAIZ = path.resolve(process.env.DIST ?? 'dist');
 const CLIENTE = path.join(RAIZ, 'client');
 const SERVIDOR = path.join(RAIZ, 'server');
@@ -113,10 +115,46 @@ function cacheDe(archivo) {
   return conHuella ? 'public, max-age=31536000, immutable' : 'public, max-age=0, must-revalidate';
 }
 
+/**
+ * Lo más que puede pesar un envío, sea cual sea la ruta (spec 062, RF-52, RF-55).
+ *
+ * Es el primer filtro, y solo mira el tamaño declarado: rechazar aquí no cuesta
+ * nada, porque ni se arma la petición. El que no lo declara, o miente, lo corta
+ * cada ruta mientras lee (`src/features/servidor/cuerpo.ts`), con su propio
+ * máximo. 55 y no 50 porque el archivo más grande que se recibe es de 50 MB
+ * —los del Drive, y los cinco adjuntos del asistente— y un formulario pesa algo
+ * más que sus archivos.
+ */
+const TOPE_DE_UN_ENVIO = 55 * 1024 * 1024;
+
+/**
+ * Responde 413 y suelta lo que siga llegando sin guardarlo. Cerrar la conexión
+ * de golpe haría que la persona viera un fallo de red en vez del aviso.
+ */
+function rechazarPorTamano(peticion, respuesta) {
+  peticion.resume();
+  respuesta.writeHead(413, { 'Content-Type': 'application/json; charset=utf-8' });
+  respuesta.end(
+    JSON.stringify({
+      error: 'Lo que envió pesa demasiado: no se recibe nada de más de 55 MB, y algunos módulos aceptan menos.',
+    }),
+  );
+}
+
 const manejarRuta = createRequestHandler({ build: SERVIDOR });
+
+const PROTECCION = Object.entries(cabecerasDeProteccion(SERVIDOR));
 
 http
   .createServer((peticion, respuesta) => {
+    // Antes que nada, para que las lleven también los rechazos y los errores.
+    for (const [nombre, valor] of PROTECCION) respuesta.setHeader(nombre, valor);
+
+    if (Number(peticion.headers['content-length']) > TOPE_DE_UN_ENVIO) {
+      rechazarPorTamano(peticion, respuesta);
+      return;
+    }
+
     // Los estáticos van primero: son coincidencias exactas de archivo y salen
     // sin tocar el manifiesto de rutas.
     if (peticion.method === 'GET' || peticion.method === 'HEAD') {

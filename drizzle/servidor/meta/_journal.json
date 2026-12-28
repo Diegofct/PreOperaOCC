@@ -407,6 +407,13 @@
       "when": 1797605947874,
       "tag": "0057_classy_rocket_racer",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1798037300296,
+      "tag": "0058_cute_masque",
+      "breakpoints": true
     }
   ]
 }

@@ -14,19 +14,40 @@
 import { ZodError } from 'zod';
 
 import { ErrorDeConfiguracion } from './configuracion';
+import { CuerpoMuyGrande, jsonDelCuerpo } from './cuerpo';
 
 export interface ErrorConCampos {
   error: string;
   campos?: Record<string, string>;
+  /**
+   * El motivo, para quien tiene que decidir por él y no solo mostrarlo (spec 062).
+   * El número no alcanza: un 403 es una cuenta inactiva y también la foto de una
+   * máquina ajena, y el celular responde distinto a cada uno.
+   */
+  codigo?: CodigoDeError;
 }
+
+export type CodigoDeError = 'cuenta_inactiva';
 
 /** `cabeceras` existe para la cookie de sesión, que es lo único que las usa. */
 export function ok<T>(datos: T, estado = 200, cabeceras?: Record<string, string>): Response {
   return Response.json(datos, { status: estado, headers: cabeceras });
 }
 
-export function errorDePeticion(mensaje: string, estado = 400): Response {
-  return Response.json({ error: mensaje } satisfies ErrorConCampos, { status: estado });
+export function errorDePeticion(mensaje: string, estado = 400, codigo?: CodigoDeError): Response {
+  return Response.json(
+    { error: mensaje, ...(codigo ? { codigo } : {}) } satisfies ErrorConCampos,
+    { status: estado },
+  );
+}
+
+/** La persona no puede entrar: lo arregla su supervisor, no un código de activación. */
+export function cuentaInactiva(): Response {
+  return errorDePeticion(
+    'Su cuenta está inactiva. Comuníquese con su supervisor.',
+    403,
+    'cuenta_inactiva',
+  );
 }
 
 export function noEncontrado(que: string): Response {
@@ -60,6 +81,9 @@ export async function responder(cuerpo: () => Promise<Response>): Promise<Respon
     // La petición venía mal, no el servidor: es un 400 con su motivo. Antes salía
     // como 500 y llenaba el registro de falsos fallos (defecto corregido el 2026-10-06).
     if (fallo instanceof CuerpoNoJson) return errorDePeticion(fallo.message);
+
+    // Pasó del máximo y se dejó de leer: el mensaje dice cuál es (spec 062, RF-56).
+    if (fallo instanceof CuerpoMuyGrande) return errorDePeticion(fallo.message, fallo.estado);
 
     // Un choque de dos escrituras simultáneas que el reintento no resolvió
     // (spec 009, RF-16). Es un choque de datos, no un fallo: se dice qué hacer.
@@ -270,16 +294,15 @@ export class CuerpoNoJson extends Error {
 /**
  * Lee y valida el cuerpo JSON de la petición. Lanza `CuerpoNoJson` si no es JSON
  * y `ZodError` si no cuadra; `responder` convierte los dos en un 400.
+ *
+ * Lee como máximo `MAXIMO_SIN_ARCHIVO` (en `cuerpo.ts`); al pasarse lanza `CuerpoMuyGrande`, que sale como 413
+ * (spec 062, RF-54). Vale también antes de iniciar sesión, que es donde más importa (RF-55).
  */
 export async function cuerpoJson<T>(
   peticion: Request,
   esquema: { parse: (dato: unknown) => T },
 ): Promise<T> {
-  let crudo: unknown;
-  try {
-    crudo = await peticion.json();
-  } catch {
-    throw new CuerpoNoJson();
-  }
+  const crudo = await jsonDelCuerpo(peticion);
+  if (crudo === undefined) throw new CuerpoNoJson();
   return esquema.parse(crudo);
 }

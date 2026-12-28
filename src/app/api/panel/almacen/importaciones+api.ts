@@ -17,8 +17,10 @@ import { pendientesDe } from '@/features/almacen-obra/servidor/estado-de-importa
 import { iniciarImportacion } from '@/features/almacen-obra/servidor/importaciones';
 import { obraDelContrato } from '@/features/contratos/servidor/contrato';
 import { subidaDeImportacion } from '@/features/panel/almacen-importacion';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { ok, responder } from '@/features/servidor/respuestas';
+import { BYTES_MAXIMOS_PARA_IMPORTAR } from '@/shared/rules/archivos-subidos';
 
 /** El nombre del archivo, de su cabecera; si llega mal codificado, tal cual. */
 function nombreDelArchivo(peticion: Request): string {
@@ -55,7 +57,7 @@ export async function POST(peticion: Request) {
     const iniciada = await iniciarImportacion(sesion, obraId, {
       nombre: nombreDelArchivo(peticion),
       tipo: peticion.headers.get('content-type') ?? '',
-      contenido: new Uint8Array(await peticion.arrayBuffer()),
+      contenido: await bytesDelCuerpo(peticion, BYTES_MAXIMOS_PARA_IMPORTAR),
     });
     return iniciada instanceof Response ? iniciada : ok(iniciada, 202);
   });

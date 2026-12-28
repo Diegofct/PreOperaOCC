@@ -8,6 +8,7 @@ import { claveDeObjeto, guardar } from '@/features/media/servidor/almacen';
 import { agregarSubidaALaLista } from '@/features/whatsapp/servidor/fotos-del-dia';
 import { aHex } from '@/shared/cripto/formato-pbkdf2';
 import { alcanzaLaObra } from '@/features/servidor/alcance';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { errorDePeticion, noEncontrado, ok, responder } from '@/features/servidor/respuestas';
 
@@ -45,11 +46,11 @@ export async function POST(peticion: Request, { id }: { id: string }) {
       return errorDePeticion('Solo se admiten imágenes JPG, PNG o WEBP.', 415);
     }
 
-    const contenido = new Uint8Array(await peticion.arrayBuffer());
+    const contenido = await bytesDelCuerpo(peticion, TAMANO_MAXIMO, {
+      estado: 422,
+      mensaje: 'La imagen pesa más de 8 MB. Redúzcala antes de subirla.',
+    });
     if (contenido.byteLength === 0) return errorDePeticion('La imagen llegó vacía.', 422);
-    if (contenido.byteLength > TAMANO_MAXIMO) {
-      return errorDePeticion('La imagen pesa más de 8 MB. Redúzcala antes de subirla.', 422);
-    }
 
     const mediaId = uuidv7();
     const clave = claveDeObjeto('bitacora', id, mediaId, mime);

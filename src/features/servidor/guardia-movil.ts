@@ -11,14 +11,18 @@
  * residente sirve para pedir la instantánea de otro. Cada una acepta lo suyo y
  * rechaza lo demás.
  */
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
 import { dispositivos, usuarios } from '@/db/servidor/esquema';
-import { leerAccessToken, tokenDeLaPeticion } from '@/features/auth/servidor/tokens';
+import {
+  huellaDeRenovacion,
+  leerAccessToken,
+  tokenDeLaPeticion,
+} from '@/features/auth/servidor/tokens';
 import type { Rol } from '@/shared/rules/permisos';
 
-import { errorDePeticion } from './respuestas';
+import { cuentaInactiva, errorDePeticion } from './respuestas';
 
 export interface OperadorEnPeticion {
   id: string;
@@ -36,6 +40,14 @@ export interface OperadorEnPeticion {
  * el **dispositivo sí se consulta**: un equipo revocado tiene que dejar de
  * funcionar aunque su token siga sin caducar, y esa es la única forma de cortar
  * un celular perdido antes de que pase la hora.
+ *
+ * La cuenta se mira **antes** que el equipo: dar de baja a una persona revoca
+ * también sus celulares, y si el equipo ganara, a quien ya no trabaja aquí se le
+ * pediría un código en vez de mandarlo con su supervisor (spec 062, RF-19).
+ *
+ * De paso confirma la renovación: si el token es el que se entregó con el refresh
+ * vigente, el teléfono ya lo recibió y el anterior deja de servir (RF-3). Es una
+ * escritura por renovación, no por petición.
  */
 export async function requerirEquipo(
   peticion: Request,
@@ -56,20 +68,36 @@ export async function requerirEquipo(
       activo: usuarios.activo,
       eliminadoEn: usuarios.eliminadoEn,
       dispositivoId: dispositivos.id,
+      revocadoEn: dispositivos.revocadoEn,
+      hashRefresh: dispositivos.hashRefresh,
+      hashRefreshAnterior: dispositivos.hashRefreshAnterior,
     })
     .from(dispositivos)
     .innerJoin(usuarios, eq(usuarios.id, dispositivos.usuarioId))
-    .where(and(eq(dispositivos.id, contenido.dis), isNull(dispositivos.revocadoEn)))
+    .where(eq(dispositivos.id, contenido.dis))
     .limit(1);
 
   if (!fila) return errorDePeticion('Este equipo ya no está autorizado.', 401);
-  if (!fila.activo || fila.eliminadoEn) {
-    return errorDePeticion('Su cuenta está inactiva. Comuníquese con su supervisor.', 403);
-  }
+  if (!fila.activo || fila.eliminadoEn) return cuentaInactiva();
+  if (fila.revocadoEn) return errorDePeticion('Este equipo ya no está autorizado.', 401);
   if (fila.id !== contenido.sub) {
     // El token dice un usuario y el equipo pertenece a otro: o el equipo cambió
     // de dueño, o alguien está reusando un token viejo.
     return errorDePeticion('Este equipo ya no está autorizado.', 401);
+  }
+
+  if (
+    fila.hashRefreshAnterior &&
+    fila.hashRefresh &&
+    contenido.ren === huellaDeRenovacion(fila.hashRefresh)
+  ) {
+    // Solo si no se renovó otra vez entre la lectura y esto: ese anterior sería otro.
+    await baseServidor()
+      .update(dispositivos)
+      .set({ hashRefreshAnterior: null })
+      .where(
+        and(eq(dispositivos.id, fila.dispositivoId), eq(dispositivos.hashRefresh, fila.hashRefresh)),
+      );
   }
 
   return {

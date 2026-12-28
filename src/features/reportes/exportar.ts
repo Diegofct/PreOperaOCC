@@ -11,6 +11,7 @@
  * horas.
  */
 import { PIE_PARA_IMPRIMIR } from '@/features/panel/pie-para-imprimir';
+import { BOTON_DE_IMPRIMIR } from '@/features/panel/boton-de-imprimir';
 import type { PeriodoDeReporte } from '@/shared/rules/periodos';
 import { nombreDeNovedad } from '@/shared/catalogos/bitacora';
 import { NOMBRE_DE_CLASE, type ClaseDeMantenimiento } from '@/shared/rules/mantenimiento';
@@ -365,7 +366,7 @@ export function paginaParaImprimir(datos: {
   @media print { .acciones { display: none; } }${PIE_PARA_IMPRIMIR.css}
 </style></head>
 <body>
-<div class="acciones"><button onclick="window.print()">Imprimir o guardar como PDF</button></div>
+${BOTON_DE_IMPRIMIR}
 <h1>${escapar(datos.titulo)}</h1>
 <p class="subtitulo">${escapar(datos.subtitulo)}</p>
 ${tablas}

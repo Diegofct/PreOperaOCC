@@ -1,8 +1,11 @@
 import { guardarAdjunto } from '@/features/correo/servidor/adjuntos';
 import { subidaDeAdjunto } from '@/features/panel/contratos';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirIntegracion } from '@/features/servidor/guardia-integracion';
 import { errorDePeticion, errorDeValidacion, noEncontrado, ok, responder } from '@/features/servidor/respuestas';
-import { pasaDelTopeDeAdjunto } from '@/shared/rules/correo';
+import { TAMANO_MAXIMO_DE_ADJUNTO } from '@/shared/rules/correo';
+
+const DEMASIADO_GRANDE = { estado: 413, mensaje: 'El adjunto pasa de 25 MB: no se copia, se abre en Gmail.' };
 
 /**
  * La copia de un adjunto. `PUT /api/integraciones/correo/adjuntos?buzon=&mensaje=&adjunto=`
@@ -18,7 +21,7 @@ import { pasaDelTopeDeAdjunto } from '@/shared/rules/correo';
  *    nada (RF-6). Es un éxito, para que n8n no reintente para siempre;
  *  · 404 si el adjunto no vino en ninguna entrega;
  *  · 413 si pasa de 25 MB, **sin guardar nada**. n8n no debería mandarlo, porque la entrega no lo
- *    pide; si llega, se mira primero la cabecera para no leer el cuerpo entero en memoria.
+ *    pide; si llega, se deja de leer al pasarse (spec 062, RF-52).
  */
 export async function PUT(peticion: Request) {
   return responder(async () => {
@@ -28,17 +31,12 @@ export async function PUT(peticion: Request) {
     const consulta = subidaDeAdjunto.safeParse(Object.fromEntries(new URL(peticion.url).searchParams));
     if (!consulta.success) return errorDeValidacion(consulta.error);
 
-    const demasiadoGrande = errorDePeticion('El adjunto pasa de 25 MB: no se copia, se abre en Gmail.', 413);
-    const declarado = peticion.headers.get('content-length');
-    if (pasaDelTopeDeAdjunto(declarado === null ? null : Number(declarado))) return demasiadoGrande;
-
-    const contenido = new Uint8Array(await peticion.arrayBuffer());
-    if (pasaDelTopeDeAdjunto(contenido.byteLength)) return demasiadoGrande;
+    const contenido = await bytesDelCuerpo(peticion, TAMANO_MAXIMO_DE_ADJUNTO, DEMASIADO_GRANDE);
     if (contenido.byteLength === 0) return errorDePeticion('El adjunto llegó vacío.', 400);
 
     const resultado = await guardarAdjunto(consulta.data, contenido, peticion.headers.get('content-type'));
     if (resultado.estado === 'sin_adjunto') return noEncontrado('ese adjunto');
-    if (resultado.estado === 'demasiado_grande') return demasiadoGrande;
+    if (resultado.estado === 'demasiado_grande') return errorDePeticion(DEMASIADO_GRANDE.mensaje, DEMASIADO_GRANDE.estado);
     return ok(resultado, resultado.estado === 'guardado' ? 201 : 200);
   });
 }

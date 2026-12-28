@@ -1,7 +1,9 @@
 import { importacionPendienteDeLaObra, iniciarImportacionObra } from '@/features/requisiciones/servidor/importar-obra';
 import { lugarDeRequisiciones } from '@/features/requisiciones/servidor/requisiciones';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { errorDePeticion, ok, responder } from '@/features/servidor/respuestas';
+import { BYTES_MAXIMOS_PARA_IMPORTAR } from '@/shared/rules/archivos-subidos';
 
 /**
  * Importar con IA la planilla de requisición en una obra (spec 056, RF-1 a RF-4, RF-25, RF-48).
@@ -24,7 +26,7 @@ export async function POST(peticion: Request) {
 
     const iniciada = await iniciarImportacionObra(sesion, lugar, {
       nombre: nombreDelArchivo(peticion),
-      contenido: new Uint8Array(await peticion.arrayBuffer()),
+      contenido: await bytesDelCuerpo(peticion, BYTES_MAXIMOS_PARA_IMPORTAR),
     });
     return iniciada instanceof Response ? iniciada : ok(iniciada, 202);
   });

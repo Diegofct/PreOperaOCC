@@ -1,6 +1,7 @@
 import { edicionDeBorradorPedida } from '@/features/panel/planificacion';
 import { guardarBorrador } from '@/features/planificacion/servidor/borradores';
 import { detalleDePlanificacion, planificacionAlAlcance } from '@/features/planificacion/servidor/planificaciones';
+import { jsonDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { errorDePeticion, errorDeValidacion, noEncontrado, ok, responder } from '@/features/servidor/respuestas';
 
@@ -36,12 +37,8 @@ export async function PUT(peticion: Request, { id }: { id: string }) {
     const sesion = await requerirPermiso(peticion, 'planificacion', 'escribir');
     if (sesion instanceof Response) return sesion;
 
-    let cuerpo: unknown;
-    try {
-      cuerpo = await peticion.json();
-    } catch {
-      return errorDePeticion('El borrador no vino bien escrito.');
-    }
+    const cuerpo = await jsonDelCuerpo(peticion);
+    if (cuerpo === undefined) return errorDePeticion('El borrador no vino bien escrito.');
     const pedido = edicionDeBorradorPedida.safeParse(cuerpo);
     if (!pedido.success) return errorDeValidacion(pedido.error);
 

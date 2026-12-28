@@ -1,5 +1,6 @@
 import { obraDelContrato } from '@/features/contratos/servidor/contrato';
-import { importarPresupuesto, vistaPrevia } from '@/features/presupuestos/servidor/importar';
+import { importarPresupuesto, TAMANO_MAXIMO, vistaPrevia } from '@/features/presupuestos/servidor/importar';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { ok, responder } from '@/features/servidor/respuestas';
 
@@ -22,7 +23,7 @@ export async function POST(peticion: Request) {
     const obraId = await obraDelContrato(sesion, parametros.get('obraId'));
     if (obraId instanceof Response) return obraId;
 
-    const contenido = new Uint8Array(await peticion.arrayBuffer());
+    const contenido = await bytesDelCuerpo(peticion, TAMANO_MAXIMO);
     if (parametros.get('confirmar') !== '1') {
       const previa = await vistaPrevia(sesion, contenido);
       return previa instanceof Response ? previa : ok(previa);

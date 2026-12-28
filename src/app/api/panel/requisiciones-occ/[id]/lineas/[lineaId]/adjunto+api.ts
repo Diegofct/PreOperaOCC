@@ -1,6 +1,8 @@
 import { adjuntarALineaOcc } from '@/features/requisiciones/servidor/requisicion-occ';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirSesion } from '@/features/servidor/guardia';
 import { errorDePeticion, ok, responder } from '@/features/servidor/respuestas';
+import { TAMANO_MAXIMO_DE_DOCUMENTO } from '@/shared/rules/documentos';
 
 /**
  * Adjunta el RUT o la cuenta bancaria a una línea (spec 047, RF-15, RF-16).
@@ -22,7 +24,7 @@ export async function POST(peticion: Request, { id, lineaId }: { id: string; lin
 
     const resultado = await adjuntarALineaOcc(sesion, id, lineaId, clase, version, {
       nombre: nombreDelArchivo(peticion),
-      contenido: new Uint8Array(await peticion.arrayBuffer()),
+      contenido: await bytesDelCuerpo(peticion, TAMANO_MAXIMO_DE_DOCUMENTO),
     });
     return resultado instanceof Response ? resultado : ok(resultado);
   });
