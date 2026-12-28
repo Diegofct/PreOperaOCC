@@ -13,6 +13,8 @@
  */
 import { ZodError } from 'zod';
 
+import { CODIGO_CUENTA_INACTIVA } from '@/shared/rules/acceso-del-celular';
+
 import { ErrorDeConfiguracion } from './configuracion';
 import { CuerpoMuyGrande, jsonDelCuerpo } from './cuerpo';
 
@@ -27,7 +29,7 @@ export interface ErrorConCampos {
   codigo?: CodigoDeError;
 }
 
-export type CodigoDeError = 'cuenta_inactiva';
+export type CodigoDeError = typeof CODIGO_CUENTA_INACTIVA;
 
 /** `cabeceras` existe para la cookie de sesión, que es lo único que las usa. */
 export function ok<T>(datos: T, estado = 200, cabeceras?: Record<string, string>): Response {
@@ -46,7 +48,7 @@ export function cuentaInactiva(): Response {
   return errorDePeticion(
     'Su cuenta está inactiva. Comuníquese con su supervisor.',
     403,
-    'cuenta_inactiva',
+    CODIGO_CUENTA_INACTIVA,
   );
 }
 

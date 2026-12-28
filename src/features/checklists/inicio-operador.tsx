@@ -8,12 +8,15 @@ import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { FilaUsuario, PildoraSincronizacion } from '@/components/ui/cabecera-inicio';
+import { EstadoDeEnvio, FilaUsuario } from '@/components/ui/cabecera-inicio';
 import { Colors, Estado, Marca, Radio, Spacing, Texto, Toque } from '@/constants/theme';
+import { AvisoDeAcceso } from '@/features/auth/aviso-de-acceso';
 import { useSesion } from '@/features/auth/sesion';
-import { sincronizacionCompleta } from '@/features/sync/motor';
-import { contarPendientes, reencolarFallidas } from '@/features/sync/outbox';
+import { leerEstadoDeAcceso } from '@/features/sync/estado-de-acceso';
+import { alTerminarIntento, sincronizacionCompleta } from '@/features/sync/motor';
+import { estadoDeLaCola, reencolarFallidas, type EstadoDeLaCola } from '@/features/sync/outbox';
 import type { ResultadoPreoperacional } from '@/features/checklists/types';
+import type { EstadoDeAcceso } from '@/shared/rules/acceso-del-celular';
 import type { EstadoDelDia } from '@/shared/rules/inspeccion';
 
 import {
@@ -53,17 +56,21 @@ export function InicioOperador() {
 
   const [asignados, setAsignados] = useState<VehiculoDelOperador[]>([]);
   const [historial, setHistorial] = useState<Historial>([]);
-  const [pendientes, setPendientes] = useState(0);
+  /** `null` mientras no se ha leído: decir «todo guardado» sin saberlo sería mentir. */
+  const [envio, setEnvio] = useState<EstadoDeLaCola | null>(null);
+  /** Si el servidor dejó de reconocer este equipo. Se lee de lo guardado, sin red (RF-11). */
+  const [acceso, setAcceso] = useState<EstadoDeAcceso>('ok');
   const [cargando, setCargando] = useState(true);
   /** Qué máquinas ya tuvieron su preoperacional de hoy (spec 013). */
   const [estadosDelDia, setEstadosDelDia] = useState<Map<string, EstadoDelDia>>(new Map());
 
   const cargar = useCallback(async () => {
     if (!usuario) return;
-    const [vigentes, registros, cola] = await Promise.all([
+    const [vigentes, registros, cola, accesoGuardado] = await Promise.all([
       asignacionesVigentesDe(usuario.id),
       historialDe(usuario.id, 15),
-      contarPendientes(),
+      estadoDeLaCola(),
+      leerEstadoDeAcceso(),
     ]);
     // Después de las asignaciones, porque necesita saber por qué máquinas
     // preguntar. Se recalcula en cada carga, y por eso el aviso se cae solo al
@@ -74,16 +81,19 @@ export function InicioOperador() {
     );
     setAsignados(vigentes);
     setHistorial(registros);
-    setPendientes(cola);
+    setEnvio(cola);
+    setAcceso(accesoGuardado);
     setEstadosDelDia(estados);
     setCargando(false);
   }, [usuario]);
 
   // Al volver del preoperacional el historial y la cola cambiaron: recargar al
-  // enfocar y no solo al montar.
+  // enfocar y no solo al montar. Y mientras está a la vista, cada vez que termina un
+  // intento de envío (spec 062, RF-35): lo que subió solo tiene que verse solo.
   useFocusEffect(
     useCallback(() => {
       void cargar();
+      return alTerminarIntento(() => void cargar());
     }, [cargar]),
   );
 
@@ -101,13 +111,13 @@ export function InicioOperador() {
    * llegaría hasta que el operador cerrara y reabriera la app. Eso convertiría
    * esta pantalla en un callejón sin salida (RF-10).
    *
-   * **No se espera**: se relee lo local de inmediato y se vuelve a leer si la
-   * sincronización llega a completarse. Un `await` aquí sería un spinner
+   * **No se espera**: se relee lo local de inmediato, y `alTerminarIntento` lo
+   * vuelve a leer cuando la sincronización termina. Un `await` aquí sería un spinner
    * esperando al servidor, que es lo que esta app no hace en ninguna pantalla.
    */
   const refrescar = useCallback(async () => {
     await reencolarFallidas();
-    void sincronizacionCompleta().then(() => void cargar());
+    void sincronizacionCompleta();
     await cargar();
   }, [cargar]);
 
@@ -134,7 +144,14 @@ export function InicioOperador() {
       contentContainerStyle={estilos.contenido}
       refreshControl={<RefreshControl refreshing={cargando} onRefresh={refrescar} />}
     >
-      <PildoraSincronizacion pendientes={pendientes} />
+      {acceso !== 'ok' ? (
+        <AvisoDeAcceso
+          acceso={acceso}
+          esperan={envio?.esperan ?? 0}
+          alIntentar={() => void cargar()}
+        />
+      ) : null}
+      {envio ? <EstadoDeEnvio {...envio} /> : null}
       <FilaUsuario nombre={usuario?.nombreCompleto ?? ''} onSalir={bloquear} />
 
       {principal ? (

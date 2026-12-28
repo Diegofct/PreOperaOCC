@@ -40,7 +40,9 @@ import {
   evaluarPreoperacional,
   itemsMarcablesEnBloque,
   respuestasDeMedidores,
-  validarMedidor,
+  revisarMedidores,
+  type ClaseDeMedidor,
+  type LecturaPorRevisar,
 } from '@/shared/rules/inspeccion';
 
 interface EstadoRespuesta {
@@ -379,24 +381,30 @@ export default function PantallaPreoperacional() {
       return Alert.alert('Falta el odómetro', 'Escriba el kilometraje del vehículo.');
     }
 
-    for (const [clase, valor, anterior] of [
-      ['horometro', horometroNum, borrador.vehiculo.horometroH],
-      ['odometro', odometroNum, borrador.vehiculo.odometroKm],
-    ] as const) {
-      if (valor == null) continue;
-      const veredicto = validarMedidor(clase, valor, anterior);
-      if (veredicto.estado === 'retrocede') {
-        return Alert.alert('Revise la lectura', veredicto.mensaje);
-      }
-      if (veredicto.estado === 'salto_sospechoso') {
-        return Alert.alert('Revise la lectura', veredicto.mensaje, [
-          { text: 'Corregir', style: 'cancel' },
-          { text: 'Es correcto', onPress: () => validarContenido() },
-        ]);
-      }
-    }
+    revisarLecturas([
+      { clase: 'horometro', valor: horometroNum, anterior: borrador.vehiculo.horometroH },
+      { clase: 'odometro', valor: odometroNum, anterior: borrador.vehiculo.odometroKm },
+    ]);
+  }
 
-    validarContenido();
+  /**
+   * Pregunta por las lecturas de a una y no sigue hasta que no quede ninguna por
+   * resolver (spec 062, RF-36 a RF-39). Confirmar un salto vuelve a entrar aquí, no
+   * a `validarContenido`: así se colaba el error del segundo medidor.
+   */
+  function revisarLecturas(lecturas: LecturaPorRevisar[], confirmados: ClaseDeMedidor[] = []) {
+    const problema = revisarMedidores(lecturas, confirmados);
+    if (!problema) return validarContenido();
+
+    // El título dice cuál: con dos avisos seguidos, uno igual al otro parece que
+    // el botón no hizo nada.
+    const titulo = problema.clase === 'horometro' ? 'Revise el horómetro' : 'Revise el odómetro';
+    if (problema.estado === 'retrocede') return Alert.alert(titulo, problema.mensaje);
+
+    Alert.alert(titulo, problema.mensaje, [
+      { text: 'Corregir', style: 'cancel' },
+      { text: 'Es correcto', onPress: () => revisarLecturas(lecturas, [...confirmados, problema.clase]) },
+    ]);
   }
 
   function validarContenido() {

@@ -21,6 +21,8 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
+import { guardarEstadoDeAcceso } from '@/features/sync/estado-de-acceso';
+
 import {
   guardarEnrolamiento,
   guardarHashRespaldo,
@@ -46,6 +48,7 @@ import {
   verificarContraHashDelServidor,
   verificarPin,
 } from './pin';
+import { reactivarEquipo } from './reactivar';
 import { canjearActivacion, MENSAJES_AUTH, type UsuarioAutenticado } from './servicio';
 import { usuarioPorId } from './usuario-local';
 
@@ -73,6 +76,8 @@ interface ValorSesion {
   /** Este equipo puede recuperar el PIN sin señal. */
   hayRespaldo: boolean;
   activar: (usuario: string, codigo: string) => Promise<Respuesta>;
+  /** Con la sesión abierta y el mismo PIN. No cambia de estado ni toca registros. */
+  reactivar: (codigo: string) => Promise<Respuesta>;
   definirPin: (pin: string) => Promise<Respuesta>;
   desbloquear: (pin: string) => Promise<Respuesta>;
   iniciarRecuperacion: () => void;
@@ -167,6 +172,7 @@ export function ProveedorSesion({ children }: { children: ReactNode }) {
         }
 
         await guardarTokens(resultado.accessToken, resultado.refreshToken);
+        await guardarEstadoDeAcceso('ok');
         if (resultado.hashRespaldo) await guardarHashRespaldo(resultado.hashRespaldo);
         await limpiarIntentos();
 
@@ -186,6 +192,24 @@ export function ProveedorSesion({ children }: { children: ReactNode }) {
     },
     [],
   );
+
+  /**
+   * Devuelve el acceso a este mismo equipo con un código nuevo (spec 062, RF-13).
+   *
+   * A diferencia de `activar`, la sesión sigue abierta y el PIN es el que era. Lo
+   * que hace y lo que se cuida de no tocar está en `./reactivar`.
+   */
+  const reactivar = useCallback(async (codigo: string): Promise<Respuesta> => {
+    setOcupado(true);
+    try {
+      const resultado = await reactivarEquipo(codigo);
+      if (!resultado.ok) return resultado;
+      if (montado.current && resultado.hayRespaldoNuevo) setHayRespaldo(true);
+      return { ok: true };
+    } finally {
+      if (montado.current) setOcupado(false);
+    }
+  }, []);
 
   /**
    * El operador elige su PIN. Aquí se deriva el verificador y **aquí se queda**.
@@ -400,6 +424,7 @@ export function ProveedorSesion({ children }: { children: ReactNode }) {
       ocupado,
       hayRespaldo,
       activar,
+      reactivar,
       definirPin,
       desbloquear,
       iniciarRecuperacion,
@@ -417,6 +442,7 @@ export function ProveedorSesion({ children }: { children: ReactNode }) {
       ocupado,
       hayRespaldo,
       activar,
+      reactivar,
       definirPin,
       desbloquear,
       iniciarRecuperacion,
