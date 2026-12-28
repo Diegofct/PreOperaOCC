@@ -71,36 +71,36 @@ dos, con el sí de Diego.
 ## Entrega B · App del operador
 
 ### Reglas puras
-- [ ] T18. Esperas de hasta 15 minutos, sin rendirse ante lo pasajero (RF-21 a RF-23, RF-28).
+- [x] T18. Esperas de hasta 15 minutos, sin rendirse ante lo pasajero (RF-21 a RF-23, RF-28).
       Hecho cuando: hay casos del intento 1 al 30, y 400, 413 y 422 quedan como rechazo.
-- [ ] T19. Decidir qué se envía (RF-26, RF-27, RF-30, RF-62 a RF-65).
+- [x] T19. Decidir qué se envía (RF-26, RF-27, RF-30, RF-62 a RF-65).
       Hecho cuando: hay casos de orden, 8 fallos, dependencias, 60 fotos esperando WiFi y reloj cambiado.
-- [ ] T20. Revisar todos los medidores, en la regla y en la pantalla (RF-36 a RF-39).
+- [x] T20. Revisar todos los medidores, en la regla y en la pantalla (RF-36 a RF-39).
       Hecho cuando: hay casos con las combinaciones de los dos, y un salto confirmado con el odómetro hacia atrás no firma.
 
 ### Envío
-- [ ] T21. La cola usa la decisión nueva, anota el último envío y recupera una vez lo que se rindió (RF-26 a RF-30, RF-34,
+- [x] T21. La cola usa la decisión nueva, anota el último envío y recupera una vez lo que se rindió (RF-26 a RF-30, RF-34,
       RF-59, RF-61 a RF-65).
       Hecho cuando: con un servidor de prueba que falla en un registro, los demás suben, sus fotos esperan y nada se duplica.
-- [ ] T22. Distinguir reactivar, cuenta inactiva y fallo pasajero, y recordarlo (RF-5, RF-6, RF-8, RF-11, RF-19).
+- [x] T22. Distinguir reactivar, cuenta inactiva y fallo pasajero, y recordarlo (RF-5, RF-6, RF-8, RF-11, RF-19).
       Hecho cuando: un 503 al renovar conserva el acceso y no pide nada; un 401 y una cuenta inactiva quedan guardados cada
       uno como lo suyo tras cerrar la app.
-- [ ] T23. Reintento automático (RF-20, RF-24, RF-25, RF-35, RF-60).
+- [x] T23. Reintento automático (RF-20, RF-24, RF-25, RF-35, RF-60).
       Hecho cuando: con el servidor apagado y vuelto a encender sube sin tocar nada; lo firmado durante un envío sale al
       terminar; con la app en el fondo no hay intentos.
 
 ### Pantallas
-- [ ] T24. Contadores de pendientes y rechazados, y último envío (RF-29, RF-31 a RF-35).
+- [x] T24. Contadores de pendientes y rechazados, y último envío (RF-29, RF-31 a RF-35).
       Hecho cuando: se ven por separado, cambian solos al terminar un intento y un equipo nuevo no muestra ninguna hora.
-- [ ] T25. Reactivar con el mismo PIN, en la sesión (RF-13, RF-15, RF-16, RF-18, RF-59).
+- [x] T25. Reactivar con el mismo PIN, en la sesión (RF-13, RF-15, RF-16, RF-18, RF-59).
       Hecho cuando: con el código correcto sube lo pendiente y el PIN sigue sirviendo; con el de otra persona o uno errado no
       cambia nada.
-- [ ] T26. Aviso fijo y ventana del código (RF-8 a RF-12, RF-14, RF-17, RF-19).
+- [x] T26. Aviso fijo y ventana del código (RF-8 a RF-12, RF-14, RF-17, RF-19).
       Hecho cuando: el aviso sigue tras reabrir la app, deja firmar, dice cuántos faltan y desaparece al reactivar; una
       cuenta inactiva ve otro texto y sin código.
 
 ### Cierre
-- [ ] T27. Comprobar que lo de la app no entró al panel (RF-60).
+- [x] T27. Comprobar que lo de la app no entró al panel (RF-60).
       Hecho cuando: `npx expo export --platform web` termina bien y la búsqueda de secretos sale vacía.
 - [ ] T28. Compilar el APK y hacer la demo en un celular real, con tu sí (RF-1, RF-5 a RF-39, RF-59 a RF-65).
       Hecho cuando: instalado encima del actual conserva lo pendiente, y los pasos de la demo de la spec quedan en verde.
@@ -160,3 +160,40 @@ dos, con el sí de Diego.
   `candidata-062` y el tope de 2 GB. LicitApp da 200; una cookie inventada, 401; las cinco cabeceras salen en
   `kontrola.grupohs.co`, y la dirección anterior sigue atendiendo `/api`. Para volver atrás quedaron la imagen
   `preoperaocc:anterior` y `compose.yaml.antes-062` en el VPS.
+- La entrega B se hizo antes que BQ 3730, por decisión de Diego (2026-12-28).
+- T18 (2026-12-28): el tope de 15 minutos se alcanza en el noveno fallo. Un rechazo guarda cuántos intentos llevaba de verdad, en vez
+  de saltar a 8, porque la T19 le da otro sentido a ese número. La cola todavía envía como antes: usa la decisión nueva en la T21.
+- T19 (2026-12-28): `elegirEnvios` da la lista de lo que toca y la próxima hora debida. Para la T21: tras un fallo o un rechazo hay que
+  volver a preguntar, no seguir con la lista vieja. Las imágenes de un registro rechazado esperan con él (plan, paso 1); la T24 tiene
+  que contarlas sin que parezcan un envío en camino. Que la falta de señal no sume fallo (RF-65) se prueba en la T21, donde se anota.
+- T20 (2026-12-28): `revisarMedidores` da el siguiente problema entre las dos lecturas, y confirmar un salto vuelve a preguntar. Lo que
+  retrocede se dice primero. El aviso nombra el medidor en el título, para que dos seguidos no parezcan el mismo. Probado con las 16
+  combinaciones en Node; en un celular se ve en la T28.
+- T21 (2026-12-28): la cola se vuelve a leer y a decidir después de cada tropiezo, y cada fila se intenta a lo sumo una vez por pasada.
+  Qué red pide cada imagen quedó en `media/red.ts`, porque lo pregunta también la cola. Probado con el código real de la cola en
+  Node, SQLite con las migraciones del celular y un servidor que falla a propósito: 8 casos, 3 de ellos fallan con la cola anterior.
+  Para la T23: `subirPendientes` devuelve `proximaEn`. Una petición que no recibe respuesta en 20 segundos se trata como falta de
+  señal y no suma fallo, así que un registro que cuelgue al servidor siempre no llegaría a ceder el paso; no se ha visto pasar.
+- T22 (2026-12-28): el estado del acceso se guarda en `app_kv`, y lo escribe `cliente-http`, por donde pasa toda respuesta. Solo el 401
+  al renovar pide reactivar, y solo `cuenta_inactiva` manda con el supervisor; cualquier otro tropiezo al renovar cuenta como falta de
+  señal, para que nunca se le cargue al registro que se enviaba. Todavía no se ve en pantalla: es la T26. Probado con el cliente real
+  en Node contra un servidor de prueba: 15 casos, 11 fallan con el código anterior. Falta verlo en un celular (T28).
+- T23 (2026-12-28): un solo temporizador, para la próxima hora debida; con la cola vacía, sin red, sin acceso o en el fondo no existe.
+  Un envío que ya iba en camino al pasar al fondo termina. Volver a la app envía lo que ya toca: un registro que falló conserva su
+  espera, de hasta 15 minutos. Android avisa de la red con cada cambio de intensidad de señal, y ahora solo cuenta cuando la red
+  cambia de verdad (`sync/red.ts`). Probado con el motor real en Node y tiempo simulado: 12 casos. Para la T24: `alTerminarIntento`.
+- T24 (2026-12-28): se cuenta por registro y no por fila de la cola; antes un preoperacional con firma y tres fotos salía como cinco. Un
+  registro con algo rechazado cuenta solo como rechazado. Uno al que solo le faltan fotos por WiFi sigue contando como que espera. El
+  inicio se relee al terminar cada intento. Los cinco casos se vieron dibujados en un navegador; falta verlos en un celular (T28).
+- T25 (2026-12-28): la reactivación está en `auth/reactivar.ts`, fuera de React para poder probarla; la sesión la ofrece como
+  `reactivar(codigo)`. El usuario sale del propio equipo. Si se pierde la respuesta después de que el servidor aceptó el código, el
+  código queda gastado y hay que pedir otro, igual que hoy al activar; ni el PIN ni los registros se tocan. Probado con el código real
+  de la app contra un servidor de prueba: 9 casos.
+- T26 (2026-12-28): el aviso no se puede cerrar y va de primero en el inicio; el botón del preoperacional sigue debajo. Se lee de lo
+  guardado, así que sale al abrir la app aun sin señal. La ventana no se cierra mientras se comprueba el código, y dos toques lo envían
+  una sola vez. El recorrido se hizo en un navegador con la sesión simulada; falta verlo en un celular (T28).
+- T27 (2026-12-28): la exportación web termina bien y `dist/client` no trae ningún secreto, buscados por nombre y por valor. Dos
+  coincidencias revisadas, sin riesgo: el bucket se llama como la app, y un aviso del correo nombra `ANTHROPIC_API_KEY` sin su valor.
+  Tampoco entró nada de la app del operador. El panel compilado abre hasta el ingreso, también desde las rutas del operador.
+- T28, preparación (2026-12-28): el APK pasa a llamar a `kontrola.grupohs.co`, con el sí de Diego; se comprobó que atiende las rutas del
+  celular. El bloque viejo del Caddy se queda: lo usan los APK ya instalados y los flujos de n8n.

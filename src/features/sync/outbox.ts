@@ -8,15 +8,21 @@
  * `seq` es autoincremental, así que el orden de la cola es el orden en que se
  * crearon los registros — que es también su orden de dependencia.
  *
- * `encolar` la llena; `proximoLote` la lee; `marcarEnviada` y `marcarFallida`
- * la cierran. Quien decide **cuándo** reintentar es `@/shared/rules/reintentos`,
- * que vive aparte para poder probarse sin una base.
+ * `encolar` la llena; `leerCola` la lee; `marcarEnviada` y `marcarFallida` la
+ * cierran. Quien decide **qué** sale y **cuándo** se reintenta es
+ * `@/shared/rules/reintentos`, que vive aparte para poder probarse sin una base.
  */
-import { and, count, eq, inArray, lte } from 'drizzle-orm';
+import { and, eq, ne } from 'drizzle-orm';
 
 import { db } from '@/db/local/client';
-import { outbox } from '@/db/local/schema';
-import { siguienteIntento } from '@/shared/rules/reintentos';
+import { appKv, estadoSincronizacion, media, outbox } from '@/db/local/schema';
+import { soloConWifi } from '@/features/media/red';
+import {
+  resumenDeCola,
+  siguienteIntento,
+  type FilaDeCola,
+  type ResumenDeCola,
+} from '@/shared/rules/reintentos';
 
 /**
  * `asignacion` está aquí porque es la única cosa que el operador **decide** y
@@ -99,26 +105,27 @@ export async function encolar(
     });
 }
 
+export interface EstadoDeLaCola extends ResumenDeCola {
+  /** Cuándo llegó algo por última vez al servidor. `null` si nunca. */
+  ultimoEnvioEn: number | null;
+}
+
 /**
- * Lo que el operador ve en la píldora del inicio.
+ * Lo que el operador ve en el inicio (spec 062, RF-31 a RF-34).
  *
- * Cuenta las fallidas además de las pendientes, **a propósito**. Una fila
- * fallida ya no se reintenta sola, así que si no se contara aquí la píldora
- * diría "todo guardado" con un acta firmada atascada dentro del teléfono. Es
- * justo el caso en que el operador tiene que enterarse.
+ * Lo rechazado va **aparte** de lo que espera. Iban sumados para que un acta
+ * atascada no se escondiera detrás de un «todo guardado», pero sumados tampoco se
+ * distinguía de una foto esperando WiFi, y a lo rechazado hay que hacerle algo.
  */
-export async function contarPendientes(): Promise<number> {
-  const [fila] = await db
-    .select({ total: count() })
-    .from(outbox)
-    .where(inArray(outbox.estado, ['pendiente', 'fallida']));
-  return fila?.total ?? 0;
+export async function estadoDeLaCola(): Promise<EstadoDeLaCola> {
+  const [cola, ultimo] = await Promise.all([leerCola(), ultimoEnvioEn()]);
+  return { ...resumenDeCola(cola), ultimoEnvioEn: ultimo };
 }
 
 /**
  * Devuelve a la cola lo que se dio por perdido. Solo a petición de una persona.
  *
- * Un fallo definitivo (400/422) para la fila de golpe, y con razón: sin esa
+ * Un fallo definitivo (400/413/422) para la fila de golpe, y con razón: sin esa
  * salida un registro imposible congelaría la cola para siempre. Pero
  * "definitivo" lo decide el servidor **de hoy**, y un servidor con un fallo
  * corregido mañana acepta lo que hoy rechaza — ya pasó: un esquema de ingesta
@@ -141,19 +148,76 @@ export async function reencolarFallidas(ahora = Date.now()): Promise<number> {
   return filas.length;
 }
 
-export async function contarFallidas(): Promise<number> {
-  const [fila] = await db.select({ total: count() }).from(outbox).where(eq(outbox.estado, 'fallida'));
-  return fila?.total ?? 0;
+const CLAVE_RECUPERADA = 'cola.recuperada_062';
+
+/**
+ * Devuelve a la cola lo que la app anterior dejó de intentar. **Una sola vez.**
+ *
+ * Hasta la spec 062, `fallida` mezclaba dos cosas: lo que el servidor rechazó y
+ * lo que se rindió tras ocho fallos de red. En la fila no quedó escrito cuál es
+ * cuál, así que vuelve todo: lo rendido por fin sube, y lo rechazado se vuelve a
+ * rechazar en el primer intento. Repetirlo en cada arranque sería reintentar
+ * rechazos sin que nadie lo pida, que es lo que prohíbe RF-28.
+ *
+ * La marca se escribe después: si la app muere en medio se repite, que no daña nada.
+ */
+export async function recuperarLoRendido(): Promise<void> {
+  const [hecha] = await db.select().from(appKv).where(eq(appKv.clave, CLAVE_RECUPERADA)).limit(1);
+  if (hecha) return;
+
+  await reencolarFallidas();
+  await db
+    .insert(appKv)
+    .values({ clave: CLAVE_RECUPERADA, valor: String(Date.now()) })
+    .onConflictDoNothing();
 }
 
-/** El siguiente lote a enviar. Lo usará el motor de la Fase 2. */
-export async function proximoLote(limite = 50, ahora = Date.now()) {
-  return db
-    .select()
+export interface FilaPorEnviar extends FilaDeCola {
+  entidad: string;
+}
+
+/**
+ * Todo lo que no ha subido, con lo justo para decidir qué toca.
+ *
+ * Sin límite y sin el contenido: con las primeras 50 filas, 50 fotos esperando
+ * WiFi tapaban lo de atrás, y traer el contenido de todas para mandar una sería
+ * cargar en memoria preoperacionales enteros. El contenido se pide con
+ * `contenidoDeEnvio`, de a uno.
+ */
+export async function leerCola(): Promise<FilaPorEnviar[]> {
+  const filas = await db
+    .select({
+      seq: outbox.seq,
+      entidad: outbox.entidad,
+      entidadId: outbox.entidadId,
+      estado: outbox.estado,
+      intentos: outbox.intentos,
+      proximoIntentoEn: outbox.proximoIntentoEn,
+      duenoId: media.duenoId,
+      proposito: media.proposito,
+    })
     .from(outbox)
-    .where(and(eq(outbox.estado, 'pendiente'), lte(outbox.proximoIntentoEn, ahora)))
-    .orderBy(outbox.seq)
-    .limit(limite);
+    .leftJoin(media, and(eq(outbox.entidad, 'media'), eq(media.id, outbox.entidadId)))
+    .where(ne(outbox.estado, 'lista'))
+    .orderBy(outbox.seq);
+
+  return filas.map(({ proposito, estado, ...fila }) => ({
+    ...fila,
+    estado: estado === 'fallida' ? 'fallida' : 'pendiente',
+    soloConWifi: proposito !== null && soloConWifi(proposito),
+  }));
+}
+
+/** Lo que se manda de una fila. `null` si ya no está por enviar. */
+export async function contenidoDeEnvio(
+  seq: number,
+): Promise<{ claveIdempotencia: string; payload: unknown } | null> {
+  const [fila] = await db
+    .select({ claveIdempotencia: outbox.claveIdempotencia, payload: outbox.payload })
+    .from(outbox)
+    .where(and(eq(outbox.seq, seq), ne(outbox.estado, 'lista')))
+    .limit(1);
+  return fila ?? null;
 }
 
 /* ------------------------------------------------------------------------ */
@@ -172,6 +236,28 @@ export async function marcarEnviada(seq: number): Promise<void> {
     .update(outbox)
     .set({ estado: 'lista', ultimoError: null })
     .where(eq(outbox.seq, seq));
+
+  const ultimoPushEn = Date.now();
+  await db
+    .insert(estadoSincronizacion)
+    .values({ entidad: ENTIDAD_COLA, ultimoPushEn })
+    .onConflictDoUpdate({ target: estadoSincronizacion.entidad, set: { ultimoPushEn } });
+}
+
+/** Su fila en `estado_sincronizacion`, aparte de la del cursor de la bajada. */
+const ENTIDAD_COLA = 'cola';
+
+/**
+ * Cuándo llegó algo por última vez al servidor (spec 062, RF-34). `null` en un
+ * equipo que todavía no ha enviado nada: el inicio no inventa una hora.
+ */
+export async function ultimoEnvioEn(): Promise<number | null> {
+  const [fila] = await db
+    .select({ en: estadoSincronizacion.ultimoPushEn })
+    .from(estadoSincronizacion)
+    .where(eq(estadoSincronizacion.entidad, ENTIDAD_COLA))
+    .limit(1);
+  return fila?.en ?? null;
 }
 
 /**
@@ -179,8 +265,8 @@ export async function marcarEnviada(seq: number): Promise<void> {
  * `@/shared/rules/reintentos`, que es pura y está probada; aquí solo se guarda.
  *
  * `definitivo` es para lo que reintentar no arregla —el vehículo ya no existe,
- * el envío no valida—: se agotan los intentos de golpe en vez de gastar ocho
- * en algo que va a fallar las ocho veces.
+ * el envío no valida—: la fila sale de la cola. Lo demás vuelve a intentarse
+ * siempre, por muchos fallos que lleve (spec 062, RF-23).
  */
 export async function marcarFallida(
   seq: number,

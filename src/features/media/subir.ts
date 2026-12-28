@@ -21,12 +21,13 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { eq } from 'drizzle-orm';
 import { File } from 'expo-file-system';
-import * as Network from 'expo-network';
 
 import { db } from '@/db/local/client';
 import { media } from '@/db/local/schema';
 import { pedirBinarioConToken } from '@/features/sync/cliente-http';
 import { aHex } from '@/shared/cripto/formato-pbkdf2';
+
+import { hayWifi, soloConWifi } from './red';
 
 export type ResultadoImagen =
   /** Llegó al servidor. */
@@ -49,7 +50,7 @@ export async function subirImagen(
   if (!fila) return 'sin_archivo';
   if (fila.estadoSubida === 'subida') return 'subida';
 
-  if (!(await puedeSubirAhora(fila.proposito))) return 'espera_wifi';
+  if (soloConWifi(fila.proposito) && !(await hayWifi())) return 'espera_wifi';
 
   const archivo = new File(fila.uriLocal);
   if (!archivo.exists) return 'sin_archivo';
@@ -81,24 +82,6 @@ export async function subirImagen(
   await pedirBinarioConToken(`/api/movil/media/${mediaId}`, contenido, cabeceras);
 
   return 'subida';
-}
-
-/**
- * ¿Toca subir esta imagen con la red que hay ahora mismo?
- *
- * Si no se puede leer el estado de la red, se deja pasar. Quedarse esperando una
- * WiFi que nunca se confirma sería peor que gastar unos KB: la evidencia se
- * quedaría en el teléfono indefinidamente y nadie se enteraría.
- */
-async function puedeSubirAhora(proposito: string): Promise<boolean> {
-  if (proposito === 'firma_operador') return true;
-
-  try {
-    const estado = await Network.getNetworkStateAsync();
-    return estado.type === Network.NetworkStateType.WIFI;
-  } catch {
-    return true;
-  }
 }
 
 /** Cuántas imágenes siguen esperando, para poder decírselo al operador. */

@@ -11,8 +11,10 @@
  *
  *  2. **Un 401 se resuelve solo, una vez.** El access token dura una hora, así
  *     que caduca constantemente entre sincronizaciones. Refrescarlo y reintentar
- *     es lo normal, no un caso de error; si el refresco también falla, entonces
- *     sí hay que volver a activar el equipo y eso lo decide quien llamó.
+ *     es lo normal, no un caso de error. Si el servidor **dice** que ya no
+ *     reconoce el equipo, o que la cuenta está inactiva, se recuerda en
+ *     `estado-de-acceso`; si solo tropezó, el acceso se queda como estaba y no se
+ *     le pide nada al operador (spec 062, RF-5 y RF-6).
  */
 import { fetch as fetchBinario } from 'expo/fetch';
 
@@ -22,28 +24,38 @@ import {
   leerRefreshToken,
 } from '@/features/auth/almacen';
 
+import { esCuentaInactiva, motivoDeNoRenovar, type EstadoDeAcceso } from '@/shared/rules/acceso-del-celular';
+
+import { guardarEstadoDeAcceso } from './estado-de-acceso';
 import { urlDelServidor } from './servidor';
 
 /** Un fallo que quien llama puede distinguir de "no había red". */
 export class ErrorDelServidor extends Error {
   readonly estado: number;
-  /** El equipo tiene que volver a activarse: ni el refresco sirvió. */
-  readonly exigeReactivar: boolean;
+  /** Por qué este equipo no tiene acceso, si ese fue el fallo. Lo demás no es del acceso. */
+  readonly acceso: Exclude<EstadoDeAcceso, 'ok'> | null;
 
-  constructor(mensaje: string, estado: number, exigeReactivar = false) {
+  constructor(mensaje: string, estado: number, acceso: ErrorDelServidor['acceso'] = null) {
     super(mensaje);
     this.name = 'ErrorDelServidor';
     this.estado = estado;
-    this.exigeReactivar = exigeReactivar;
+    this.acceso = acceso;
     // Sin esto, `instanceof` falla al rebajar la clase a ES5.
     Object.setPrototypeOf(this, ErrorDelServidor.prototype);
   }
 }
 
-/** Sin red. Es lo normal en obra, no un error que haya que enseñar. */
+/**
+ * No se pudo hablar con el servidor. Es lo normal en obra, no un error que haya
+ * que enseñar.
+ *
+ * Entra aquí también no haber podido **renovar** por un tropiezo suyo: el registro
+ * que se iba a enviar no llegó a salir, así que no es un fallo de ese registro ni
+ * puede contarse como tal, y mucho menos como un rechazo.
+ */
 export class SinConexion extends Error {
-  constructor() {
-    super('Sin conexión.');
+  constructor(mensaje = 'Sin conexión.') {
+    super(mensaje);
     this.name = 'SinConexion';
     Object.setPrototypeOf(this, SinConexion.prototype);
   }
@@ -95,6 +107,8 @@ interface RespuestaLeible {
 async function leerCuerpo<T>(respuesta: RespuestaLeible): Promise<T> {
   const cuerpo: unknown = await respuesta.json().catch(() => null);
 
+  if (esCuentaInactiva(respuesta.status, cuerpo)) throw await sinAcceso('inactiva', respuesta.status);
+
   if (!respuesta.ok) {
     const detalle = cuerpo as { error?: string } | null;
     throw new ErrorDelServidor(
@@ -105,6 +119,20 @@ async function leerCuerpo<T>(respuesta: RespuestaLeible): Promise<T> {
   return cuerpo as T;
 }
 
+const MENSAJES_SIN_ACCESO = {
+  reactivar: 'Este equipo tiene que volver a activarse con un código.',
+  inactiva: 'La cuenta está inactiva. Comuníquese con su supervisor.',
+} as const;
+
+/** Recuerda por qué no hay acceso y devuelve el error que lo cuenta. */
+async function sinAcceso(
+  acceso: Exclude<EstadoDeAcceso, 'ok'>,
+  estado: number,
+): Promise<ErrorDelServidor> {
+  await guardarEstadoDeAcceso(acceso);
+  return new ErrorDelServidor(MENSAJES_SIN_ACCESO[acceso], estado, acceso);
+}
+
 /** Una llamada que no necesita token: activar el equipo. */
 export async function pedirSinToken<T>(ruta: string, datos: unknown): Promise<T> {
   return leerCuerpo<T>(await llamar(ruta, { method: 'POST', body: JSON.stringify(datos) }, null));
@@ -113,18 +141,30 @@ export async function pedirSinToken<T>(ruta: string, datos: unknown): Promise<T>
 /**
  * Una llamada autenticada, con refresco automático si el token caducó.
  *
- * El reintento es **uno solo**: si tras refrescar sigue dando 401, el problema
- * no es el token y volver a intentar solo alargaría la espera.
+ * Vale para las dos formas de llamar, JSON y bytes: dos caminos de autenticación
+ * distintos acabarían divergiendo.
+ *
+ * El reintento es **uno solo**. Si con el acceso recién renovado sigue dando 401,
+ * algo cambió entre medias —dieron de baja el equipo— y lo dirá la próxima
+ * renovación; del registro que se enviaba no dice nada.
  */
-export async function pedirConToken<T>(ruta: string, opciones: RequestInit = {}): Promise<T> {
+async function conAcceso<T>(llamada: (token: string) => Promise<RespuestaLeible>): Promise<T> {
   const token = await leerAccessToken();
-  if (!token) throw new ErrorDelServidor('Este equipo no está activado.', 401, true);
 
-  const primera = await llamar(ruta, opciones, token);
-  if (primera.status !== 401) return leerCuerpo<T>(primera);
+  let respuesta = token ? await llamada(token) : null;
+  if (!respuesta || respuesta.status === 401) {
+    respuesta = await llamada(await refrescar());
+    if (respuesta.status === 401) throw new SinConexion('El servidor no aceptó el acceso.');
+  }
 
-  const nuevo = await refrescar();
-  return leerCuerpo<T>(await llamar(ruta, opciones, nuevo));
+  const cuerpo = await leerCuerpo<T>(respuesta);
+  await guardarEstadoDeAcceso('ok');
+  return cuerpo;
+}
+
+/** Una llamada autenticada que manda o pide JSON. */
+export async function pedirConToken<T>(ruta: string, opciones: RequestInit = {}): Promise<T> {
+  return conAcceso<T>((token) => llamar(ruta, opciones, token));
 }
 
 /**
@@ -134,23 +174,13 @@ export async function pedirConToken<T>(ruta: string, opciones: RequestInit = {})
  * documenta para subir archivos, y el que maneja un cuerpo binario sin pasarlo
  * por base64 —que en una foto de 250 KB serían 80 KB de más por cada intento,
  * sobre la peor red del proyecto—.
- *
- * El token se resuelve igual que en `pedirConToken`, reusando el mismo refresco:
- * dos caminos de autenticación distintos acabarían divergiendo.
  */
 export async function pedirBinarioConToken<T>(
   ruta: string,
   cuerpo: Uint8Array<ArrayBuffer>,
   cabeceras: Record<string, string>,
 ): Promise<T> {
-  const token = await leerAccessToken();
-  if (!token) throw new ErrorDelServidor('Este equipo no está activado.', 401, true);
-
-  const primera = await llamarBinario(ruta, cuerpo, cabeceras, token);
-  if (primera.status !== 401) return leerCuerpo<T>(primera);
-
-  const nuevo = await refrescar();
-  return leerCuerpo<T>(await llamarBinario(ruta, cuerpo, cabeceras, nuevo));
+  return conAcceso<T>((token) => llamarBinario(ruta, cuerpo, cabeceras, token));
 }
 
 /** Más holgado que el de texto: una foto por 2G no cabe en veinte segundos. */
@@ -179,27 +209,38 @@ async function llamarBinario(
   }
 }
 
+/**
+ * Cambia el acceso vencido por uno nuevo.
+ *
+ * Mientras no se tenga el nuevo **guardado**, no se toca ni se usa nada: el
+ * servidor sigue aceptando el anterior hasta que vea el nuevo en uso (RF-1), así
+ * que cualquier tropiezo de aquí se arregla volviendo a preguntar.
+ */
 async function refrescar(): Promise<string> {
   const refreshToken = await leerRefreshToken();
-  if (!refreshToken) throw new ErrorDelServidor('Este equipo no está activado.', 401, true);
+  if (!refreshToken) throw await sinAcceso('reactivar', 401);
 
   const respuesta = await llamar(
     '/api/movil/refrescar',
     { method: 'POST', body: JSON.stringify({ refreshToken }) },
     null,
   );
+  const cuerpo = (await respuesta.json().catch(() => null)) as {
+    accessToken?: string;
+    refreshToken?: string;
+  } | null;
 
   if (!respuesta.ok) {
-    // El refresh token ya no vale: lo revocaron, o alguien más lo usó. Hay que
-    // volver a activar el equipo, y eso lo decide la pantalla, no este archivo.
-    throw new ErrorDelServidor(
-      'Este equipo tiene que volver a activarse con un código.',
-      respuesta.status,
-      true,
-    );
+    const motivo = motivoDeNoRenovar(respuesta.status, cuerpo);
+    if (motivo !== 'pasajero') throw await sinAcceso(motivo, respuesta.status);
+    throw new SinConexion(`No se pudo renovar el acceso: el servidor respondió ${respuesta.status}.`);
   }
 
-  const { accessToken, refreshToken: rotado } = await respuesta.json();
-  await guardarTokens(accessToken, rotado);
-  return accessToken;
+  // Un 200 al que se le cortó el cuerpo por el camino no trae nada que guardar.
+  if (!cuerpo?.accessToken || !cuerpo.refreshToken) {
+    throw new SinConexion('El acceso nuevo llegó incompleto.');
+  }
+
+  await guardarTokens(cuerpo.accessToken, cuerpo.refreshToken);
+  return cuerpo.accessToken;
 }

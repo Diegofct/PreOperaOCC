@@ -53,11 +53,17 @@ export async function guardarEnrolamiento(datos: Enrolamiento): Promise<void> {
   ]);
 }
 
+/**
+ * Guarda el acceso nuevo, **primero el de renovación** (spec 062, RF-1).
+ *
+ * En ese orden y no a la vez: usar el corto es lo que le dice al servidor que el
+ * de renovación llegó, y ahí deja de aceptar el anterior. Si la app muriera con el
+ * corto guardado y el otro no, el celular quedaría desconectado. Al revés solo
+ * queda un corto vencido, que se renueva.
+ */
 export async function guardarTokens(accessToken: string, refreshToken: string): Promise<void> {
-  await Promise.all([
-    SecureStore.setItemAsync(CLAVES.accessToken, accessToken),
-    SecureStore.setItemAsync(CLAVES.refreshToken, refreshToken),
-  ]);
+  await SecureStore.setItemAsync(CLAVES.refreshToken, refreshToken);
+  await SecureStore.setItemAsync(CLAVES.accessToken, accessToken);
 }
 
 /** El hash del respaldo, o `null` si este equipo no tiene recuperación offline. */

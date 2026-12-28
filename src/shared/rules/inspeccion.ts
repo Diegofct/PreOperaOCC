@@ -358,3 +358,46 @@ export function validarMedidor(
 
   return { estado: 'ok' };
 }
+
+export type ClaseDeMedidor = 'horometro' | 'odometro';
+
+export interface LecturaPorRevisar {
+  clase: ClaseDeMedidor;
+  /** `null` si no se escribió: que falte una obligatoria se mira aparte. */
+  valor: number | null;
+  anterior: number | null | undefined;
+}
+
+export type ProblemaDeMedidor = Exclude<VeredictoMedidor, { estado: 'ok' }> & { clase: ClaseDeMedidor };
+
+/**
+ * El siguiente problema por resolver entre **todas** las lecturas, o `null` si se
+ * puede seguir (spec 062, RF-36 a RF-39).
+ *
+ * La pantalla las revisaba en fila, y confirmar el salto de la primera seguía
+ * derecho a la firma: un equipo con los dos medidores podía firmarse con el
+ * odómetro hacia atrás, y ese número llega a los mantenimientos. Por eso quien
+ * pregunta **vuelve a llamar** con lo ya confirmado, y no decide por su cuenta
+ * qué falta.
+ *
+ * Lo que retrocede va primero, aunque sea la segunda lectura: no tiene salida
+ * por confirmación, y pedir que se confirme un salto para después negar la firma
+ * sería hacer perder un paso. Confirmar nunca lo tapa.
+ */
+export function revisarMedidores(
+  lecturas: readonly LecturaPorRevisar[],
+  saltosConfirmados: readonly ClaseDeMedidor[] = [],
+): ProblemaDeMedidor | null {
+  const problemas: ProblemaDeMedidor[] = [];
+  for (const { clase, valor, anterior } of lecturas) {
+    if (valor == null) continue;
+    const veredicto = validarMedidor(clase, valor, anterior);
+    if (veredicto.estado !== 'ok') problemas.push({ ...veredicto, clase });
+  }
+
+  return (
+    problemas.find((p) => p.estado === 'retrocede') ??
+    problemas.find((p) => !saltosConfirmados.includes(p.clase)) ??
+    null
+  );
+}

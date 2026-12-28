@@ -70,8 +70,11 @@ import {
   itemsMarcablesEnBloque,
   periodicidadesAplicables,
   respuestasDeMedidores,
+  revisarMedidores,
   validarMedidor,
+  type ClaseDeMedidor,
   type FirmaDelDia,
+  type LecturaPorRevisar,
 } from '../src/shared/rules/inspeccion';
 import { fusionarVehiculo, mayorMedidor, type VehiculoLocal } from '../src/shared/rules/fusion';
 import { leerLectura, mostrarLectura, tieneDecimalesDeLectura } from '../src/shared/rules/lecturas';
@@ -1114,13 +1117,16 @@ import {
 import { vehiculos } from '../src/db/servidor/esquema';
 import { alcanzaLaImagen, alcanzaLaObra, esDeSusObras, filtroDeObra, obraParaEscribir } from '../src/features/servidor/alcance';
 import type { PersonaEnSesion } from '../src/features/auth/servidor/sesion';
+import { esCuentaInactiva, motivoDeNoRenovar } from '../src/shared/rules/acceso-del-celular';
 import {
-  debeRendirse,
+  elegirEnvios,
   esperaDeReintento,
+  esperaHastaLaProxima,
   ESPERA_MAXIMA_MS,
   fallaDefinitiva,
-  INTENTOS_MAXIMOS,
+  resumenDeCola,
   siguienteIntento,
+  type FilaDeCola,
 } from '../src/shared/rules/reintentos';
 import {
   avanceDeMedidor,
@@ -2037,6 +2043,69 @@ prueba('una jornada normal pasa sin molestar al operador', () => {
   assert.equal(validarMedidor('horometro', 1248, 1240).estado, 'ok');
   assert.equal(validarMedidor('odometro', 210_700, 210_450).estado, 'ok');
   assert.equal(validarMedidor('horometro', 500, null).estado, 'ok');
+});
+
+/* Los dos medidores a la vez (spec 062, T20). Último registro: 1240 h y 210450 km. */
+const LECTURA_H = { bien: 1248, salta: 12_400, retrocede: 1180, falta: null } as const;
+const LECTURA_KM = { bien: 210_700, salta: 2_104_500, retrocede: 210_000, falta: null } as const;
+type CasoDeLectura = keyof typeof LECTURA_H;
+const lecturasDe = (h: CasoDeLectura, km: CasoDeLectura): LecturaPorRevisar[] => [
+  { clase: 'horometro', valor: LECTURA_H[h], anterior: 1240 },
+  { clase: 'odometro', valor: LECTURA_KM[km], anterior: 210_450 },
+];
+
+/** Lo que hace la pantalla con un operador que toca «Es correcto» en todo. */
+function firmarConfirmandoTodo(lecturas: LecturaPorRevisar[]): { firma: boolean; preguntas: ClaseDeMedidor[] } {
+  const preguntas: ClaseDeMedidor[] = [];
+  for (let paso = 0; paso < 5; paso++) {
+    const problema = revisarMedidores(lecturas, preguntas);
+    if (!problema) return { firma: true, preguntas };
+    if (problema.estado === 'retrocede') return { firma: false, preguntas };
+    preguntas.push(problema.clase);
+  }
+  throw new Error('la revisión de medidores no termina');
+}
+
+prueba('062/RF-36 a RF-39 (T20): las 16 combinaciones de los dos medidores', () => {
+  const casos: CasoDeLectura[] = ['bien', 'salta', 'retrocede', 'falta'];
+  for (const h of casos) {
+    for (const km of casos) {
+      const { firma, preguntas } = firmarConfirmandoTodo(lecturasDe(h, km));
+      const retrocede = h === 'retrocede' || km === 'retrocede';
+      const saltos = [...(h === 'salta' ? ['horometro'] : []), ...(km === 'salta' ? ['odometro'] : [])];
+
+      assert.equal(firma, !retrocede, `horómetro ${h}, odómetro ${km}`);
+      // Lo que no se puede firmar se dice de una vez, sin pedir confirmar nada antes.
+      assert.deepEqual(preguntas, retrocede ? [] : saltos, `horómetro ${h}, odómetro ${km}`);
+    }
+  }
+});
+
+prueba('062/RF-37, RF-39 (T20): confirmar el salto del horómetro no deja firmar con el odómetro hacia atrás', () => {
+  // La demo de la spec, y el fallo que había: tras confirmar no se miraba el odómetro.
+  const problema = revisarMedidores(lecturasDe('salta', 'retrocede'), ['horometro']);
+  assert.equal(problema?.estado, 'retrocede');
+  assert.equal(problema?.clase, 'odometro');
+  assert.match(problema?.mensaje ?? '', /fue 210450 km y usted escribió 210000 km/);
+
+  // Confirmar no tapa un retroceso, ni el de esa misma lectura.
+  assert.equal(revisarMedidores(lecturasDe('bien', 'retrocede'), ['horometro', 'odometro'])?.estado, 'retrocede');
+});
+
+prueba('062/RF-36 (T20): un solo medidor, o sin lectura anterior, se revisa como antes', () => {
+  assert.equal(revisarMedidores([]), null);
+  assert.equal(revisarMedidores([{ clase: 'horometro', valor: 500, anterior: null }]), null);
+  assert.equal(revisarMedidores([{ clase: 'odometro', valor: 500, anterior: undefined }]), null);
+  assert.equal(revisarMedidores(lecturasDe('salta', 'falta'))?.clase, 'horometro');
+  assert.equal(revisarMedidores(lecturasDe('falta', 'salta'))?.clase, 'odometro');
+});
+
+prueba('062/RF-36 (T20): la pantalla no revisa medidores por su cuenta', () => {
+  // Era ahí donde se perdía la segunda lectura. Si vuelve a decidir sola, esto falla.
+  const pantalla = readFileSync('src/features/checklists/pantalla-preoperacional.tsx', 'utf8');
+  assert.doesNotMatch(pantalla, /validarMedidor/);
+  assert.match(pantalla, /revisarMedidores\(lecturas, confirmados\)/);
+  assert.match(pantalla, /onPress: \(\) => revisarLecturas\(lecturas, \[\.\.\.confirmados, problema\.clase\]\)/);
 });
 
 /* ------------------------------------------------------------------------ */
@@ -3156,43 +3225,47 @@ prueba('la espera crece con cada fallo y no pasa del tope', () => {
 
   // Sin fallos no hay espera: el primer envío sale de inmediato.
   assert.equal(esperaDeReintento(0), 0);
+
+  // 062/RF-21, RF-22 (T18): cada espera es mayor que la anterior hasta los 15 minutos, y ahí se queda.
+  assert.equal(ESPERA_MAXIMA_MS, 15 * 60_000);
+  for (let intentos = 1; intentos <= 30; intentos++) {
+    const [antes, espera] = [esperaDeReintento(intentos - 1), esperaDeReintento(intentos)];
+    assert.ok(espera > antes || espera === ESPERA_MAXIMA_MS, `la espera del intento ${intentos} no creció`);
+  }
+  assert.equal(esperaDeReintento(8), 640_000);
+  assert.equal(esperaDeReintento(9), ESPERA_MAXIMA_MS);
+  assert.equal(esperaDeReintento(5_000), ESPERA_MAXIMA_MS);
 });
 
-prueba('los reintentos se acaban y la fila deja de volver sola a la cola', () => {
+prueba('062/RF-21 a RF-23 (T18): un fallo pasajero no se rinde por la cantidad de intentos', () => {
   const ahora = 1_000_000;
+  let intentos = 0;
 
-  const primero = siguienteIntento(0, ahora);
-  assert.equal(primero.estado, 'pendiente');
-  assert.equal(primero.intentos, 1);
-  assert.equal(primero.proximoIntentoEn, ahora + 5_000);
-
-  // Justo antes del tope todavía se reintenta.
-  const penultimo = siguienteIntento(INTENTOS_MAXIMOS - 2, ahora);
-  assert.equal(penultimo.estado, 'pendiente');
-  assert.ok(penultimo.proximoIntentoEn > ahora);
-
-  // Y al llegar, se rinde. `proximoIntentoEn` queda en 0: una fecha futura
-  // sugeriría que va a volver sola, y no va.
-  const ultimo = siguienteIntento(INTENTOS_MAXIMOS - 1, ahora);
-  assert.equal(ultimo.estado, 'fallida');
-  assert.equal(ultimo.intentos, INTENTOS_MAXIMOS);
-  assert.equal(ultimo.proximoIntentoEn, 0);
-
-  assert.equal(debeRendirse(INTENTOS_MAXIMOS - 1), false);
-  assert.equal(debeRendirse(INTENTOS_MAXIMOS), true);
+  for (let fallo = 1; fallo <= 30; fallo++) {
+    const resultado = siguienteIntento(intentos, ahora);
+    assert.equal(resultado.estado, 'pendiente', `se rindió en el fallo ${fallo}`);
+    assert.equal(resultado.intentos, fallo);
+    assert.equal(resultado.proximoIntentoEn, ahora + esperaDeReintento(fallo));
+    assert.ok(resultado.proximoIntentoEn <= ahora + 15 * 60_000);
+    intentos = resultado.intentos;
+  }
 });
 
 prueba('el rechazo de una asignación del celular no atasca la cola', () => {
   // Spec 012 / RF-4 y RF-5. El servidor responde 422 a las autoasignaciones de un
   // teléfono sin actualizar, y **eso tiene que ser definitivo**: si se tratara
-  // como un fallo pasajero, esa fila se reintentaría ocho veces cortando la tanda
+  // como un fallo pasajero, esa fila se reintentaría para siempre cortando la tanda
   // cada vez, y los preoperacionales firmados que van detrás no subirían.
   assert.equal(fallaDefinitiva(422), true);
   assert.equal(fallaDefinitiva(400), true);
+  // 062/RF-28 (T18): lo que pesa de más va a pesar lo mismo en el siguiente intento.
+  assert.equal(fallaDefinitiva(413), true);
   // Lo que sí puede arreglarse esperando no se da por perdido.
   assert.equal(fallaDefinitiva(409), false);
   assert.equal(fallaDefinitiva(500), false);
   assert.equal(fallaDefinitiva(404), false);
+  assert.equal(fallaDefinitiva(429), false);
+  assert.equal(fallaDefinitiva(503), false);
 
   // Y una vez marcada definitiva, no vuelve sola a la cola.
   const resultado = siguienteIntento(0, 1_000_000, { definitivo: fallaDefinitiva(422) });
@@ -3212,12 +3285,220 @@ prueba('confirmar una asignación ya no es una acción que el panel pueda pedir'
   assert.equal(asignacionEditada.safeParse({ accion: 'confirmar' }).success, false);
 });
 
-prueba('un error que reintentar no arregla se rinde de una vez', () => {
-  // El vehículo ya no existe en el servidor, o el envío no valida. Gastar ocho
-  // reintentos en eso solo retrasa que el operador se entere.
-  const resultado = siguienteIntento(0, 1_000_000, { definitivo: true });
-  assert.equal(resultado.estado, 'fallida');
-  assert.equal(resultado.intentos, INTENTOS_MAXIMOS);
+prueba('062/RF-28 (T18): un rechazo sale de la cola de una vez, lleve los fallos que lleve', () => {
+  // El vehículo ya no existe en el servidor, o el envío no valida. Reintentarlo solo
+  // retrasa que el operador se entere. `proximoIntentoEn` queda en 0: no va a volver sola.
+  for (const previos of [0, 1, 7, 8, 30]) {
+    const resultado = siguienteIntento(previos, 1_000_000, { definitivo: true });
+    assert.deepEqual(resultado, { estado: 'fallida', intentos: previos + 1, proximoIntentoEn: 0 });
+  }
+});
+
+
+/* Qué se envía (spec 062, T19). `AHORA` es una hora cualquiera del reloj del celular. */
+const AHORA_COLA = 1_800_000_000_000;
+const MINUTO_COLA = 60_000;
+
+/** Un registro sin fallos, listo para salir; cada caso cambia lo suyo. */
+const registroEnCola = (seq: number, cambios: Partial<FilaDeCola> = {}): FilaDeCola => ({
+  seq,
+  entidadId: `registro-${seq}`,
+  duenoId: null,
+  estado: 'pendiente',
+  intentos: 0,
+  proximoIntentoEn: 0,
+  soloConWifi: false,
+  ...cambios,
+});
+const firmaEnCola = (seq: number, duenoSeq: number, cambios: Partial<FilaDeCola> = {}): FilaDeCola =>
+  registroEnCola(seq, { entidadId: `imagen-${seq}`, duenoId: `registro-${duenoSeq}`, ...cambios });
+const fotoEnCola = (seq: number, duenoSeq: number, cambios: Partial<FilaDeCola> = {}): FilaDeCola =>
+  firmaEnCola(seq, duenoSeq, { soloConWifi: true, ...cambios });
+const esperandoTurno = (intentos: number, minutos = 5): Partial<FilaDeCola> => ({
+  intentos,
+  proximoIntentoEn: AHORA_COLA + minutos * MINUTO_COLA,
+});
+
+prueba('062/RF-26 (T19): sale todo en el orden en que se creó, cada registro con sus imágenes detrás', () => {
+  const cola = [registroEnCola(4), firmaEnCola(2, 1), fotoEnCola(3, 1), registroEnCola(1), firmaEnCola(5, 4)];
+  assert.deepEqual(elegirEnvios(cola, AHORA_COLA, { hayWifi: true }), { envios: [1, 2, 3, 4, 5], proximaEn: null });
+  assert.deepEqual(elegirEnvios([], AHORA_COLA, { hayWifi: true }), { envios: [], proximaEn: null });
+
+  // Una imagen cuyo registro ya subió (no está en la cola) no espera a nadie.
+  assert.deepEqual(elegirEnvios([firmaEnCola(9, 1)], AHORA_COLA, { hayWifi: false }).envios, [9]);
+});
+
+prueba('062/RF-26 (T19): con menos de 8 fallos, el que espera su turno detiene a los de atrás', () => {
+  for (const intentos of [1, 7]) {
+    const cola = [registroEnCola(1), registroEnCola(2, esperandoTurno(intentos)), registroEnCola(3)];
+    assert.deepEqual(elegirEnvios(cola, AHORA_COLA, { hayWifi: true }), {
+      envios: [1],
+      proximaEn: AHORA_COLA + 5 * MINUTO_COLA,
+    });
+  }
+
+  // Al cumplirse su hora, exacta, salen él y los de atrás.
+  const cumplida = [registroEnCola(2, { intentos: 7, proximoIntentoEn: AHORA_COLA }), registroEnCola(3)];
+  assert.deepEqual(elegirEnvios(cumplida, AHORA_COLA, { hayWifi: true }).envios, [2, 3]);
+});
+
+prueba('062/RF-62 a RF-64 (T19): con 8 fallos deja pasar a los demás, y sus imágenes esperan con él', () => {
+  for (const intentos of [8, 30]) {
+    const cola = [
+      registroEnCola(1, esperandoTurno(intentos, 15)),
+      firmaEnCola(2, 1),
+      fotoEnCola(3, 1),
+      registroEnCola(4),
+      firmaEnCola(5, 4),
+    ];
+    assert.deepEqual(elegirEnvios(cola, AHORA_COLA, { hayWifi: true }), {
+      envios: [4, 5],
+      proximaEn: AHORA_COLA + 15 * MINUTO_COLA,
+    });
+
+    // Se sigue intentando: a su hora vuelve a ir de primero, con lo suyo detrás.
+    const luego = elegirEnvios(cola, AHORA_COLA + 15 * MINUTO_COLA, { hayWifi: true });
+    assert.deepEqual(luego, { envios: [1, 2, 3, 4, 5], proximaEn: null });
+  }
+
+  // La próxima hora es la más cercana de los que esperan, no la del primero.
+  const dos = [registroEnCola(1, esperandoTurno(9, 12)), registroEnCola(2, esperandoTurno(2, 3)), registroEnCola(3)];
+  assert.deepEqual(elegirEnvios(dos, AHORA_COLA, { hayWifi: true }), {
+    envios: [],
+    proximaEn: AHORA_COLA + 3 * MINUTO_COLA,
+  });
+});
+
+prueba('062/RF-27, RF-28 (T19): lo rechazado no sale ni detiene a nadie, y sus imágenes no salen sin él', () => {
+  const cola = [registroEnCola(1, { estado: 'fallida', intentos: 1 }), firmaEnCola(2, 1), registroEnCola(3), firmaEnCola(4, 3)];
+  assert.deepEqual(elegirEnvios(cola, AHORA_COLA, { hayWifi: true }), { envios: [3, 4], proximaEn: null });
+
+  // Una imagen rechazada tampoco detiene a su registro ni a las otras.
+  const conFotoRechazada = [registroEnCola(1), firmaEnCola(2, 1, { estado: 'fallida' }), fotoEnCola(3, 1)];
+  assert.deepEqual(elegirEnvios(conFotoRechazada, AHORA_COLA, { hayWifi: true }).envios, [1, 3]);
+});
+
+prueba('062/RF-30 (T19): 60 fotos esperando WiFi no tapan lo que viene detrás', () => {
+  const fotos = Array.from({ length: 60 }, (_, i) => fotoEnCola(i + 2, 1));
+  const cola = [registroEnCola(1), ...fotos, firmaEnCola(62, 1), registroEnCola(63), firmaEnCola(64, 63)];
+  assert.deepEqual(elegirEnvios(cola, AHORA_COLA, { hayWifi: false }), { envios: [1, 62, 63, 64], proximaEn: null });
+  assert.equal(elegirEnvios(cola, AHORA_COLA, { hayWifi: true }).envios.length, 64);
+
+  // Aunque una ya hubiera fallado con WiFi: sin ella no detiene ni programa nada.
+  const fallo = [fotoEnCola(1, 99, esperandoTurno(3)), registroEnCola(2)];
+  assert.deepEqual(elegirEnvios(fallo, AHORA_COLA, { hayWifi: false }), { envios: [2], proximaEn: null });
+});
+
+prueba('062/RF-22 (T19): cambiar el reloj no deja un envío esperando más de 15 minutos', () => {
+  const cola = [registroEnCola(1, esperandoTurno(3, 15)), registroEnCola(2)];
+
+  // Justo 15 minutos es una espera de verdad; un milisegundo más ya no puede serlo.
+  assert.deepEqual(elegirEnvios(cola, AHORA_COLA, { hayWifi: true }).envios, []);
+  assert.deepEqual(elegirEnvios(cola, AHORA_COLA - 1, { hayWifi: true }).envios, [1, 2]);
+
+  // Atrasado o adelantado un día.
+  for (const cambio of [-24 * 60 * MINUTO_COLA, 24 * 60 * MINUTO_COLA]) {
+    assert.deepEqual(elegirEnvios(cola, AHORA_COLA + cambio, { hayWifi: true }).envios, [1, 2]);
+  }
+
+  // Atrasado menos que eso, la espera nunca pasa de los 15 minutos.
+  const pocoAtrasado = elegirEnvios(cola, AHORA_COLA + 5 * MINUTO_COLA, { hayWifi: true });
+  assert.ok(pocoAtrasado.proximaEn !== null && pocoAtrasado.proximaEn - (AHORA_COLA + 5 * MINUTO_COLA) <= ESPERA_MAXIMA_MS);
+});
+
+prueba('062/RF-26, RF-62 a RF-64 (T19): con un registro que siempre falla, los demás suben en orden y nada se pierde', () => {
+  // El uso que hará la cola: enviar el primero de la lista y volver a preguntar. El
+  // servidor de mentira falla siempre con el registro 1 y recibe lo demás.
+  let cola = [registroEnCola(1), firmaEnCola(2, 1), registroEnCola(3), firmaEnCola(4, 3), registroEnCola(5)];
+  const recibidos: number[] = [];
+  let reloj = AHORA_COLA;
+  let fallos = 0;
+
+  for (let paso = 0; paso < 60; paso++) {
+    const { envios, proximaEn } = elegirEnvios(cola, reloj, { hayWifi: true });
+    const seq = envios[0];
+    if (seq === undefined) {
+      assert.ok(proximaEn !== null && proximaEn > reloj, 'quedó algo pendiente sin próxima hora');
+      reloj = proximaEn;
+      continue;
+    }
+    if (seq !== 1) {
+      assert.ok(fallos >= 8, `salió el ${seq} con solo ${fallos} fallos del primero`);
+      recibidos.push(seq);
+      cola = cola.filter((f) => f.seq !== seq);
+      continue;
+    }
+    fallos += 1;
+    cola = cola.map((f) => {
+      if (f.seq !== 1) return f;
+      const { intentos, proximoIntentoEn } = siguienteIntento(f.intentos, reloj);
+      return { ...f, intentos, proximoIntentoEn };
+    });
+  }
+
+  assert.deepEqual(recibidos, [3, 4, 5]);
+  assert.deepEqual(cola.map((f) => f.seq), [1, 2]);
+  assert.ok(fallos > 20, 'dejó de intentar el que falla');
+});
+
+
+prueba('062/RF-5, RF-6, RF-8, RF-19 (T22): solo dos respuestas dicen algo del acceso; lo demás es pasajero', () => {
+  assert.equal(motivoDeNoRenovar(401, { error: 'x' }), 'reactivar');
+  assert.equal(motivoDeNoRenovar(403, { error: 'x', codigo: 'cuenta_inactiva' }), 'inactiva');
+  for (const estado of [400, 403, 404, 408, 413, 422, 429, 500, 502, 503, 504]) {
+    assert.equal(motivoDeNoRenovar(estado, { error: 'x' }), 'pasajero', `el ${estado} no es del acceso`);
+    assert.equal(motivoDeNoRenovar(estado, null), 'pasajero');
+  }
+
+  // El código cuenta solo con su 403, y un 403 de otra cosa no es la cuenta.
+  assert.equal(esCuentaInactiva(500, { codigo: 'cuenta_inactiva' }), false);
+  assert.equal(esCuentaInactiva(403, { codigo: 'otra_cosa' }), false);
+  assert.equal(esCuentaInactiva(403, 'cuenta_inactiva'), false);
+});
+
+
+prueba('062/RF-20 a RF-22 (T23): cuándo se despierta la cola sola, y cuándo no', () => {
+  const fin = { hayRed: true, sinAcceso: false, sinRespuesta: 0, proximaEn: null };
+  const en = (ms: number) => ({ ...fin, proximaEn: AHORA_COLA + ms });
+
+  // Nada pendiente de un reloj: no hay temporizador.
+  assert.equal(esperaHastaLaProxima(fin, AHORA_COLA), null);
+  assert.equal(esperaHastaLaProxima(en(40_000), AHORA_COLA), 40_000);
+
+  // Sin red o sin acceso tampoco, aunque quede algo por enviar.
+  assert.equal(esperaHastaLaProxima({ ...en(40_000), hayRed: false }, AHORA_COLA), null);
+  assert.equal(esperaHastaLaProxima({ ...en(40_000), hayRed: false, sinRespuesta: 3 }, AHORA_COLA), null);
+  assert.equal(esperaHastaLaProxima({ ...en(40_000), sinAcceso: true }, AHORA_COLA), null);
+
+  // Con red y el servidor callado, espera cada vez más, hasta los 15 minutos.
+  const callado = [1, 2, 3, 9, 50].map((sinRespuesta) => esperaHastaLaProxima({ ...fin, sinRespuesta }, AHORA_COLA));
+  assert.deepEqual(callado, [5_000, 10_000, 20_000, ESPERA_MAXIMA_MS, ESPERA_MAXIMA_MS]);
+
+  // Una hora ya cumplida no encadena pasadas sin pausa, y un reloj movido no espera de más.
+  assert.equal(esperaHastaLaProxima(en(-60_000), AHORA_COLA), 1_000);
+  assert.equal(esperaHastaLaProxima(en(24 * 60 * MINUTO_COLA), AHORA_COLA), ESPERA_MAXIMA_MS);
+});
+
+
+prueba('062/RF-31, RF-32 (T24): cuenta registros y no filas, y cada uno de un solo lado', () => {
+  const rechazada = { estado: 'fallida' } as const;
+  assert.deepEqual(resumenDeCola([]), { esperan: 0, rechazados: 0 });
+
+  // Un preoperacional con su firma y tres fotos es uno.
+  const uno = [registroEnCola(1), firmaEnCola(2, 1), fotoEnCola(3, 1), fotoEnCola(4, 1), fotoEnCola(5, 1)];
+  assert.deepEqual(resumenDeCola(uno), { esperan: 1, rechazados: 0 });
+  // Ya subió y le faltan las fotos: sigue esperando, y sigue siendo uno.
+  assert.deepEqual(resumenDeCola(uno.slice(2)), { esperan: 1, rechazados: 0 });
+  // Por muchos fallos pasajeros que lleve, espera: no está rechazado.
+  assert.deepEqual(resumenDeCola([registroEnCola(1, esperandoTurno(30))]), { esperan: 1, rechazados: 0 });
+
+  // Rechazado: sus imágenes no cuentan como otro que espera.
+  const cola = [registroEnCola(1, rechazada), firmaEnCola(2, 1), registroEnCola(3), firmaEnCola(4, 3), registroEnCola(5)];
+  assert.deepEqual(resumenDeCola(cola), { esperan: 2, rechazados: 1 });
+  // También si lo rechazado fue solo una imagen, y sin importar el orden.
+  const conFoto = [firmaEnCola(2, 1), fotoEnCola(3, 1, rechazada), fotoEnCola(4, 1)];
+  assert.deepEqual(resumenDeCola(conFoto), { esperan: 0, rechazados: 1 });
+  assert.deepEqual(resumenDeCola([...conFoto].reverse()), { esperan: 0, rechazados: 1 });
 });
 
 

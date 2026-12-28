@@ -38,9 +38,8 @@ import {
 } from '@/db/local/schema';
 import { fusionarVehiculo, type VehiculoLocal } from '@/shared/rules/fusion';
 
+import { ErrorDelServidor, pedirConToken } from './cliente-http';
 import { guardarDesfaseDeReloj } from './reloj';
-
-import { pedirConToken } from './cliente-http';
 
 /** La única fila de cursor: la instantánea es conjunta y no se parte por tabla. */
 const ENTIDAD_CURSOR = 'replicas';
@@ -58,7 +57,7 @@ interface Instantanea {
 }
 
 export interface ResultadoPull {
-  estado: 'aplicada' | 'sin_cambios' | 'sin_conexion' | 'reactivar';
+  estado: 'aplicada' | 'sin_cambios' | 'sin_conexion' | 'reactivar' | 'inactiva';
   cursor?: string;
 }
 
@@ -74,8 +73,8 @@ async function cursorGuardado(): Promise<string | null> {
 /**
  * Pide la instantánea y la aplica. Nunca lanza por falta de red.
  *
- * Devuelve `reactivar` cuando el equipo dejó de estar autorizado: eso sí tiene
- * que llegar a la interfaz, porque el operador necesita un código nuevo.
+ * Devuelve `reactivar` cuando el equipo dejó de estar autorizado, e `inactiva`
+ * cuando la que está de baja es la cuenta. Quien los recuerda es `cliente-http`.
  */
 export async function sincronizar(): Promise<ResultadoPull> {
   const desde = await cursorGuardado();
@@ -85,8 +84,8 @@ export async function sincronizar(): Promise<ResultadoPull> {
   try {
     instantanea = await pedirConToken<Instantanea>(ruta);
   } catch (fallo) {
-    if (fallo instanceof Error && 'exigeReactivar' in fallo && fallo.exigeReactivar) {
-      return { estado: 'reactivar' };
+    if (fallo instanceof ErrorDelServidor && fallo.acceso) {
+      return { estado: fallo.acceso };
     }
     // Sin red, o el servidor no está: es lo normal en obra. Se vuelve a
     // intentar solo, sin molestar a nadie.
