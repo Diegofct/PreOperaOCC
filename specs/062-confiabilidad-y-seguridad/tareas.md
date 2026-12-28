@@ -197,3 +197,5 @@ dos, con el sí de Diego.
   Tampoco entró nada de la app del operador. El panel compilado abre hasta el ingreso, también desde las rutas del operador.
 - T28, preparación (2026-12-28): el APK pasa a llamar a `kontrola.grupohs.co`, con el sí de Diego; se comprobó que atiende las rutas del
   celular. El bloque viejo del Caddy se queda: lo usan los APK ya instalados y los flujos de n8n.
+- T28, primera compilación (2026-12-28): falló en Expo por falta de memoria, no por el código. Al compilar el APK, Expo empaqueta también
+  todas las rutas `+api.ts`, y con las de hoy pasa de los 4 GB que Node usa de tope. `NODE_OPTIONS` en `eas.json` lo sube a 8 GB.
