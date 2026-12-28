@@ -1,6 +1,8 @@
 import { obraDelContrato } from '@/features/contratos/servidor/contrato';
 import { gruposElegidos, seleccionDeHojasPedida } from '@/features/panel/planificacion';
 import { iniciarLectura } from '@/features/planificacion/servidor/lecturas';
+import { TAMANO_MAXIMO } from '@/features/presupuestos/servidor/importar';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { errorDePeticion, errorDeValidacion, ok, responder } from '@/features/servidor/respuestas';
 
@@ -45,7 +47,8 @@ export async function POST(peticion: Request) {
     const elegidos = gruposElegidos.safeParse(grupos.datos ?? {});
     if (!elegidos.success) return errorDeValidacion(elegidos.error);
 
-    const iniciada = await iniciarLectura(sesion, obraId, new Uint8Array(await peticion.arrayBuffer()), seleccion.data, {
+    const contenido = await bytesDelCuerpo(peticion, TAMANO_MAXIMO);
+    const iniciada = await iniciarLectura(sesion, obraId, contenido, seleccion.data, {
       sustituir: parametros.get('sustituir') === '1',
       grupos: elegidos.data,
     });

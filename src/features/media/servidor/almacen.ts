@@ -116,6 +116,12 @@ function extensionDe(mime: string): string {
   return EXTENSIONES[mime] ?? 'jpg';
 }
 
+/** La extensión de un tipo, o `null` si no se conoce: a quien descarga no se le inventa un `.jpg`. */
+export function extensionConocida(mime: string): string | null {
+  const nombre = mime.split(';')[0].trim().toLowerCase();
+  return Object.hasOwn(EXTENSIONES, nombre) ? EXTENSIONES[nombre] : null;
+}
+
 /**
  * Sube un archivo. Sobrescribe si la clave ya existe.
  *

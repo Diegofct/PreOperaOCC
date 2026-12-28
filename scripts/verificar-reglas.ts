@@ -19,7 +19,9 @@ import {
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
-import { readdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { inflateSync } from 'node:zlib';
 import { PDFDocument, PDFRawStream } from 'pdf-lib';
@@ -27,10 +29,18 @@ import { PDFDocument, PDFRawStream } from 'pdf-lib';
 import {
   generarClaveTemporal,
   hashDeClave,
+  hashDeToken,
   medirCostoDeClave,
   verificarClave,
 } from '../src/features/auth/servidor/cripto';
+import {
+  derivarRefreshSiguiente,
+  emitirAccessToken,
+  huellaDeRenovacion,
+  leerAccessToken,
+} from '../src/features/auth/servidor/tokens';
 import { firmarPeticion } from '../src/features/media/servidor/firma-s3';
+import { bytesDelCuerpo, CuerpoMuyGrande, formularioDelCuerpo, jsonDelCuerpo, MAXIMO_SIN_ARCHIVO, soltarLoNoLeido } from '../src/features/servidor/cuerpo';
 import { respuestaEnviada } from '../src/features/servidor/envios';
 import {
   conReintentoSiChoca,
@@ -1039,6 +1049,7 @@ import { hojasDelLibro } from '../src/features/presupuestos/servidor/leer-excel'
 import { marcarLibro } from '../src/features/servidor/marca-de-archivos';
 import { pdfDelAsistente } from '../src/features/asistente/servidor/archivos/pdf';
 import { wordDelAsistente } from '../src/features/asistente/servidor/archivos/word';
+import { BOTON_DE_IMPRIMIR } from '../src/features/panel/boton-de-imprimir';
 import { PIE_PARA_IMPRIMIR } from '../src/features/panel/pie-para-imprimir';
 import { iconoDeLaPestana } from '../src/features/panel/icono-de-la-pestana';
 import {
@@ -1201,6 +1212,7 @@ import {
 } from '../src/shared/rules/almacen-importacion-ia';
 import { confirmacionDeImportacion } from '../src/features/panel/almacen-importacion';
 import { pdfCifrado, revisarDocumentoParaImportar } from '../src/shared/rules/archivos-subidos';
+import { entregaDelArchivo, nombreParaGuardar } from '../src/shared/rules/entrega-de-archivos';
 import {
   avisoDeValeRepetido,
   canteraDelParte,
@@ -13258,6 +13270,64 @@ prueba('049/RF-32, RF-33, RF-48: las páginas para imprimir llevan la línea de 
   assert.doesNotMatch(asistente, /Control de Obra/);
 });
 
+prueba('062/RF-44, RF-48 a RF-51 (T14): las protecciones del navegador, y solo el guion de arranque por su huella', () => {
+  // Es CommonJS y sin tipos, como toda la carpeta `servidor/`: ver `entrada.cjs`.
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { cabecerasDeProteccion, huellasDeLosGuiones } = require('../servidor/cabeceras.cjs') as {
+    cabecerasDeProteccion: (carpeta: string) => Record<string, string>;
+    huellasDeLosGuiones: (carpeta: string) => string[];
+  };
+  const carpeta = mkdtempSync(path.join(tmpdir(), 'kontrola-062-'));
+  try {
+    mkdirSync(path.join(carpeta, 'panel'));
+    const pagina = '<script type="module">arranca()</script><script src="/_expo/x.js" defer></script>';
+    writeFileSync(path.join(carpeta, 'index.html'), pagina);
+    writeFileSync(path.join(carpeta, 'panel', 'obras.html'), pagina);
+    writeFileSync(path.join(carpeta, 'otro.js'), '<script>no es una página</script>');
+    const huella = `'sha256-${createHash('sha256').update('arranca()').digest('base64')}'`;
+    assert.deepEqual(huellasDeLosGuiones(carpeta), [huella]);
+
+    const c = cabecerasDeProteccion(carpeta);
+    const reglas = Object.fromEntries(c['Content-Security-Policy'].split('; ').map((r) => [r.split(' ')[0], r.split(' ').slice(1).join(' ')]));
+    assert.equal(reglas['script-src'], `'self' ${huella}`); // RF-50: ni 'unsafe-inline' ni otros sitios
+    assert.equal(reglas['default-src'], "'self'");
+    assert.equal(reglas['frame-ancestors'], "'none'"); // RF-48
+    assert.equal(c['X-Frame-Options'], 'DENY');
+    assert.equal(c['Strict-Transport-Security'], 'max-age=31536000'); // RF-49, sin subdominios
+    assert.equal(c['X-Content-Type-Options'], 'nosniff'); // RF-44
+    assert.equal(c['Referrer-Policy'], 'same-origin'); // RF-51
+  } finally {
+    rmSync(carpeta, { recursive: true });
+  }
+});
+
+prueba('062/RF-50 (T15): Zod no intenta armar código al vuelo, y se le dice antes de cargar cualquier esquema', () => {
+  assert.match(readFileSync('src/shared/zod-sin-eval.ts', 'utf8'), /config\(\{ jitless: true \}\)/);
+  const primero = readFileSync('src/app/_layout.tsx', 'utf8').match(/^import .*$/m)?.[0].trim();
+  assert.equal(primero, "import '@/shared/zod-sin-eval';");
+});
+
+prueba('062/RF-50 (T13): el código del botón de imprimir es un archivo del panel, y ningún HTML lleva código escrito', () => {
+  const hojas = [{ nombre: 'Personal', encabezados: ['Persona'], filas: [['Ana']] }];
+  const reporte = paginaParaImprimir({ titulo: 'Personal', subtitulo: 'Semana', hojas, esMes: false });
+  assert.equal(reporte.split(BOTON_DE_IMPRIMIR).length - 1, 1);
+  assert.match(readFileSync('src/features/asistente/imprimir.ts', 'utf8'), /\$\{BOTON_DE_IMPRIMIR\}/);
+
+  // El archivo existe y busca el mismo botón; una sola ruta, desde la raíz.
+  assert.equal(BOTON_DE_IMPRIMIR.match(/<script src="([^"]+)"/)?.[1], '/imprimir.js');
+  assert.ok(BOTON_DE_IMPRIMIR.includes('id="imprimir"'));
+  assert.match(readFileSync('public/imprimir.js', 'utf8'), /getElementById\('imprimir'\)[\s\S]*window\.print\(\)/);
+
+  // Un `onclick="…"`, un `<script>` con el código dentro o un enlace `javascript:` en cualquier HTML del código se bloquearía.
+  const conCodigo = (readdirSync('src', { recursive: true, encoding: 'utf8' }) as string[])
+    .filter((f) => /\.tsx?$/.test(f))
+    .filter((f) => {
+      const codigo = readFileSync(path.join('src', f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+      return /<[a-z][^<>]*\son[a-z]+\s*=\s*\\?["']|<script(?! src="\/)|javascript:/.test(codigo);
+    });
+  assert.deepEqual(conCodigo, []);
+});
+
 prueba('049/RF-39, RNF: el logotipo del grupo sale del tema y de la marca, nada a mano', () => {
   const fuente = readFileSync('src/features/panel/logotipo-grupo.tsx', 'utf8');
   // Ni colores, ni tamaños de letra, ni fuentes, ni textos de marca escritos a mano.
@@ -23087,10 +23157,239 @@ prueba('050/RF-86: el Resumen del día ya no existe en el panel', () => {
   }
 });
 
+prueba('062/RF-40 (T6): PDF, imágenes, audio y video se muestran, con un tipo limpio', () => {
+  const casos: Record<string, string> = {
+    'application/pdf': 'application/pdf',
+    'image/jpeg': 'image/jpeg',
+    'image/png': 'image/png',
+    'image/webp': 'image/webp',
+    'image/gif': 'image/gif',
+    'image/bmp': 'image/bmp',
+    'image/avif': 'image/avif',
+    'audio/ogg': 'audio/ogg',
+    'audio/mpeg': 'audio/mpeg',
+    'audio/mp4': 'audio/mp4',
+    'audio/aac': 'audio/aac',
+    'audio/wav': 'audio/wav',
+    'audio/webm': 'audio/webm',
+    'video/mp4': 'video/mp4',
+    'video/webm': 'video/webm',
+    'video/quicktime': 'video/quicktime',
+    // Los otros nombres del mismo formato.
+    'image/jpg': 'image/jpeg',
+    'image/pjpeg': 'image/jpeg',
+    'image/x-ms-bmp': 'image/bmp',
+    'audio/mp3': 'audio/mpeg',
+    'audio/x-m4a': 'audio/mp4',
+    'audio/m4a': 'audio/mp4',
+    'audio/x-wav': 'audio/wav',
+    'application/x-pdf': 'application/pdf',
+    // Como lo escribe WhatsApp en una nota de voz, y con mayúsculas o espacios.
+    'audio/ogg; codecs=opus': 'audio/ogg',
+    ' Application/PDF ;name="a.pdf"': 'application/pdf',
+  };
+  for (const [declarado, tipo] of Object.entries(casos)) {
+    assert.deepEqual(entregaDelArchivo(declarado), { modo: 'mostrar', tipo }, declarado);
+  }
+});
+
+prueba('062/RF-41 a RF-43 (T6): lo demás se descarga sin decir su tipo: SVG, HTML, Office, vacío o desconocido', () => {
+  const casos = [
+    'image/svg+xml', 'IMAGE/SVG+XML; charset=utf-8', 'text/html', 'application/xhtml+xml', 'text/xml', 'application/xml',
+    'text/javascript', 'application/javascript', 'text/plain', 'text/csv', 'multipart/x-mixed-replace', 'message/rfc822',
+    'application/msword', 'application/vnd.ms-excel', 'application/zip', 'application/octet-stream',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    // El navegador no los dibuja: mostrarlos sería una pestaña en blanco.
+    'image/heic', 'image/tiff',
+    '', '   ', ';', 'pdf', 'image/', 'image/*', 'audio/inventado', null, undefined,
+    // Dos tipos en uno, o un nombre que un objeto de JavaScript trae de fábrica.
+    'image/png,text/html', 'image/png text/html', 'constructor', '__proto__', 'toString',
+  ];
+  for (const declarado of casos) {
+    assert.deepEqual(entregaDelArchivo(declarado), { modo: 'descargar', tipo: 'application/octet-stream' }, String(declarado));
+  }
+});
+
+prueba('062/RF-47 (T7): se descarga con su nombre original, y sin nombre o sin extensión, con la que le toca', () => {
+  const id = '01a1c5d5-82fa-74c9-9f4f-06f808362a45';
+  assert.equal(nombreParaGuardar('Acta de inicio.docx', id, 'docx'), 'Acta de inicio.docx');
+  assert.equal(nombreParaGuardar('foto.JPEG', id, 'jpg'), 'foto.JPEG');
+  // El nombre manda aunque no cuadre con el tipo: es el original.
+  assert.equal(nombreParaGuardar('pagina.html', id, 'pdf'), 'pagina.html');
+  assert.equal(nombreParaGuardar('Informe v1.2', id, 'xlsx'), 'Informe v1.2.xlsx');
+  assert.equal(nombreParaGuardar('Acta No. 5', id, 'pdf'), 'Acta No. 5.pdf');
+  assert.equal(nombreParaGuardar('Sin tipo', id, null), 'Sin tipo');
+  for (const vacio of [null, '', '  ']) assert.equal(nombreParaGuardar(vacio, id, 'xlsx'), 'archivo-06f808362a45.xlsx');
+  assert.equal(nombreParaGuardar(null, id, null), 'archivo-06f808362a45');
+});
+
+/** Spec 062: el acceso del celular. El secreto es de prueba y se repone al salir. */
+async function verificarRenovacion() {
+  const anterior = process.env.SECRETO_TOKENS;
+  process.env.SECRETO_TOKENS = 'secreto-de-prueba-con-mas-de-32-caracteres';
+  try {
+    const r0 = 'a'.repeat(64);
+
+    await pruebaAsync('062/RF-1 (T2): el mismo acceso da siempre el mismo siguiente, y otro equipo u otro acceso da otro', async () => {
+      const r1 = await derivarRefreshSiguiente('equipo-1', r0);
+      assert.match(r1, /^[0-9a-f]{64}$/);
+      assert.equal(await derivarRefreshSiguiente('equipo-1', r0), r1);
+      assert.notEqual(await derivarRefreshSiguiente('equipo-2', r0), r1);
+      assert.notEqual(await derivarRefreshSiguiente('equipo-1', 'b'.repeat(64)), r1);
+      // La cadena avanza: el siguiente del siguiente no regresa.
+      assert.ok(![r0, r1].includes(await derivarRefreshSiguiente('equipo-1', r1)));
+      // Sin el secreto del servidor, tener R0 no alcanza para calcular R1.
+      process.env.SECRETO_TOKENS = 'otro-secreto-de-prueba-de-mas-de-32-letras';
+      const conOtro = await derivarRefreshSiguiente('equipo-1', r0);
+      process.env.SECRETO_TOKENS = 'secreto-de-prueba-con-mas-de-32-caracteres';
+      assert.notEqual(conOtro, r1);
+    });
+
+    await pruebaAsync('062/RF-3 (T2): el token corto lleva la huella de su renovación, y uno sin huella se sigue leyendo', async () => {
+      const hash = await hashDeToken(await derivarRefreshSiguiente('equipo-1', r0));
+      const ren = huellaDeRenovacion(hash);
+      assert.equal(ren, hash.slice(0, 16));
+      const con = await leerAccessToken(await emitirAccessToken('ana', 'equipo-1', hash));
+      assert.deepEqual([con?.sub, con?.dis, con?.ren], ['ana', 'equipo-1', ren]);
+
+      const token = await emitirAccessToken('ana', 'equipo-1');
+      const sin = await leerAccessToken(token);
+      assert.deepEqual([sin?.sub, sin?.dis], ['ana', 'equipo-1']);
+      assert.ok(sin && !('ren' in sin));
+      // La huella va dentro de lo firmado: no se le puede poner a un token ajeno.
+      const [cabecera, cuerpo, firma] = token.split('.');
+      const contenido = JSON.parse(Buffer.from(cuerpo, 'base64url').toString('utf8'));
+      const alterado = Buffer.from(JSON.stringify({ ...contenido, ren })).toString('base64url');
+      assert.equal(await leerAccessToken([cabecera, alterado, firma].join('.')), null);
+    });
+  } finally {
+    if (anterior === undefined) delete process.env.SECRETO_TOKENS;
+    else process.env.SECRETO_TOKENS = anterior;
+  }
+}
+
+/** Spec 062, H6: cuánto se lee de un envío antes de rechazarlo. */
+async function verificarTamanos() {
+  const MB = 1024 * 1024;
+  const por = (cuerpo: BodyInit | null, cabeceras: Record<string, string> = {}) =>
+    new Request('http://localhost/api/prueba', { method: 'POST', body: cuerpo, headers: cabeceras, duplex: 'half' } as RequestInit);
+  /** Un envío que se queda abierto: si se esperara el final, la prueba no terminaría nunca. */
+  const sinFin = (trozos: Uint8Array[]) => {
+    const cola = [...trozos];
+    return new ReadableStream<Uint8Array>({ pull: (c) => (cola.length ? c.enqueue(cola.shift()!) : new Promise(() => {})) }, { highWaterMark: 0 });
+  };
+  const trozo = (n: number, valor = 7) => new Uint8Array(n).fill(valor);
+
+  await pruebaAsync('062/RF-52 (T8): un envío se lee entero hasta su máximo, también si llega en trozos o vacío', async () => {
+    assert.equal((await bytesDelCuerpo(por(trozo(10)), 10)).byteLength, 10);
+    assert.equal((await bytesDelCuerpo(por(null), 10)).byteLength, 0);
+    const enTrozos = new ReadableStream<Uint8Array>({ start: (c) => { for (const v of [1, 2, 3]) c.enqueue(trozo(2, v)); c.close(); } });
+    assert.deepEqual([...(await bytesDelCuerpo(por(enTrozos), 6))], [1, 1, 2, 2, 3, 3]);
+    // Un tamaño declarado que no es un número no decide nada: mandan los bytes.
+    assert.equal((await bytesDelCuerpo(por(trozo(4), { 'content-length': 'mucho' }), 4)).byteLength, 4);
+  });
+
+  await pruebaAsync('062/RF-52 (T8): al pasarse se corta sin esperar el resto, con tamaño declarado, sin él o si miente', async () => {
+    const grande = (e: unknown) => e instanceof CuerpoMuyGrande && e.maximo === 10;
+    await assert.rejects(bytesDelCuerpo(por(trozo(11)), 10), grande);
+    // Sin declarar: corta con el trozo que se pasa, aunque el envío siga abierto.
+    await assert.rejects(bytesDelCuerpo(por(sinFin([trozo(6), trozo(6)])), 10), grande);
+    // Declarado de más: ni siquiera lee.
+    await assert.rejects(bytesDelCuerpo(por(sinFin([]), { 'content-length': '11' }), 10), grande);
+    // Declara 3 y manda 12.
+    await assert.rejects(bytesDelCuerpo(por(sinFin([trozo(12)]), { 'content-length': '3' }), 10), grande);
+  });
+
+  await pruebaAsync('062/RF-53 (T9): cada ruta dice el rechazo a su manera; el celular recibe su 422 de siempre', async () => {
+    const respuesta = await responder(async () => {
+      await bytesDelCuerpo(por(sinFin([trozo(11)])), 10, { estado: 422, mensaje: 'La imagen pesa mucho.' });
+      return Response.json({});
+    });
+    assert.deepEqual([respuesta.status, await respuesta.json()], [422, { error: 'La imagen pesa mucho.' }]);
+  });
+
+  await pruebaAsync('062/RF-7 (T17): lo que la ruta no leyó se recibe entero antes de contestar, y lo ya leído no se toca', async () => {
+    let entregados = 0;
+    const foto = () => {
+      entregados = 0;
+      return new ReadableStream<Uint8Array>({ pull: (c) => { if (entregados === 5) c.close(); else { entregados += 1; c.enqueue(trozo(100)); } } }, { highWaterMark: 0 });
+    };
+    await soltarLoNoLeido(por(foto()));
+    assert.equal(entregados, 5);
+    await soltarLoNoLeido(por(null));
+    const leida = por(foto());
+    assert.equal((await bytesDelCuerpo(leida, 500)).byteLength, 500);
+    await soltarLoNoLeido(leida);
+    // La ruta de las fotos contesta varias veces sin leerlas: sin esto, el envío siguiente se corta.
+    const ruta = readFileSync('src/app/api/movil/media/[id]+api.ts', 'utf8');
+    assert.match(ruta, /await soltarLoNoLeido\(peticion\);\s+return respuesta;/);
+  });
+
+  await pruebaAsync('062/RF-52, RF-54 (T10): un formulario y un pedido opcional se leen con tope; mal escritos no son «muy grandes»', async () => {
+    const datos = new FormData();
+    datos.append('nombre', 'Señal');
+    datos.append('archivo', new File([trozo(5)], 'año.pdf', { type: 'application/pdf' }) as unknown as string);
+    const formulario = await formularioDelCuerpo(por(datos as unknown as BodyInit), MB);
+    const archivo = formulario?.get('archivo');
+    assert.ok(formulario && archivo && typeof archivo !== 'string');
+    assert.deepEqual([formulario.get('nombre'), archivo.name, archivo.type], ['Señal', 'año.pdf', 'application/pdf']);
+    assert.deepEqual(new Uint8Array(await archivo.arrayBuffer()), trozo(5));
+    assert.equal(await formularioDelCuerpo(por('nada', { 'content-type': 'multipart/form-data; boundary=x' }), MB), null);
+    await assert.rejects(formularioDelCuerpo(por(sinFin([trozo(11)])), 10), CuerpoMuyGrande);
+
+    assert.deepEqual(await jsonDelCuerpo(por('{"a":1}')), { a: 1 });
+    assert.equal(await jsonDelCuerpo(por('null')), null);
+    for (const malo of [null, '', 'x{']) assert.equal(await jsonDelCuerpo(por(malo)), undefined);
+    await assert.rejects(jsonDelCuerpo(por(sinFin([trozo(5 * MB + 1)]))), CuerpoMuyGrande);
+  });
+
+  prueba('062/RF-57, RF-58 (T12): el servidor tiene tope de 2 GB, sin memoria de disco aparte, y se levanta solo', () => {
+    const compose = readFileSync('compose.yaml', 'utf8');
+    for (const linea of ['mem_limit: 2g', 'memswap_limit: 2g', 'restart: unless-stopped']) {
+      assert.match(compose, new RegExp(`^    ${linea}\\s*$`, 'm'), linea);
+    }
+  });
+
+  prueba('062/RF-52 (T10): ninguna ruta ni módulo del servidor lee un envío sin pasar por el lector con tope', () => {
+    const fuentes = (readdirSync('src', { recursive: true, encoding: 'utf8' }) as string[])
+      .map((f) => f.split(path.sep).join('/'))
+      .filter((f) => f.endsWith('+api.ts') || /^features\/.*servidor\/.*\.tsx?$/.test(f))
+      .filter((f) => f !== 'features/servidor/cuerpo.ts');
+    assert.ok(fuentes.length > 200, `solo se miraron ${fuentes.length} archivos`);
+    const sinTope: string[] = [];
+    for (const f of fuentes) {
+      const codigo = readFileSync(path.join('src', f), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+      // La regla se apoya en el nombre: toda petición se llama `peticion`.
+      for (const [, nombre] of codigo.matchAll(/(\w+)\??: Request\b/g)) assert.equal(nombre, 'peticion', f);
+      if (/\bpeticion\s*\.\s*(clone|json|text|arrayBuffer|formData|blob|bytes|body)\b/.test(codigo)) sinTope.push(f);
+    }
+    assert.deepEqual(sinTope, [], 'use cuerpoJson, jsonDelCuerpo, formularioDelCuerpo o bytesDelCuerpo');
+  });
+
+  await pruebaAsync('062/RF-54, RF-56 (T8): sin archivo el máximo es 5 MB, y se responde 413 diciéndolo', async () => {
+    assert.equal(MAXIMO_SIN_ARCHIVO, 5 * MB);
+    const esquema = { parse: (dato: unknown) => dato as string };
+    const enviar = (cuerpo: BodyInit) => responder(async () => Response.json((await cuerpoJson(por(cuerpo), esquema)).length));
+    // Justo 5 MB, con las comillas del texto.
+    const justo = await enviar(`"${'a'.repeat(5 * MB - 2)}"`);
+    assert.deepEqual([justo.status, await justo.json()], [200, 5 * MB - 2]);
+    const pasado = await enviar(`"${'a'.repeat(5 * MB - 1)}"`);
+    assert.equal(pasado.status, 413);
+    assert.match(((await pasado.json()) as { error: string }).error, /máximo es 5 MB/);
+    // Las tildes llegan bien aunque un trozo parta la letra por la mitad.
+    const bytes = new TextEncoder().encode('"señal"');
+    const partido = new ReadableStream<Uint8Array>({ start: (c) => { c.enqueue(bytes.slice(0, 4)); c.enqueue(bytes.slice(4)); c.close(); } });
+    assert.equal(await cuerpoJson(por(partido), esquema), 'señal');
+  });
+}
+
 verificarFirmaS3()
   .then(verificarFormulario)
   .then(verificarChoques)
   .then(verificarCripto)
+  .then(verificarRenovacion)
+  .then(verificarTamanos)
   .then(verificarIntegracion)
   .then(() => console.log(`\n${pruebas} verificaciones correctas.\n`))
   .catch((error) => {

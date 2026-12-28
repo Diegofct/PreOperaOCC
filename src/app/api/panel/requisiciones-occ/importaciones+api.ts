@@ -1,6 +1,8 @@
 import { iniciarImportacionOcc } from '@/features/requisiciones/servidor/importar-occ';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirSesion } from '@/features/servidor/guardia';
 import { ok, responder } from '@/features/servidor/respuestas';
+import { BYTES_MAXIMOS_PARA_IMPORTAR } from '@/shared/rules/archivos-subidos';
 
 /**
  * Importar con IA la planilla de requisición de pagos de OCC (spec 047, RF-59, RF-60, RF-78, RF-79).
@@ -18,7 +20,7 @@ export async function POST(peticion: Request) {
     const requisicionId = new URL(peticion.url).searchParams.get('requisicionId') || null;
     const iniciada = await iniciarImportacionOcc(sesion, requisicionId, {
       nombre: nombreDelArchivo(peticion),
-      contenido: new Uint8Array(await peticion.arrayBuffer()),
+      contenido: await bytesDelCuerpo(peticion, BYTES_MAXIMOS_PARA_IMPORTAR),
     });
     return iniciada instanceof Response ? iniciada : ok(iniciada, 202);
   });

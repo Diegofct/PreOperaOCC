@@ -1,5 +1,7 @@
 import { obraDelContrato } from '@/features/contratos/servidor/contrato';
 import { propuestaDeHojas } from '@/features/planificacion/servidor/lecturas';
+import { TAMANO_MAXIMO } from '@/features/presupuestos/servidor/importar';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { ok, responder } from '@/features/servidor/respuestas';
 
@@ -21,7 +23,7 @@ export async function POST(peticion: Request) {
     const obraId = await obraDelContrato(sesion, new URL(peticion.url).searchParams.get('obraId'));
     if (obraId instanceof Response) return obraId;
 
-    const propuesta = await propuestaDeHojas(obraId, new Uint8Array(await peticion.arrayBuffer()));
+    const propuesta = await propuestaDeHojas(obraId, await bytesDelCuerpo(peticion, TAMANO_MAXIMO));
     return propuesta instanceof Response ? propuesta : ok(propuesta);
   });
 }

@@ -3,20 +3,19 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { baseServidor } from '@/db/servidor/cliente';
 import { obras } from '@/db/servidor/esquema';
 import { preguntar } from '@/features/asistente/servidor/preguntar';
+import { formularioDelCuerpo, type ArchivoDelFormulario } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { errorDePeticion, noEncontrado, responder } from '@/features/servidor/respuestas';
-import { alcanceDelAsistente, obraAlAlcance } from '@/shared/rules/asistente';
+import {
+  ADJUNTOS_MAXIMOS,
+  alcanceDelAsistente,
+  BYTES_MAXIMOS_POR_ADJUNTO,
+  obraAlAlcance,
+} from '@/shared/rules/asistente';
 
-interface ArchivoDelFormulario {
-  name: string;
-  type: string;
-  arrayBuffer(): Promise<ArrayBuffer>;
-}
-
-interface FormularioRecibido {
-  get(nombre: string): string | ArchivoDelFormulario | null;
-  getAll(nombre: string): (string | ArchivoDelFormulario)[];
-}
+/** Los cinco adjuntos en su máximo, y holgura para la pregunta y los nombres. Uno solo de más de 10 MB
+ * se sigue rechazando con su nombre, más adentro. */
+const MAXIMO_DE_LA_PREGUNTA = ADJUNTOS_MAXIMOS * BYTES_MAXIMOS_POR_ADJUNTO + 256 * 1024;
 
 /**
  * Preguntarle al asistente (spec 028). `POST /api/panel/asistente/preguntar`, en
@@ -33,9 +32,10 @@ export async function POST(peticion: Request) {
     const sesion = await requerirPermiso(peticion, 'asistente', 'ver');
     if (sesion instanceof Response) return sesion;
 
-    // Con los tipos de React Native, `FormData` es el del celular; en el servidor es el de
-    // la web. Se nombra solo lo que se usa.
-    const formulario = (await peticion.formData().catch(() => null)) as unknown as FormularioRecibido | null;
+    const formulario = await formularioDelCuerpo(peticion, MAXIMO_DE_LA_PREGUNTA, {
+      estado: 413,
+      mensaje: 'Los archivos pesan demasiado: puede adjuntar hasta 5, de 10 MB como máximo cada uno.',
+    });
     if (!formulario) return errorDePeticion('La pregunta llegó mal formada.');
     const archivos = await Promise.all(
       formulario

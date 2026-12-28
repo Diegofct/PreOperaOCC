@@ -105,6 +105,7 @@ import { useSesionPanel } from './sesion';
 import { POR_PAGINA, useListadoFiltrado } from './usar-listado-filtrado';
 import { useAccionDeVentana } from './usar-accion-de-ventana';
 import { useOrdenRecordado } from './usar-orden-recordado';
+import { VentanaCelulares } from './ventana-celulares';
 import { DatoSecreto, VentanaDeSecreto } from './ventana-de-secreto';
 
 /** Las cuatro empresas del grupo, para elegir la de una persona (spec 033, RF-45). */
@@ -255,6 +256,8 @@ export default function PantallaPersonas() {
    */
   const [accesoDe, setAccesoDe] = useState<PersonaFila | null>(null);
   const [codigosDe, setCodigosDe] = useState<PersonaFila | null>(null);
+  /** De quién se están viendo los celulares (spec 062, RF-66). */
+  const [celularesDe, setCelularesDe] = useState<PersonaFila | null>(null);
 
   const [usuario, setUsuario] = useState('');
   const [nombreCompleto, setNombreCompleto] = useState('');
@@ -473,6 +476,11 @@ export default function PantallaPersonas() {
             {puedeActivar && operaVehiculos(p.cargo) ? (
               <Boton titulo="Códigos" tono="secundario" onPress={() => setCodigosDe(p)} />
             ) : null}
+            {/* Sin mirar el cargo: a quien cambió de oficio con un celular activo hay que
+                poder cortárselo igual (spec 062, RF-70). */}
+            {puedeActivar && p.celularActivo ? (
+              <Boton titulo="Celulares" tono="secundario" onPress={() => setCelularesDe(p)} />
+            ) : null}
             {puedeRevisar && p.revisar ? (
               <Boton titulo="Revisado" tono="secundario" onPress={() => marcarRevisada(p)} />
             ) : null}
@@ -546,6 +554,14 @@ export default function PantallaPersonas() {
             </>
           )}
           onCerrar={() => setCodigosDe(null)}
+        />
+      ) : null}
+
+      {celularesDe ? (
+        <VentanaCelulares
+          persona={celularesDe}
+          onCerrar={() => setCelularesDe(null)}
+          onCambio={personas.recargar}
         />
       ) : null}
 

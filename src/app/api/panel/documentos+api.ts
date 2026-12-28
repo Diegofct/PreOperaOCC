@@ -1,5 +1,5 @@
 import {
-  cuerpoDemasiadoGrande,
+  CUERPO_MAXIMO_DE_SUBIDA,
   documentosDelLugar,
   duenoDelPedido,
   lugarDeLaPeticion,
@@ -7,18 +7,10 @@ import {
   subirDocumento,
 } from '@/features/documentos/servidor/documentos';
 import { documentoDelGrupoNuevo } from '@/features/panel/contratos';
+import { formularioDelCuerpo, type FormularioRecibido } from '@/features/servidor/cuerpo';
 import { requerirSesion, type PersonaEnSesion } from '@/features/servidor/guardia';
 import { errorDePeticion, ok, responder } from '@/features/servidor/respuestas';
 import { alcanza, motivoDeRechazo, type Accion } from '@/shared/rules/permisos';
-
-interface ArchivoDelFormulario {
-  name: string;
-  arrayBuffer(): Promise<ArrayBuffer>;
-}
-
-interface FormularioRecibido {
-  get(nombre: string): string | ArchivoDelFormulario | null;
-}
 
 /** Un campo de texto del formulario; un archivo donde va texto cuenta como vacío. */
 function texto(formulario: FormularioRecibido, nombre: string): string | undefined {
@@ -81,13 +73,10 @@ export async function POST(peticion: Request) {
     const dueno = await duenoDelPedido(sesion, lugar);
     if (dueno instanceof Response) return dueno;
 
-    if (cuerpoDemasiadoGrande(peticion)) {
-      return errorDePeticion('El archivo pesa más de 20 MB. Redúzcalo antes de subirlo.', 413);
-    }
-
-    // Con los tipos de React Native, `FormData` es el del celular; en el servidor es el de
-    // la web. Se nombra solo lo que se usa, como en el asistente.
-    const formulario = (await peticion.formData().catch(() => null)) as unknown as FormularioRecibido | null;
+    const formulario = await formularioDelCuerpo(peticion, CUERPO_MAXIMO_DE_SUBIDA, {
+      estado: 413,
+      mensaje: 'El archivo pesa más de 20 MB. Redúzcalo antes de subirlo.',
+    });
     if (!formulario) return errorDePeticion('Envíe el documento como formulario, con su archivo.');
 
     const archivo = formulario.get('archivo');

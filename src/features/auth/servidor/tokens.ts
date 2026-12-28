@@ -20,6 +20,7 @@
  */
 import { ErrorDeConfiguracion } from '@/features/servidor/configuracion';
 import { igualEnTiempoConstante } from '@/shared/cripto/comparar';
+import { aHex } from '@/shared/cripto/formato-pbkdf2';
 
 export const VIDA_ACCESS_MS = 60 * 60 * 1000;
 
@@ -30,6 +31,12 @@ export interface ContenidoDelToken {
   dis: string;
   /** Caducidad, en segundos epoch (la convención de JWT). */
   exp: number;
+  /**
+   * Huella del refresh token que se entregó junto con este (spec 062). Cuando el
+   * equipo la presenta queda probado que recibió el nuevo, y el anterior se puede
+   * olvidar. Falta en los tokens emitidos antes: sirven, pero no confirman nada.
+   */
+  ren?: string;
 }
 
 function secreto(): Uint8Array {
@@ -61,7 +68,7 @@ function deBase64Url(texto: string): Uint8Array {
 
 const textoA = (valor: string) => new TextEncoder().encode(valor);
 
-async function firmar(datos: string): Promise<string> {
+async function hmac(datos: string): Promise<Uint8Array> {
   const clave = await crypto.subtle.importKey(
     'raw',
     secreto() as BufferSource,
@@ -70,15 +77,49 @@ async function firmar(datos: string): Promise<string> {
     ['sign'],
   );
   const firma = await crypto.subtle.sign('HMAC', clave, textoA(datos) as BufferSource);
-  return aBase64Url(new Uint8Array(firma));
+  return new Uint8Array(firma);
 }
 
-export async function emitirAccessToken(usuarioId: string, dispositivoId: string): Promise<string> {
+async function firmar(datos: string): Promise<string> {
+  return aBase64Url(await hmac(datos));
+}
+
+/**
+ * El refresh token que sigue a este, **siempre el mismo** para el mismo equipo.
+ *
+ * No es al azar a propósito (spec 062, D1): si la señal se corta y la respuesta
+ * se pierde, el teléfono repite con el que tenía y recibe exactamente el mismo
+ * siguiente, aunque lleguen dos peticiones a la vez o en desorden. Con uno al
+ * azar, una petición atendida tarde reemplazaría el que el equipo ya guardó.
+ *
+ * Quien tenga el token no puede calcular el que sigue: hace falta el secreto. El
+ * prefijo impide que este HMAC coincida con la firma de un JWT, que empieza por
+ * su cabecera en base64.
+ */
+export async function derivarRefreshSiguiente(
+  dispositivoId: string,
+  refreshToken: string,
+): Promise<string> {
+  return aHex(await hmac(`renovar·${dispositivoId}·${refreshToken}`));
+}
+
+/** Los 16 primeros caracteres del hash guardado: identifican la renovación sin exponerlo. */
+export function huellaDeRenovacion(hashRefresh: string): string {
+  return hashRefresh.slice(0, 16);
+}
+
+/** `hashRefresh` es el hash del refresh token que se entrega en la misma respuesta. */
+export async function emitirAccessToken(
+  usuarioId: string,
+  dispositivoId: string,
+  hashRefresh?: string,
+): Promise<string> {
   const cabecera = aBase64Url(textoA(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
   const contenido: ContenidoDelToken = {
     sub: usuarioId,
     dis: dispositivoId,
     exp: Math.floor((Date.now() + VIDA_ACCESS_MS) / 1000),
+    ...(hashRefresh ? { ren: huellaDeRenovacion(hashRefresh) } : {}),
   };
   const cuerpo = aBase64Url(textoA(JSON.stringify(contenido)));
   const datos = `${cabecera}.${cuerpo}`;
@@ -105,6 +146,7 @@ export async function leerAccessToken(token: string): Promise<ContenidoDelToken 
     const contenido = JSON.parse(new TextDecoder().decode(deBase64Url(cuerpo))) as ContenidoDelToken;
     if (typeof contenido.sub !== 'string' || typeof contenido.dis !== 'string') return null;
     if (typeof contenido.exp !== 'number' || contenido.exp * 1000 <= Date.now()) return null;
+    if (contenido.ren !== undefined && typeof contenido.ren !== 'string') return null;
     return contenido;
   } catch {
     return null;

@@ -5,6 +5,7 @@ import { baseServidor } from '@/db/servidor/cliente';
 import { bitacoras, media, preoperacionales } from '@/db/servidor/esquema';
 import { claveDeObjeto, guardar } from '@/features/media/servidor/almacen';
 import { sha256Hex } from '@/features/media/servidor/firma-s3';
+import { bytesDelCuerpo, soltarLoNoLeido } from '@/features/servidor/cuerpo';
 import { requerirEquipo } from '@/features/servidor/guardia-movil';
 import { marcarProcesada, vehiculoAlcanzable, yaProcesada } from '@/features/servidor/ingesta';
 import { errorDePeticion, ok, responder } from '@/features/servidor/respuestas';
@@ -55,101 +56,107 @@ const metadatos = z.object({
 });
 
 export async function POST(peticion: Request, { id }: { id: string }) {
-  return responder(async () => {
-    const equipo = await requerirEquipo(peticion);
-    if (equipo instanceof Response) return equipo;
+  const respuesta = await responder(() => recibirImagen(peticion, id));
+  // Varias respuestas salen antes de leer la foto: ver `soltarLoNoLeido`.
+  await soltarLoNoLeido(peticion);
+  return respuesta;
+}
 
-    const cabecera = (nombre: string) => peticion.headers.get(nombre)?.trim() || null;
+async function recibirImagen(peticion: Request, id: string): Promise<Response> {
+  const equipo = await requerirEquipo(peticion);
+  if (equipo instanceof Response) return equipo;
 
-    const datos = metadatos.parse({
-      duenoTipo: cabecera('x-media-dueno-tipo'),
-      duenoId: cabecera('x-media-dueno-id'),
-      proposito: cabecera('x-media-proposito'),
-      itemKey: cabecera('x-media-item-key'),
-      sha256: cabecera('x-media-sha256'),
-      mime: cabecera('content-type'),
-      claveIdempotencia: cabecera('x-idempotencia'),
+  const cabecera = (nombre: string) => peticion.headers.get(nombre)?.trim() || null;
+
+  const datos = metadatos.parse({
+    duenoTipo: cabecera('x-media-dueno-tipo'),
+    duenoId: cabecera('x-media-dueno-id'),
+    proposito: cabecera('x-media-proposito'),
+    itemKey: cabecera('x-media-item-key'),
+    sha256: cabecera('x-media-sha256'),
+    mime: cabecera('content-type'),
+    claveIdempotencia: cabecera('x-idempotencia'),
+  });
+
+  const duplicado = await yaProcesada(datos.claveIdempotencia);
+  if (duplicado) return ok({ duplicado: true, id: duplicado });
+
+  const db = baseServidor();
+
+  // Ya está arriba: se responde como duplicado en vez de volver a escribir.
+  // Pasa cuando la red se cae después de guardar y antes de que el teléfono
+  // se entere, y repetir la subida solo gastaría datos del operador.
+  const [existente] = await db
+    .select({ claveR2: media.claveR2 })
+    .from(media)
+    .where(eq(media.id, id))
+    .limit(1);
+
+  if (existente?.claveR2) {
+    await marcarProcesada(datos.claveIdempotencia, 'media', id);
+    return ok({ duplicado: true, id });
+  }
+
+  // El dueño tiene que existir **ya**: la cola del teléfono sube en orden de
+  // dependencia, así que el preoperacional pasó por aquí antes que su foto.
+  // Que no esté significa que fue rechazado definitivamente, y entonces esta
+  // imagen tampoco tiene a qué pertenecer: 422 y que la cola siga.
+  const vehiculoId = await duenoDeLaImagen(datos.duenoTipo, datos.duenoId);
+  if (!vehiculoId) {
+    return errorDePeticion(`No existe el ${datos.duenoTipo} al que pertenece esta imagen.`, 422);
+  }
+
+  if (!(await vehiculoAlcanzable(equipo, vehiculoId))) {
+    return errorDePeticion('Este equipo no tiene acceso a esa máquina.', 403);
+  }
+
+  // 422 y no 413: es lo que la app instalada entiende como definitivo (spec 062, RF-53).
+  const contenido = await bytesDelCuerpo(peticion, TAMANO_MAXIMO, {
+    estado: 422,
+    mensaje: 'La imagen supera el tamaño máximo permitido.',
+  });
+
+  if (contenido.byteLength === 0) return errorDePeticion('La imagen llegó vacía.', 422);
+
+  const calculado = await sha256Hex(contenido);
+  if (calculado !== datos.sha256) {
+    return errorDePeticion('La imagen no coincide con su huella: llegó incompleta.', 422);
+  }
+
+  const clave = claveDeObjeto(datos.duenoTipo, datos.duenoId, id, datos.mime);
+  await guardar(clave, contenido, datos.mime);
+
+  // Después de R2, nunca antes. Si el corte ocurre entre las dos, la fila
+  // queda sin `claveR2` y el reintento la resuelve; al revés quedaría una fila
+  // apuntando a un archivo que no existe.
+  await db
+    .insert(media)
+    .values({
+      id,
+      duenoTipo: datos.duenoTipo,
+      duenoId: datos.duenoId,
+      proposito: datos.proposito,
+      itemKey: datos.itemKey,
+      mime: datos.mime,
+      bytes: contenido.byteLength,
+      sha256: calculado,
+      claveR2: clave,
+      subidoEn: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: media.id,
+      set: {
+        claveR2: clave,
+        sha256: calculado,
+        bytes: contenido.byteLength,
+        mime: datos.mime,
+        subidoEn: new Date(),
+      },
     });
 
-    const duplicado = await yaProcesada(datos.claveIdempotencia);
-    if (duplicado) return ok({ duplicado: true, id: duplicado });
+  await marcarProcesada(datos.claveIdempotencia, 'media', id);
 
-    const db = baseServidor();
-
-    // Ya está arriba: se responde como duplicado en vez de volver a escribir.
-    // Pasa cuando la red se cae después de guardar y antes de que el teléfono
-    // se entere, y repetir la subida solo gastaría datos del operador.
-    const [existente] = await db
-      .select({ claveR2: media.claveR2 })
-      .from(media)
-      .where(eq(media.id, id))
-      .limit(1);
-
-    if (existente?.claveR2) {
-      await marcarProcesada(datos.claveIdempotencia, 'media', id);
-      return ok({ duplicado: true, id });
-    }
-
-    // El dueño tiene que existir **ya**: la cola del teléfono sube en orden de
-    // dependencia, así que el preoperacional pasó por aquí antes que su foto.
-    // Que no esté significa que fue rechazado definitivamente, y entonces esta
-    // imagen tampoco tiene a qué pertenecer: 422 y que la cola siga.
-    const vehiculoId = await duenoDeLaImagen(datos.duenoTipo, datos.duenoId);
-    if (!vehiculoId) {
-      return errorDePeticion(`No existe el ${datos.duenoTipo} al que pertenece esta imagen.`, 422);
-    }
-
-    if (!(await vehiculoAlcanzable(equipo, vehiculoId))) {
-      return errorDePeticion('Este equipo no tiene acceso a esa máquina.', 403);
-    }
-
-    const contenido = new Uint8Array(await peticion.arrayBuffer());
-
-    if (contenido.byteLength === 0) return errorDePeticion('La imagen llegó vacía.', 422);
-    if (contenido.byteLength > TAMANO_MAXIMO) {
-      return errorDePeticion('La imagen supera el tamaño máximo permitido.', 422);
-    }
-
-    const calculado = await sha256Hex(contenido);
-    if (calculado !== datos.sha256) {
-      return errorDePeticion('La imagen no coincide con su huella: llegó incompleta.', 422);
-    }
-
-    const clave = claveDeObjeto(datos.duenoTipo, datos.duenoId, id, datos.mime);
-    await guardar(clave, contenido, datos.mime);
-
-    // Después de R2, nunca antes. Si el corte ocurre entre las dos, la fila
-    // queda sin `claveR2` y el reintento la resuelve; al revés quedaría una fila
-    // apuntando a un archivo que no existe.
-    await db
-      .insert(media)
-      .values({
-        id,
-        duenoTipo: datos.duenoTipo,
-        duenoId: datos.duenoId,
-        proposito: datos.proposito,
-        itemKey: datos.itemKey,
-        mime: datos.mime,
-        bytes: contenido.byteLength,
-        sha256: calculado,
-        claveR2: clave,
-        subidoEn: new Date(),
-      })
-      .onConflictDoUpdate({
-        target: media.id,
-        set: {
-          claveR2: clave,
-          sha256: calculado,
-          bytes: contenido.byteLength,
-          mime: datos.mime,
-          subidoEn: new Date(),
-        },
-      });
-
-    await marcarProcesada(datos.claveIdempotencia, 'media', id);
-
-    return ok({ duplicado: false, id }, 201);
-  });
+  return ok({ duplicado: false, id }, 201);
 }
 
 /** El vehículo del registro al que cuelga la imagen, o `null` si no existe. */

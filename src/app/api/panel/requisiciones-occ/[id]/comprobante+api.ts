@@ -1,6 +1,8 @@
 import { subirComprobanteOcc } from '@/features/requisiciones/servidor/requisicion-occ';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirSesion } from '@/features/servidor/guardia';
 import { ok, responder } from '@/features/servidor/respuestas';
+import { TAMANO_MAXIMO_DE_DOCUMENTO } from '@/shared/rules/documentos';
 
 /**
  * Sube el comprobante de un pago de una línea de OCC antes de registrarlo (spec 047, RF-44). Los bytes
@@ -18,7 +20,8 @@ export async function POST(peticion: Request, { id }: { id: string }) {
     } catch {
       // Mal codificado: tal cual.
     }
-    const resultado = await subirComprobanteOcc(sesion, id, { nombre, contenido: new Uint8Array(await peticion.arrayBuffer()) });
+    const contenido = await bytesDelCuerpo(peticion, TAMANO_MAXIMO_DE_DOCUMENTO);
+    const resultado = await subirComprobanteOcc(sesion, id, { nombre, contenido });
     return resultado instanceof Response ? resultado : ok(resultado, 201);
   });
 }

@@ -4,12 +4,13 @@ import { uuidv7 } from 'uuidv7';
 import { baseServidor } from '@/db/servidor/cliente';
 import { media, whatsappMensajes } from '@/db/servidor/esquema';
 import { claveDeObjeto, guardar } from '@/features/media/servidor/almacen';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirIntegracion } from '@/features/servidor/guardia-integracion';
 import { errorDePeticion, noEncontrado, ok, responder } from '@/features/servidor/respuestas';
 import { archivoRecibido } from '@/features/whatsapp/servidor/dias';
 import { idDeLaRuta } from '@/features/whatsapp/servidor/obra';
 import { aHex } from '@/shared/cripto/formato-pbkdf2';
-import { rechazoDeArchivo, tipoDeArchivo } from '@/shared/rules/whatsapp';
+import { rechazoDeArchivo, TAMANO_MAXIMO_DE_ARCHIVO, tipoDeArchivo } from '@/shared/rules/whatsapp';
 
 /**
  * El archivo de un mensaje. `PUT /api/integraciones/whatsapp/mensajes/:id/archivo`
@@ -42,7 +43,12 @@ export async function PUT(peticion: Request, { id: crudo }: { id: string }) {
     if (rechazo) return rechazo;
 
     const tipo = tipoDeArchivo(peticion.headers.get('content-type'));
-    const contenido = new Uint8Array(await peticion.arrayBuffer());
+    // El rechazo por tamaño lo sigue diciendo la regla, que mira primero el tipo (415).
+    const contenido = await bytesDelCuerpo(
+      peticion,
+      TAMANO_MAXIMO_DE_ARCHIVO,
+      rechazoDeArchivo(tipo, TAMANO_MAXIMO_DE_ARCHIVO + 1),
+    );
     const invalido = rechazoDeArchivo(tipo, contenido.byteLength);
     if (invalido) return errorDePeticion(invalido.mensaje, invalido.estado);
 

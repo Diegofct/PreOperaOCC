@@ -4,6 +4,7 @@ import { baseServidor } from '@/db/servidor/cliente';
 import { llantas, vehiculos } from '@/db/servidor/esquema';
 import { llantaEditada } from '@/features/panel/contratos';
 import { alcanzaLaObra } from '@/features/servidor/alcance';
+import { jsonDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso, type PersonaEnSesion } from '@/features/servidor/guardia';
 import {
   cuerpoJson,
@@ -87,7 +88,7 @@ export async function DELETE(peticion: Request, { id }: { id: string }) {
     const rechazo = await llantaEditable(sesion, id);
     if (rechazo) return rechazo;
 
-    const cuerpo = (await peticion.json().catch(() => ({}))) as { motivo?: unknown };
+    const cuerpo = ((await jsonDelCuerpo(peticion)) ?? {}) as { motivo?: unknown };
     const motivo = typeof cuerpo.motivo === 'string' ? cuerpo.motivo.trim() : '';
 
     const [fila] = await baseServidor()

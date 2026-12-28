@@ -1,7 +1,9 @@
 import { obraDelContrato } from '@/features/contratos/servidor/contrato';
 import { subirArchivo } from '@/features/contratos/servidor/polizas-y-documentos';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { ok, responder } from '@/features/servidor/respuestas';
+import { TAMANO_MAXIMO_DEL_CONTRATO } from '@/shared/rules/contrato';
 
 /**
  * Subir un archivo del contrato. `POST /api/panel/contrato/archivos?obraId=`, con los
@@ -20,7 +22,7 @@ export async function POST(peticion: Request) {
     if (obraId instanceof Response) return obraId;
 
     const mime = (peticion.headers.get('content-type') ?? '').split(';')[0].trim();
-    const contenido = new Uint8Array(await peticion.arrayBuffer());
+    const contenido = await bytesDelCuerpo(peticion, TAMANO_MAXIMO_DEL_CONTRATO);
     const resultado = await subirArchivo(obraId, mime, contenido);
     return resultado instanceof Response ? resultado : ok(resultado, 201);
   });

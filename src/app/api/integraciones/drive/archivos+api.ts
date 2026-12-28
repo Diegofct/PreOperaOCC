@@ -1,8 +1,9 @@
 import { guardarVersion } from '@/features/drive/servidor/subida';
 import { subidaAlDrive } from '@/features/panel/contratos';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirIntegracion } from '@/features/servidor/guardia-integracion';
 import { errorDePeticion, errorDeValidacion, noEncontrado, ok, responder } from '@/features/servidor/respuestas';
-import { pasaDelTopeDeLectura, YA_NO_SE_RECIBE_EL_DRIVE } from '@/shared/rules/drive';
+import { TAMANO_MAXIMO_DE_LECTURA, YA_NO_SE_RECIBE_EL_DRIVE } from '@/shared/rules/drive';
 
 /**
  * La copia de una versión. `PUT /api/integraciones/drive/archivos?carpeta=&archivo=&modificado=`
@@ -18,7 +19,7 @@ import { pasaDelTopeDeLectura, YA_NO_SE_RECIBE_EL_DRIVE } from '@/shared/rules/d
  *    (RF-4). Es un éxito, para que n8n no reintente para siempre;
  *  · 404 si el archivo no vino en ningún inventario;
  *  · 413 si pasa de 50 MB, **sin guardar nada** (D12). n8n no debería mandarlo, porque el
- *    inventario no lo pide; si llega, se mira primero la cabecera para no leer 2 GB en memoria.
+ *    inventario no lo pide; si llega, se deja de leer al pasarse (spec 062, RF-52).
  */
 export async function PUT(peticion: Request) {
   return responder(async () => {
@@ -28,12 +29,10 @@ export async function PUT(peticion: Request) {
     const consulta = subidaAlDrive.safeParse(Object.fromEntries(new URL(peticion.url).searchParams));
     if (!consulta.success) return errorDeValidacion(consulta.error);
 
-    const demasiadoGrande = errorDePeticion('El archivo pasa de 50 MB: no se copia, se abre en el Drive.', 413);
-    const declarado = peticion.headers.get('content-length');
-    if (pasaDelTopeDeLectura(declarado === null ? null : Number(declarado))) return demasiadoGrande;
-
-    const contenido = new Uint8Array(await peticion.arrayBuffer());
-    if (pasaDelTopeDeLectura(contenido.byteLength)) return demasiadoGrande;
+    const contenido = await bytesDelCuerpo(peticion, TAMANO_MAXIMO_DE_LECTURA, {
+      estado: 413,
+      mensaje: 'El archivo pasa de 50 MB: no se copia, se abre en el Drive.',
+    });
     if (contenido.byteLength === 0) return errorDePeticion('El archivo llegó vacío.', 400);
 
     const resultado = await guardarVersion(consulta.data, contenido, peticion.headers.get('content-type'));

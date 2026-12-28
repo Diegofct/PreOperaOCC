@@ -415,6 +415,16 @@ export interface PersonaFila {
   revisar?: boolean;
 }
 
+/** Un celular activado de una persona (spec 062, RF-66, RF-67). Fechas en ISO. */
+export interface CelularFila {
+  id: string;
+  /** El nombre que dio el teléfono al activarse; los más viejos no lo tienen. */
+  etiqueta: string | null;
+  activadoEn: string;
+  /** Solo se anota al renovar el acceso: puede ir hasta una hora atrasada. */
+  ultimaVezEn: string | null;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Vehículos                                                                 */
 /* ------------------------------------------------------------------------ */

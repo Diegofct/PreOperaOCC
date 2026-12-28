@@ -1,3 +1,6 @@
+// Lo primero: antes de que se cargue cualquier esquema de Zod.
+import '@/shared/zod-sin-eval';
+
 import { Slot } from 'expo-router';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 

@@ -342,12 +342,6 @@ export async function subirDocumento(
 /** Lo más que puede pesar el cuerpo de una subida: el archivo y unos pocos datos. */
 export const CUERPO_MAXIMO_DE_SUBIDA = TAMANO_MAXIMO_DE_DOCUMENTO + 64 * 1024;
 
-/** Para no leer en memoria lo que ya se sabe que se va a rechazar. */
-export function cuerpoDemasiadoGrande(peticion: Request): boolean {
-  const largo = Number(peticion.headers.get('content-length') ?? 0);
-  return largo > CUERPO_MAXIMO_DE_SUBIDA;
-}
-
 /**
  * Un documento, si quien pregunta lo alcanza: puede ver Documentos y entra a su empresa
  * o a su obra (RF-3 a RF-7, RF-51); o, si es de una persona, alcanza a esa persona en

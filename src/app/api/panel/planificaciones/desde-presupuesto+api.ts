@@ -1,6 +1,7 @@
 import { obraDelContrato } from '@/features/contratos/servidor/contrato';
 import { pedidoDesdePresupuesto } from '@/features/panel/planificacion';
 import { iniciarPropuesta, lanzarPropuesta } from '@/features/planificacion/servidor/lecturas';
+import { jsonDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { errorDePeticion, errorDeValidacion, ok, responder } from '@/features/servidor/respuestas';
 
@@ -26,12 +27,8 @@ export async function POST(peticion: Request) {
     const obraId = await obraDelContrato(sesion, new URL(peticion.url).searchParams.get('obraId'));
     if (obraId instanceof Response) return obraId;
 
-    let cuerpo: unknown;
-    try {
-      cuerpo = await peticion.json();
-    } catch {
-      return errorDePeticion('El pedido no vino bien escrito.');
-    }
+    const cuerpo = await jsonDelCuerpo(peticion);
+    if (cuerpo === undefined) return errorDePeticion('El pedido no vino bien escrito.');
     const pedido = pedidoDesdePresupuesto.safeParse(cuerpo);
     if (!pedido.success) return errorDeValidacion(pedido.error);
 

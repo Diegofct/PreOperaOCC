@@ -1,6 +1,8 @@
 import { obraDelContrato } from '@/features/contratos/servidor/contrato';
 import { pedidoDeLecturaDePlan } from '@/features/panel/plan-semanal';
 import { iniciarLecturaDeExcel } from '@/features/plan-semanal/servidor/lecturas';
+import { TAMANO_MAXIMO } from '@/features/presupuestos/servidor/importar';
+import { bytesDelCuerpo } from '@/features/servidor/cuerpo';
 import { requerirPermiso } from '@/features/servidor/guardia';
 import { ok, responder } from '@/features/servidor/respuestas';
 
@@ -24,7 +26,8 @@ export async function POST(peticion: Request) {
     const obraId = await obraDelContrato(sesion, pedido.obraId);
     if (obraId instanceof Response) return obraId;
 
-    const iniciada = await iniciarLecturaDeExcel(sesion, { ...pedido, obraId }, new Uint8Array(await peticion.arrayBuffer()));
+    const contenido = await bytesDelCuerpo(peticion, TAMANO_MAXIMO);
+    const iniciada = await iniciarLecturaDeExcel(sesion, { ...pedido, obraId }, contenido);
     return iniciada instanceof Response ? iniciada : ok(iniciada, 202);
   });
 }
