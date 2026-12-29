@@ -76,6 +76,7 @@ function abrirEnOtraPestana(url: string) {
 /** El estado con su símbolo y su color: el color nunca va solo (RF-30). */
 const MARCA_DEL_ESTADO = {
   leido: { tono: 'bueno', simbolo: '✓' },
+  en_espera: { tono: 'neutro', simbolo: '…' },
   leyendo: { tono: 'neutro', simbolo: '◷' },
   no_se_pudo: { tono: 'malo', simbolo: '✕' },
   retirado: { tono: 'neutro', simbolo: '⊘' },
@@ -160,6 +161,7 @@ export default function PantallaDrive() {
 
           <Cifras>
             <Cifra titulo="Leídos" valor={String(cuantos('leido'))} tono="bueno" />
+            <Cifra titulo="En espera" valor={String(cuantos('en_espera'))} />
             <Cifra titulo="Leyendo" valor={String(cuantos('leyendo'))} />
             <Cifra titulo="No se pudo leer" valor={String(cuantos('no_se_pudo'))} tono={cuantos('no_se_pudo') > 0 ? 'malo' : 'neutro'} />
             <Cifra titulo="Retirados de SharePoint" valor={String(cuantos('retirado'))} />

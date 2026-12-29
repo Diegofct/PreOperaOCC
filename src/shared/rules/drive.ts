@@ -14,9 +14,10 @@
  *   «tipo no admitido» se perdería esa salida.
  * - **Las imágenes son solo las que la IA recibe** (JPEG, PNG, WEBP, GIF). Una HEIC del
  *   iPhone es «tipo no admitido», no un fallo de lectura que se reintenta.
- * - **Pendiente y leyendo se muestran igual, «Leyendo»** (RF-30): para quien mira la
- *   lista la diferencia es de la cola, no del documento. Y **retirado gana** sobre
- *   cualquier estado de lectura, porque lo que importa es que ya no está en el Drive.
+ * - **Pendiente es «En espera» y leyendo es «Leyendo»** (spec 059, RF-59, D14). La 052 los
+ *   mostraba igual, y con la IA apagada miles de documentos decían «Leyendo» sin que nadie los
+ *   leyera. Y **retirado gana** sobre cualquier estado de lectura, porque lo que importa es que
+ *   ya no está en el Drive.
  */
 import { extensionDe } from './documentos';
 import { normalizar } from './texto';
@@ -485,6 +486,67 @@ export function quedaTiempoEnElPulso(inicio: number, ahora: number): boolean {
   return ahora - inicio < TOPE_DEL_PULSO_MS;
 }
 
+/** Versiones que mira cada paso del pulso. Lo que de verdad lo limita es el tope de tiempo. */
+export const VERSIONES_POR_PULSO = 50;
+
+/**
+ * Qué versiones toma este pulso, de todo lo pendiente en su orden de llegada (spec 059, RF-58, D14).
+ *
+ * Lo que espera la IA se aparta **antes** de contar hasta el máximo. Al revés, los 50 más antiguos
+ * eran todos PDF frenados, se saltaban en cada pulso, y más de mil Word y Excel, que no gastan IA,
+ * no se leyeron nunca. `sinIa` dice por origen por qué no se puede usar la IA, o `null` si se puede.
+ */
+export function tandaDelPulso(
+  pendientes: readonly { id: string; mime: string; nombre: string; origen: OrigenDeCarpeta }[],
+  sinIa: Record<OrigenDeCarpeta, string | null>,
+): string[] {
+  return pendientes
+    .filter((v) => sinIa[v.origen] === null || seLeeSinIa(claseDeArchivoDelDrive(v.mime, v.nombre)))
+    .slice(0, VERSIONES_POR_PULSO)
+    .map((v) => v.id);
+}
+
+/** Los documentos vigentes de una obra, por lo que se sabe de su contenido (spec 059, RF-62). */
+export interface DocumentosSinLeer {
+  /** Sin copiar todavía, «En espera» o «Leyendo»: se van a leer. */
+  porLeer: number;
+  /** «No se pudo leer»: no se van a leer solos, y por eso se dicen aparte. */
+  noSePudieron: number;
+  leidos: number;
+}
+
+/** Suma los documentos por el estado de su versión vigente; `null` es que todavía no se copia. */
+export function contarSinLeer(
+  porEstado: readonly { estado: EstadoDeLecturaDelDrive | null; cuantos: number }[],
+): DocumentosSinLeer {
+  const suma = (es: (estado: EstadoDeLecturaDelDrive | null) => boolean) =>
+    porEstado.reduce((total, fila) => (es(fila.estado) ? total + fila.cuantos : total), 0);
+  return {
+    porLeer: suma((e) => e !== 'leido' && e !== 'no_se_pudo'),
+    noSePudieron: suma((e) => e === 'no_se_pudo'),
+    leidos: suma((e) => e === 'leido'),
+  };
+}
+
+/**
+ * Lo que se le dice a la IA cuando la búsqueda no trae nada (spec 059, RF-37, RF-61, D14). Con
+ * documentos sin leer, «no lo tienen» sería falso: en producción se respondía así con 46 leídos de
+ * miles. Los números van escritos con punto de miles, para que los copie como están.
+ */
+export function notaSinResultados({ porLeer, noSePudieron, leidos }: DocumentosSinLeer): string {
+  if (porLeer + noSePudieron === 0) return 'Los documentos de la obra no tienen nada sobre eso: dígalo, sin inventar.';
+  const n = (valor: number) => String(valor).replace(/\B(?=(\d{3})+$)/g, '.');
+  const donde =
+    leidos === 0
+      ? 'De esta obra todavía no se ha leído ningún documento'
+      : `No se encontró nada sobre eso en ${leidos === 1 ? 'el único documento leído' : `los ${n(leidos)} documentos leídos`} de la obra`;
+  const faltan = [
+    ...(porLeer > 0 ? [`${porLeer === 1 ? 'falta' : 'faltan'} ${n(porLeer)} por leer`] : []),
+    ...(noSePudieron > 0 ? [`${n(noSePudieron)} no se ${noSePudieron === 1 ? 'pudo' : 'pudieron'} leer`] : []),
+  ].join(' y ');
+  return `${donde}; ${faltan}. Dígalo así, con esos números. No afirme que la obra no lo tiene, y no invente.`;
+}
+
 /** El texto que va al resumen: los fragmentos en su orden, sin pasar del tope ni cortar renglones. */
 export function textoParaResumir(fragmentos: readonly PaginaLeida[]): string {
   let texto = '';
@@ -699,17 +761,21 @@ export interface DocumentoParaEstado {
 }
 
 export interface EstadoDelDocumento {
-  clave: 'leido' | 'leyendo' | 'no_se_pudo' | 'retirado';
+  clave: 'leido' | 'en_espera' | 'leyendo' | 'no_se_pudo' | 'retirado';
   texto: string;
 }
 
-/** Lo que dice la lista de cada documento (RF-30). */
+/**
+ * Lo que dice la lista de cada documento (RF-30). «Leyendo» es solo lo que se lee en ese momento;
+ * lo que espera su turno, un reintento o la IA dice «En espera» (spec 059, RF-24, RF-59, D14).
+ */
 export function estadoDelDocumento(documento: DocumentoParaEstado): EstadoDelDocumento {
   if (documento.retirado) return { clave: 'retirado', texto: 'Retirado de SharePoint' };
   switch (documento.estado) {
     case 'leido':
       return { clave: 'leido', texto: 'Leído' };
     case 'pendiente':
+      return { clave: 'en_espera', texto: 'En espera' };
     case 'leyendo':
       return { clave: 'leyendo', texto: 'Leyendo' };
     case 'no_se_pudo': {
@@ -750,7 +816,7 @@ export function frenoDelOrigen(origen: OrigenDeCarpeta, entorno: FrenosDeLectura
   if (origen === 'sharepoint') {
     return lecturaConIaActiva(entorno.sharepoint)
       ? null
-      : 'La lectura con IA de SharePoint está apagada en el servidor: los PDF y las imágenes esperan en «Leyendo», y no se resume.';
+      : 'La lectura con IA de SharePoint está apagada en el servidor: los PDF y las imágenes esperan en «En espera», y no se resume.';
   }
   return lecturaConIaActiva(entorno.drive)
     ? null

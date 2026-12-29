@@ -40,7 +40,7 @@ import {
   leerAccessToken,
 } from '../src/features/auth/servidor/tokens';
 import { firmarPeticion } from '../src/features/media/servidor/firma-s3';
-import { bytesDelCuerpo, CuerpoMuyGrande, formularioDelCuerpo, jsonDelCuerpo, MAXIMO_SIN_ARCHIVO, soltarLoNoLeido } from '../src/features/servidor/cuerpo';
+import { bytesDelCuerpo, CuerpoMuyGrande, formularioDelCuerpo, jsonDelCuerpo, MAXIMO_DEL_INVENTARIO, MAXIMO_SIN_ARCHIVO, soltarLoNoLeido } from '../src/features/servidor/cuerpo';
 import { respuestaEnviada } from '../src/features/servidor/envios';
 import {
   conReintentoSiChoca,
@@ -932,6 +932,10 @@ import {
   paginasDelLibro,
   paginasDelTexto,
   seLeeSinIa,
+  tandaDelPulso,
+  contarSinLeer,
+  notaSinResultados,
+  VERSIONES_POR_PULSO,
   pasaDelTopeDeLectura,
   TAMANO_MAXIMO_DE_LECTURA,
   ORIGENES_DE_CARPETA,
@@ -1048,7 +1052,7 @@ import {
   textoParaLaIa,
   type ItemLeidoPorIa,
 } from '../src/shared/rules/formulario-presupuesto-ia';
-import { hojasDelLibro } from '../src/features/presupuestos/servidor/leer-excel';
+import { hojasDelLibro, libroConNombres, libroSinVacias } from '../src/features/presupuestos/servidor/leer-excel';
 import { marcarLibro } from '../src/features/servidor/marca-de-archivos';
 import { pdfDelAsistente } from '../src/features/asistente/servidor/archivos/pdf';
 import { wordDelAsistente } from '../src/features/asistente/servidor/archivos/word';
@@ -23550,6 +23554,76 @@ async function verificarRenovacion() {
   }
 }
 
+/** Spec 059, D14: un Excel liviano con un dato muy abajo no agota la memoria del servidor. */
+async function verificarExcelDispersos() {
+  const guardar = async (libro: ExcelJS.Workbook) => (await libro.xlsx.writeBuffer()) as unknown as ArrayBuffer;
+
+  await pruebaAsync('059/RF-58 (T33, D14): el texto de un Excel sale igual sin guardar las celdas vacías', async () => {
+    const libro = new ExcelJS.Workbook();
+    const a = libro.addWorksheet('Cantidades');
+    a.getCell('B2').value = 'Ítem';
+    a.getCell('D2').value = 1250.5;
+    a.getCell('F2').numFmt = '0.00'; // Con formato y sin dato: no deja una celda al final.
+    a.getCell('A5').value = { formula: 'D2*2', result: 2501 };
+    a.getCell('C5').value = true;
+    a.getCell('A7').value = '   ';
+    a.getCell('B9').value = new Date('2026-12-29T00:00:00Z');
+    a.mergeCells('A11:C11');
+    a.getCell('A11').value = 'Título combinado';
+    libro.addWorksheet('Vacía');
+    libro.addWorksheet('Última').getCell('A1').value = { richText: [{ text: 'con ' }, { text: 'formato' }] };
+    const contenido = await guardar(libro);
+    const paginas = paginasDelLibro(await libroSinVacias(contenido));
+    assert.deepEqual(paginas, paginasDelLibro(await libroConNombres(contenido)));
+    assert.deepEqual(paginas.map((p) => p.pagina), [1, 3]);
+    assert.match(paginas[0].texto, /\n \| Ítem \|  \| 1250\.5\n2501 \|  \| VERDADERO\n/);
+  });
+
+  await pruebaAsync('059/RF-58 (T33, D14): una fecha imposible no deja sin leer el resto del Excel', async () => {
+    const libro = new ExcelJS.Workbook();
+    const hoja = libro.addWorksheet('Hoja');
+    for (const [donde, valor] of [['A1', 1e12], ['A2', { formula: 'A1', result: 1e12 }]] as const) {
+      hoja.getCell(donde).value = valor;
+      hoja.getCell(donde).numFmt = 'dd/mm/yyyy';
+    }
+    hoja.getCell('B1').value = 'se lee';
+    const contenido = await guardar(libro);
+    await assert.rejects(libroConNombres(contenido), /Invalid time value/);
+    assert.deepEqual((await libroSinVacias(contenido))[0].filas, [[null, 'se lee']]);
+  });
+
+  await pruebaAsync('059/RF-58 (T33, D14): un dato en la última fila de la hoja se lee sin reservar las de en medio', async () => {
+    const libro = new ExcelJS.Workbook();
+    const hoja = libro.addWorksheet('Hoja');
+    hoja.getCell('A1').value = 'arriba';
+    hoja.getCell(1_048_576, 60).value = 'abajo';
+    const [leida] = await libroSinVacias(await guardar(libro));
+    assert.equal(leida.filas.length, 2);
+    assert.equal(leida.filas[1][59], 'abajo');
+    // Una validación de datos puesta en toda la hoja: la librería la despliega celda por celda.
+    const zip = await JSZip.loadAsync(await guardar(libro));
+    const xml = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+    const conLista = xml.replace('</sheetData>', '</sheetData><dataValidations count="1"><dataValidation type="whole" sqref="A1:XFD1048576"><formula1>0</formula1></dataValidation></dataValidations>');
+    assert.notEqual(conLista, xml);
+    zip.file('xl/worksheets/sheet1.xml', conLista);
+    const [conValidacion] = await libroSinVacias(await zip.generateAsync({ type: 'arraybuffer' }));
+    assert.equal(conValidacion.filas.length, 2);
+    // Miles de nombres definidos sobre columnas enteras, como en una oferta real: se despliegan igual.
+    const libroXml = await zip.file('xl/workbook.xml')!.async('string');
+    const nombres = Array.from({ length: 2000 }, (_, i) => `<definedName name="n${i}">Hoja!$A$1:$H$65536</definedName>`).join('');
+    const conNombres = libroXml.replace('</sheets>', `</sheets><definedNames>${nombres}</definedNames>`);
+    assert.notEqual(conNombres, libroXml);
+    zip.file('xl/workbook.xml', conNombres);
+    const inicio = Date.now();
+    assert.equal((await libroSinVacias(await zip.generateAsync({ type: 'arraybuffer' })))[0].filas.length, 2);
+    assert.ok(Date.now() - inicio < 5000, 'los nombres definidos se están desplegando');
+    // Y es el que usa SharePoint, no el de la matriz completa, que cerraba el proceso.
+    const lector = readFileSync('src/features/drive/servidor/leer-bytes.ts', 'utf8');
+    assert.match(lector, /await libroSinVacias\(/);
+    assert.doesNotMatch(lector, /await libroConNombres\(/);
+  });
+}
+
 /** Spec 062, H6: cuánto se lee de un envío antes de rechazarlo. */
 async function verificarTamanos() {
   const MB = 1024 * 1024;
@@ -23663,9 +23737,43 @@ async function verificarTamanos() {
     const partido = new ReadableStream<Uint8Array>({ start: (c) => { c.enqueue(bytes.slice(0, 4)); c.enqueue(bytes.slice(4)); c.close(); } });
     assert.equal(await cuerpoJson(por(partido), esquema), 'señal');
   });
+
+  await pruebaAsync('059/RF-56, RF-57 (T29, D14): la lista de archivos de una obra admite 20 MB, y solo ella', async () => {
+    assert.equal(MAXIMO_DEL_INVENTARIO, 20 * MB);
+    // Como la de Cartagena: 10.648 archivos y más de 6 MB.
+    const archivos = Array.from({ length: 10_648 }, (_, i) => ({
+      driveId: `b!${'x'.repeat(64)}|01${String(i).padStart(32, '0')}`,
+      nombre: `Informe de obra ${i}.pdf`,
+      ruta: `03_EJECUCION/${'Subcarpeta/'.repeat(12)}`,
+      mime: 'application/pdf',
+      modificadoEn: '2026-12-01T10:00:00.000Z',
+      tamano: 1000,
+      enlace: `https://ejemplo.sharepoint.com/sites/obra/${'carpeta/'.repeat(22)}${i}`,
+    }));
+    const lista = JSON.stringify({ carpeta: { id: 'c', nombre: 'Obra' }, origen: 'sharepoint', completo: true, archivos });
+    assert.ok(Buffer.byteLength(lista) > 6 * MB, 'la lista de prueba no llega a 6 MB');
+    const enviar = (cuerpo: string, maximo?: number) =>
+      responder(async () => Response.json((await cuerpoJson(por(cuerpo), inventarioDelDrive, maximo)).archivos.length));
+    const entra = await enviar(lista, MAXIMO_DEL_INVENTARIO);
+    assert.deepEqual([entra.status, await entra.json()], [200, 10_648]);
+    // La misma, por una ruta que no pidió más, sigue en 5 MB (062, RF-54).
+    assert.equal((await enviar(lista)).status, 413);
+    const pasada = await enviar(`"${'a'.repeat(20 * MB)}"`, MAXIMO_DEL_INVENTARIO);
+    assert.equal(pasada.status, 413);
+    assert.match(((await pasada.json()) as { error: string }).error, /máximo es 20 MB/);
+
+    // Solo el inventario lo usa, y lee después de comprobar la credencial.
+    const rutas = (readdirSync('src/app/api', { recursive: true, encoding: 'utf8' }) as string[])
+      .map((f) => f.split(path.sep).join('/'))
+      .filter((f) => f.endsWith('+api.ts') && readFileSync(path.join('src/app/api', f), 'utf8').includes('MAXIMO_DEL_INVENTARIO'));
+    assert.deepEqual(rutas, ['integraciones/drive/inventario+api.ts']);
+    const ruta = readFileSync('src/app/api/integraciones/drive/inventario+api.ts', 'utf8');
+    assert.match(ruta, /if \(rechazo\) return rechazo;\s+const inventario = await cuerpoJson\(peticion, inventarioDelDrive, MAXIMO_DEL_INVENTARIO\);/);
+  });
 }
 
 verificarFirmaS3()
+  .then(verificarExcelDispersos)
   .then(verificarFormulario)
   .then(verificarChoques)
   .then(verificarCripto)
@@ -24412,10 +24520,10 @@ prueba('052/RF-30, RF-15, RF-40 (T1): los estados que se muestran de cada docume
     clave: 'leido',
     texto: 'Leído',
   });
-  // Pendiente y leyendo son lo mismo para quien mira la lista: todavía no está.
+  // Cambiado por la 059 (T31, D14): lo que espera su turno, o la IA, no se está leyendo.
   assert.deepEqual(estadoDelDocumento({ estado: 'pendiente', motivo: null, retirado: false }), {
-    clave: 'leyendo',
-    texto: 'Leyendo',
+    clave: 'en_espera',
+    texto: 'En espera',
   });
   assert.deepEqual(estadoDelDocumento({ estado: 'leyendo', motivo: null, retirado: false }), {
     clave: 'leyendo',
@@ -24933,6 +25041,92 @@ prueba('052/RF-12, RF-13 (T11): un pulso no toma otra versión después de unos 
   assert.equal(quedaTiempoEnElPulso(inicio, inicio + 4 * 60_000), false);
 });
 
+prueba('059/RF-58 (T30, D14): lo que espera la IA no ocupa el lugar de lo que se lee sin ella', () => {
+  const FRENADO = { drive: 'apagada', sharepoint: 'apagada' };
+  const pdf = Array.from({ length: 60 }, (_, i) => ({ id: `pdf${i}`, mime: 'application/pdf', nombre: `${i}.pdf`, origen: 'sharepoint' as const }));
+  const otra = (id: string, mime: string, nombre: string) => ({ id, mime, nombre, origen: 'sharepoint' as const });
+  const nuevas = [
+    otra('word', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Acta.docx'),
+    otra('foto', 'image/jpeg', 'Foto.jpg'),
+    otra('excel', 'application/octet-stream', 'Cantidades.xlsx'),
+    otra('zip', 'application/zip', 'Planos.zip'),
+  ];
+  // Con el freno puesto: 60 PDF más viejos no detienen al Word, al Excel ni a lo que no se admite.
+  assert.deepEqual(tandaDelPulso([...pdf, ...nuevas], FRENADO), ['word', 'excel', 'zip']);
+  assert.deepEqual(tandaDelPulso(pdf, FRENADO), []);
+  // Sin el freno, por orden de llegada y hasta el máximo del ciclo, como siempre.
+  assert.equal(VERSIONES_POR_PULSO, 50);
+  assert.deepEqual(tandaDelPulso([...pdf, ...nuevas], { drive: null, sharepoint: null }), pdf.slice(0, 50).map((v) => v.id));
+  // El freno es el de cada origen (RF-23).
+  const delDrive = { ...pdf[0], id: 'drive', origen: 'drive' as const };
+  assert.deepEqual(tandaDelPulso([pdf[0], delDrive], { drive: null, sharepoint: 'apagada' }), ['drive']);
+  // Muchos legibles: hasta el máximo, los más antiguos.
+  const words = Array.from({ length: 70 }, (_, i) => ({ ...nuevas[0], id: `w${i}` }));
+  assert.deepEqual(tandaDelPulso([...pdf, ...words], FRENADO), words.slice(0, 50).map((v) => v.id));
+  // El ciclo la usa sobre todo lo pendiente: la consulta que la alimenta no lleva límite.
+  const leer = readFileSync('src/features/drive/servidor/leer.ts', 'utf8');
+  const paso = leer.slice(leer.indexOf('async function leerLoPendiente'), leer.indexOf('async function resumirLoLeido'));
+  assert.match(paso, /tandaDelPulso\(/);
+  assert.doesNotMatch(paso, /\.limit\(/);
+});
+
+prueba('059/RF-24, RF-59, RF-60 (T31, D14): «En espera» aparte de «Leyendo», en la lista y en el aviso del freno', () => {
+  // Una lectura que falló y vuelve a la cola espera: el motivo guardado es el de la falla, no su estado.
+  assert.equal(estadoDelDocumento({ estado: 'pendiente', motivo: 'la IA está ocupada', retirado: false }).texto, 'En espera');
+  const aviso = frenoDelOrigen('sharepoint', {}) ?? '';
+  assert.match(aviso, /esperan en «En espera»/);
+  assert.doesNotMatch(aviso, /Leyendo/);
+  // La pantalla cuenta los dos por separado, y cada estado lleva su símbolo.
+  const pantalla = readFileSync('src/features/drive/pantalla-drive.tsx', 'utf8');
+  assert.match(pantalla, /<Cifra titulo="En espera" valor=\{String\(cuantos\('en_espera'\)\)\} \/>/);
+  assert.match(pantalla, /<Cifra titulo="Leyendo" valor=\{String\(cuantos\('leyendo'\)\)\} \/>/);
+  const simbolos = [...pantalla.slice(pantalla.indexOf('const MARCA_DEL_ESTADO'), pantalla.indexOf('} as const;')).matchAll(/simbolo: '(.)'/g)].map((m) => m[1]);
+  assert.equal(simbolos.length, 5);
+  assert.equal(new Set(simbolos).size, 5);
+});
+
+prueba('059/RF-37, RF-61, RF-62 (T32, D14): sin resultados, el asistente dice cuánto falta por leer', () => {
+  // Lo que no se ha copiado (sin versión), lo que espera y lo que se lee falta; lo que no se pudo, aparte.
+  const sinLeer = contarSinLeer([
+    { estado: null, cuantos: 9873 },
+    { estado: 'pendiente', cuantos: 620 },
+    { estado: 'leyendo', cuantos: 2 },
+    { estado: 'no_se_pudo', cuantos: 153 },
+    { estado: 'leido', cuantos: 46 },
+  ]);
+  assert.deepEqual(sinLeer, { porLeer: 10_495, noSePudieron: 153, leidos: 46 });
+  const nota = notaSinResultados(sinLeer);
+  assert.match(nota, /en los 46 documentos leídos/);
+  assert.match(nota, /faltan 10\.495 por leer/);
+  assert.match(nota, /153 no se pudieron leer/);
+  assert.match(nota, /No afirme que la obra no lo tiene/);
+  // Con todo leído, lo de siempre (RF-37); y una obra sin documentos, igual.
+  const deSiempre = 'Los documentos de la obra no tienen nada sobre eso: dígalo, sin inventar.';
+  assert.equal(notaSinResultados(contarSinLeer([{ estado: 'leido', cuantos: 46 }])), deSiempre);
+  assert.equal(notaSinResultados(contarSinLeer([])), deSiempre);
+  // Solo de un lado: no se nombra lo que está en cero.
+  assert.doesNotMatch(notaSinResultados({ porLeer: 3, noSePudieron: 0, leidos: 5 }), /no se pud/);
+  assert.doesNotMatch(notaSinResultados({ porLeer: 0, noSePudieron: 3, leidos: 5 }), /por leer/);
+  // Nada leído y uno solo: en singular y sin «los 0 documentos».
+  const uno = notaSinResultados({ porLeer: 1, noSePudieron: 1, leidos: 0 });
+  assert.match(uno, /todavía no se ha leído ningún documento/);
+  assert.match(uno, /falta 1 por leer/);
+  assert.match(uno, /1 no se pudo leer/);
+
+  // La cuenta es de la obra ya autorizada, de lo que se muestra, sin retirados y por la versión vigente.
+  const buscar = readFileSync('src/features/drive/servidor/buscar.ts', 'utf8');
+  const cuenta = buscar.slice(buscar.indexOf('export async function documentosSinLeer'));
+  assert.match(cuenta, /c\.obra_id = \$\{obraId\}/);
+  assert.match(cuenta, /ORIGENES_MOSTRADOS/);
+  assert.match(cuenta, /a\.retirado_en is null/);
+  assert.match(cuenta, /order by v\.modificado_en_drive desc/);
+  // Ni las instrucciones ni la consulta mandan ya a decir que no lo tiene sin mirar la nota.
+  const conversacion = readFileSync('src/features/asistente/servidor/conversacion.ts', 'utf8');
+  assert.match(conversacion, /Si la consulta no trae nada, diga lo que dice su nota/);
+  // Y el correo no le cuenta a un tercero cuánto falta por leer: va en faltantes.
+  assert.match(readFileSync('src/features/correo/servidor/redactar.ts', 'utf8'), /faltan documentos por leer[^\n]*faltantes/);
+});
+
 prueba('052/RF-13 (T11): al resumen va el texto en su orden, hasta 60 000 caracteres y sin cortar renglones', () => {
   assert.equal(CARACTERES_PARA_RESUMIR, 60_000);
   assert.equal(
@@ -25001,8 +25195,8 @@ prueba('052/RF-22 a RF-28, RF-39 (T13): la consulta del Drive, a quién se ofrec
   assert.match(bloque, /const obra = await obraConsultada\(alcance, obraId\);\s+if \('error' in obra\) return obra;\s+const encontrados = await buscarEnElDrive\(obra\.id,/);
   // Cada fuente abre la copia de su versión (RF-24); sin copia, la lista del Drive.
   assert.match(bloque, /ruta: f\.mediaId \? `\/api\/panel\/media\/\$\{f\.mediaId\}` : rutaDeObra\(obra\.id, 'drive'\)/);
-  // Sin resultados, se dice sin inventar (RF-27). Cambiado por la 059: «los documentos de la obra».
-  assert.match(bloque, /Los documentos de la obra no tienen nada sobre eso: dígalo, sin inventar\./);
+  // Sin resultados, se dice sin inventar (RF-27). Cambiado por la 059 (T32, D14): lo decide `notaSinResultados`.
+  assert.match(bloque, /encontrados\.length === 0 \? \{ nota: notaSinResultados\(await documentosSinLeer\(obra\.id\)\) \} : \{\}/);
   assert.match(codigo, /\n {2}driveDeLaObra,\n/);
   // Las instrucciones: citar documento, subcarpeta y página; marcar viejas y retiradas (RF-23, RF-26).
   const conversacion = readFileSync('src/features/asistente/servidor/conversacion.ts', 'utf8');
@@ -25044,7 +25238,7 @@ prueba('052/RF-29 a RF-31, RF-35 (T14): la lista del Drive, con su estado, su b�
   // RF-35: de la modificación más reciente a la más antigua, por la versión vigente.
   assert.deepEqual(lista.map((d) => d.id), ['b', 'd', 'a', 'c']);
   // RF-30: el estado sale de la versión vigente y del retiro.
-  assert.deepEqual(lista.map((d) => d.estado.texto), ['Retirado de SharePoint', 'Leyendo', 'Leído', 'No se pudo leer: tipo no admitido']);
+  assert.deepEqual(lista.map((d) => d.estado.texto), ['Retirado de SharePoint', 'En espera', 'Leído', 'No se pudo leer: tipo no admitido']);
   // La vigente va primero, y las viejas detrás, de la más nueva a la más vieja (RF-32).
   assert.deepEqual(lista.find((d) => d.id === 'a')?.versiones.map((v) => [v.id, v.vigente]), [['a2', true], ['a1', false]]);
   assert.equal(lista.find((d) => d.id === 'd')?.modificadoEnDrive, '2026-11-21T10:00:00Z');

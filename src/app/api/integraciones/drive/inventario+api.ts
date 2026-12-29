@@ -1,5 +1,6 @@
 import { recibirInventario } from '@/features/drive/servidor/inventario';
 import { inventarioDelDrive } from '@/features/panel/contratos';
+import { MAXIMO_DEL_INVENTARIO } from '@/features/servidor/cuerpo';
 import { requerirIntegracion } from '@/features/servidor/guardia-integracion';
 import { cuerpoJson, ok, responder } from '@/features/servidor/respuestas';
 
@@ -14,13 +15,16 @@ import { cuerpoJson, ok, responder } from '@/features/servidor/respuestas';
  * Responde qué versiones tiene que subir n8n (`pedir`), y cuánto cambió. Repetir la misma
  * entrega es lo normal cuando n8n reintenta, y responde lo mismo sin duplicar nada: lo que
  * ya se pidió y no ha subido se vuelve a pedir.
+ *
+ * Es la única ruta sin archivo que admite más de 5 MB: hasta 20 (spec 059, RF-56, D14). Pasado eso,
+ * 413 sin leer ni retirar nada (RF-57).
  */
 export async function POST(peticion: Request) {
   return responder(async () => {
     const rechazo = await requerirIntegracion(peticion, 'TOKEN_INTEGRACION_DRIVE');
     if (rechazo) return rechazo;
 
-    const inventario = await cuerpoJson(peticion, inventarioDelDrive);
+    const inventario = await cuerpoJson(peticion, inventarioDelDrive, MAXIMO_DEL_INVENTARIO);
     const respuesta = await recibirInventario(inventario);
     if (respuesta instanceof Response) return respuesta;
     return ok(respuesta);

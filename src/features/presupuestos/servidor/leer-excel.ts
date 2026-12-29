@@ -40,6 +40,51 @@ function matrizDeLaHoja(hoja: ExcelJS.Worksheet): Celda[][] {
   return filas;
 }
 
+/** Una fecha que no existe (un número enorme con formato de fecha): Excel la pinta «#####». */
+function esFechaImposible(valor: unknown): boolean {
+  return valor instanceof Date && Number.isNaN(valor.getTime());
+}
+
+/**
+ * Solo las filas con algo, y cada una hasta su última celda con dato. **La fila no conserva su
+ * número**: sirve para sacar el texto, no para ubicar una celda.
+ *
+ * La matriz completa reserva un lugar por cada celda vacía. Un Excel de 6 KB con un dato en la última
+ * fila de la hoja pedía 63 millones, y agotaba la memoria del panel entero (spec 059, T33).
+ */
+function filasConDatos(hoja: ExcelJS.Worksheet): Celda[][] {
+  const filas: Celda[][] = [];
+  hoja.eachRow({ includeEmpty: false }, (fila) => {
+    const celdas: Celda[] = [];
+    fila.eachCell({ includeEmpty: false }, (c, col) => {
+      const original = c.value;
+      // Una sola fecha imposible dejaba sin leer el libro entero.
+      if (esFechaImposible(original) || (original instanceof Object && 'result' in original && esFechaImposible(original.result))) return;
+      const valor = celda(original);
+      if (valor === null) return;
+      while (celdas.length < col - 1) celdas.push(null);
+      celdas.push(valor);
+    });
+    if (celdas.length > 0) filas.push(celdas);
+  });
+  return filas;
+}
+
+/**
+ * El libro para leer su texto, sin las celdas vacías (spec 059, T33). Lo usan SharePoint y el correo.
+ *
+ * Tampoco carga las validaciones de datos ni los nombres definidos: `exceljs` los despliega celda por
+ * celda, y una validación en toda la hoja, o miles de nombres sobre columnas enteras, agotan la
+ * memoria. No son texto del documento.
+ */
+export async function libroSinVacias(contenido: ArrayBuffer): Promise<{ nombre: string; filas: Celda[][] }[]> {
+  const libro = new ExcelJS.Workbook();
+  // `load` los entrega por aquí, y no trae una opción para saltarlos.
+  Object.defineProperty(libro.definedNames, 'model', { get: () => [], set: () => undefined });
+  await libro.xlsx.load(contenido, { ignoreNodes: ['dataValidations'] });
+  return libro.worksheets.map((hoja) => ({ nombre: hoja.name, filas: filasConDatos(hoja) }));
+}
+
 /** Las hojas del libro como matrices: `[hoja][fila][columna]`, empezando en 0. */
 export async function hojasDelLibro(contenido: ArrayBuffer): Promise<Celda[][][]> {
   const libro = new ExcelJS.Workbook();

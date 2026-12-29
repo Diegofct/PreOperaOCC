@@ -32,7 +32,16 @@
 import { sql } from 'drizzle-orm';
 
 import { baseServidor } from '@/db/servidor/cliente';
-import { consultaDeBusqueda, FRAGMENTOS_POR_BUSQUEDA, ORIGENES_DE_CARPETA, recortarResultados, seMuestraElOrigen } from '@/shared/rules/drive';
+import {
+  consultaDeBusqueda,
+  contarSinLeer,
+  FRAGMENTOS_POR_BUSQUEDA,
+  ORIGENES_DE_CARPETA,
+  recortarResultados,
+  seMuestraElOrigen,
+  type DocumentosSinLeer,
+  type EstadoDeLecturaDelDrive,
+} from '@/shared/rules/drive';
 
 /** Los orígenes en que se busca (spec 059, RF-47): hoy, solo SharePoint. */
 const ORIGENES_MOSTRADOS = ORIGENES_DE_CARPETA.filter(seMuestraElOrigen);
@@ -70,6 +79,27 @@ interface FilaEncontrada extends Record<string, unknown> {
   modificado_en_drive: string;
   vigente: boolean;
   retirado: boolean;
+}
+
+/**
+ * Cuántos documentos vigentes de la obra faltan por leer (spec 059, RF-61, RF-62, D14), para no
+ * responder que la obra no tiene algo cuando no se ha leído todo. Un archivo sin ninguna versión es
+ * uno que n8n ya listó y todavía no copia. Recibe, como la búsqueda, una obra ya autorizada.
+ */
+export async function documentosSinLeer(obraId: string): Promise<DocumentosSinLeer> {
+  const resultado = await baseServidor().execute<{ estado: EstadoDeLecturaDelDrive | null; cuantos: number }>(sql`
+    select vigente.estado, count(*)::int as cuantos
+    from drive_archivos a
+    join drive_carpetas c on c.id = a.carpeta_id
+    left join lateral (
+      select v.estado from drive_versiones v where v.archivo_id = a.id order by v.modificado_en_drive desc limit 1
+    ) vigente on true
+    where c.obra_id = ${obraId}
+      and c.origen in (${sql.join(ORIGENES_MOSTRADOS.map((o) => sql`${o}`), sql`, `)})
+      and a.retirado_en is null
+    group by vigente.estado
+  `);
+  return contarSinLeer(resultado.rows);
 }
 
 /** Los fragmentos del Drive de la obra que mejor responden `texto`. Vacío si nada coincide. */
