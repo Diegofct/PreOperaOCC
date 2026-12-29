@@ -2282,7 +2282,7 @@ export interface DocumentoDelDriveFila {
   /** Spec 059 (RF-39): de dónde viene: SharePoint, o el Drive que ya no se actualiza. */
   origen: OrigenDeCarpeta;
   modificadoEnDrive: string;
-  estado: { clave: 'leido' | 'leyendo' | 'no_se_pudo' | 'retirado'; texto: string };
+  estado: { clave: 'leido' | 'en_espera' | 'leyendo' | 'no_se_pudo' | 'retirado'; texto: string };
   resumen: string | null;
   versiones: VersionDelDriveFila[];
 }

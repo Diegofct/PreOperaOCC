@@ -56,7 +56,7 @@ import {
   type LugarDeLaSolicitud,
 } from '@/features/compras/servidor/solicitudes';
 import { leerContrato } from '@/features/contratos/servidor/contrato';
-import { buscarEnElDrive } from '@/features/drive/servidor/buscar';
+import { buscarEnElDrive, documentosSinLeer } from '@/features/drive/servidor/buscar';
 import { duenoDelPedido, documentosDelLugar } from '@/features/documentos/servidor/documentos';
 import { consolidadoDelGrupo, cortesDe } from '@/features/empresas/servidor/cortes';
 import { laboratorioDeLasObras } from '@/features/empresas/servidor/laboratorio';
@@ -86,6 +86,7 @@ import { IDS_DE_ESTADOS_DE_SOLICITUD, pasaLosFiltros } from '@/shared/rules/comp
 import { nombreDeCargo } from '@/shared/catalogos/cargos';
 import { alcanzaLaEmpresa, alcanzaLaObraDeLaRuta, nombreDeEmpresa, rutaDeEmpresa, rutaDeObra, type EmpresaId } from '@/shared/rules/empresas';
 import { listaSinConfirmar } from '@/shared/rules/reportes-sin-confirmar';
+import { notaSinResultados } from '@/shared/rules/drive';
 import { normalizar } from '@/shared/rules/texto';
 import { ensayosDeLosPartes, type FilaDeCalidadLeida } from '@/shared/rules/ensayos-de-obra';
 import {
@@ -1782,7 +1783,7 @@ const documentosDelGrupoConsulta = herramienta({
 const driveDeLaObra = herramienta({
   nombre: 'drive_de_la_obra',
   descripcion:
-    'Busca en los documentos de una obra (oficios, actas, informes, planos, cuadros de cantidades), que vienen de su SharePoint, y trae los fragmentos que mejor responden, con el documento, su subcarpeta, la página y la fecha de esa versión. Úsela cuando pregunten qué dice un documento de la obra, o algo que estaría en su correspondencia o sus actas (plazos, prórrogas, aprobaciones, requerimientos). En «pregunta» van las palabras que deberían aparecer en el documento. Por defecto trae solo la versión vigente de cada documento y ninguno retirado; «versiones» y «retirados» en true solo si preguntan por versiones anteriores o por documentos que ya no están. Cite con el nombre del documento, su subcarpeta y la página, y diga que viene de SharePoint; si es de una versión vieja o de un documento retirado, dígalo. Si no trae nada, diga que los documentos de la obra no tienen eso, sin inventar.',
+    'Busca en los documentos de una obra (oficios, actas, informes, planos, cuadros de cantidades), que vienen de su SharePoint, y trae los fragmentos que mejor responden, con el documento, su subcarpeta, la página y la fecha de esa versión. Úsela cuando pregunten qué dice un documento de la obra, o algo que estaría en su correspondencia o sus actas (plazos, prórrogas, aprobaciones, requerimientos). En «pregunta» van las palabras que deberían aparecer en el documento. Por defecto trae solo la versión vigente de cada documento y ninguno retirado; «versiones» y «retirados» en true solo si preguntan por versiones anteriores o por documentos que ya no están. Cite con el nombre del documento, su subcarpeta y la página, y diga que viene de SharePoint; si es de una versión vieja o de un documento retirado, dígalo. Si no trae nada, diga lo que dice la «nota» del resultado, con sus números: puede que falten documentos por leer.',
   modulo: 'drive',
   estricta: false,
   entrada: z.strictObject({
@@ -1828,7 +1829,7 @@ const driveDeLaObra = herramienta({
           retirado: f.retirado,
           texto: f.texto,
         })),
-        ...(encontrados.length === 0 ? { nota: 'Los documentos de la obra no tienen nada sobre eso: dígalo, sin inventar.' } : {}),
+        ...(encontrados.length === 0 ? { nota: notaSinResultados(await documentosSinLeer(obra.id)) } : {}),
       },
       fuentes: [...fuentes.values()],
       consulto: consulta(obra.id, 'drive'),

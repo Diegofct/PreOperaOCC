@@ -297,14 +297,15 @@ export class CuerpoNoJson extends Error {
  * Lee y valida el cuerpo JSON de la petición. Lanza `CuerpoNoJson` si no es JSON
  * y `ZodError` si no cuadra; `responder` convierte los dos en un 400.
  *
- * Lee como máximo `MAXIMO_SIN_ARCHIVO` (en `cuerpo.ts`); al pasarse lanza `CuerpoMuyGrande`, que sale como 413
+ * Lee como máximo `MAXIMO_SIN_ARCHIVO` (en `cuerpo.ts`), salvo que la ruta pida otro `maximo`; al pasarse lanza `CuerpoMuyGrande`, que sale como 413
  * (spec 062, RF-54). Vale también antes de iniciar sesión, que es donde más importa (RF-55).
  */
 export async function cuerpoJson<T>(
   peticion: Request,
   esquema: { parse: (dato: unknown) => T },
+  maximo?: number,
 ): Promise<T> {
-  const crudo = await jsonDelCuerpo(peticion);
+  const crudo = await jsonDelCuerpo(peticion, maximo);
   if (crudo === undefined) throw new CuerpoNoJson();
   return esquema.parse(crudo);
 }

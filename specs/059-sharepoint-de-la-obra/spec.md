@@ -1,6 +1,7 @@
 # Spec 059 — El SharePoint de la obra, leído por Kontrola en lugar del Drive
 
 > Estado: **Cumplida el 2026-12-09, con el cambio D13** (se conecta el sitio de SharePoint de la obra entero, con todas sus bibliotecas de documentos; aprobado y validado el 2026-12-09). Pendiente solo la prueba con Microsoft de verdad, en el despliegue.
+> **Cambio D14: aprobado por Diego el 2026-12-29, en implementación (T29 a T34).** La lista de una obra grande, la lectura sin IA con el freno puesto, «En espera» y lo que dice el asistente de lo que falta por leer.
 
 ## Contexto y objetivo
 
@@ -79,7 +80,7 @@ archivos de SharePoint. Kontrola decide qué hacer con ellos y guarda el registr
 ### El freno de gasto (H4)
 
 - RF-23: EL SISTEMA tiene un freno de la lectura con IA de SharePoint, encendido o apagado, aparte del de correo y del de WhatsApp (D5, D10).
-- RF-24: MIENTRAS el freno de SharePoint está puesto, EL SISTEMA guarda los archivos que llegan sin leerlos con IA, y los muestra «Leyendo» hasta que se quite.
+- RF-24: MIENTRAS el freno de SharePoint está puesto, EL SISTEMA guarda los archivos que llegan sin leerlos con IA, y los muestra «En espera» hasta que se quite. *(Cambio D14: decía «Leyendo».)*
 - RF-25: EL SISTEMA cambia el freno de SharePoint solo desde la configuración del servidor, por decisión de la gerencia, nunca desde el panel (D10).
 - RF-25a: EL SISTEMA arranca con el freno de SharePoint puesto (D8).
 
@@ -112,13 +113,23 @@ archivos de SharePoint. Kontrola decide qué hacer con ellos y guarda el registr
 - RF-54: CUANDO una biblioteca se borra del sitio, o se le cambia el nombre, EL SISTEMA trata sus archivos como los de una subcarpeta borrada (RF-20) o renombrada (RF-22).
 - RF-55: SI la integración no logra listar completa alguna biblioteca del sitio en una vuelta, ENTONCES EL SISTEMA recibe lo nuevo de esa vuelta pero no marca nada como retirado (como en la 052).
 
+### Obras grandes y lectura en espera (H1, H2, cambio D14)
+
+- RF-56: EL SISTEMA recibe de la integración la lista de archivos de una obra de hasta 20.000 archivos y 20 MB (D14).
+- RF-57: SI la lista de una obra pasa de alguno de esos máximos, ENTONCES EL SISTEMA la rechaza sin guardar nada ni marcar archivos como retirados.
+- RF-58: MIENTRAS el freno de SharePoint está puesto, EL SISTEMA lee los archivos que no necesitan IA (Word, Excel y texto), sin que los que esperan la IA los detengan, por muchos que sean (D14).
+- RF-59: EL SISTEMA muestra «En espera» los archivos copiados cuya lectura no ha empezado, y «Leyendo» solo los que se están leyendo en ese momento (D14).
+- RF-60: EL SISTEMA muestra en la lista de documentos de la obra cuántos están «En espera», aparte de cuántos están «Leyendo».
+- RF-61: SI la búsqueda del asistente no encuentra lo que se pregunta y la obra tiene documentos sin leer, ENTONCES EL SISTEMA hace que el asistente diga que no lo encontró en los documentos leídos y cuántos faltan por leer, sin afirmar que la obra no lo tiene (D14).
+- RF-62: EL SISTEMA cuenta como documentos sin leer, para RF-61, los vigentes que todavía no se copian, los que están «En espera» o «Leyendo» y los que quedaron «No se pudo leer», y dice estos últimos aparte (D14).
+
 ### El asistente y la lista (H2)
 
 - RF-33: CUANDO alguien que ve el SharePoint de una obra le pregunta al asistente algo que está en esos documentos, EL SISTEMA responde con lo que dicen.
 - RF-34: CUANDO el asistente responde con información de SharePoint, EL SISTEMA dice el nombre del documento, su subcarpeta y que viene de SharePoint.
 - ~~RF-35: CUANDO el asistente responde con un documento del Drive no reemplazado, EL SISTEMA dice que viene del Drive y que ya no se actualiza.~~ Obsoleto con D12: el asistente ya no recibe nada del Drive (RF-47).
 - RF-36: EL SISTEMA hace que el asistente use solo la versión vigente de cada archivo de SharePoint, y no use los retirados, salvo que se le pregunte por ellos. *(Cambio D12: quitado «ni los reemplazados».)*
-- RF-37: SI los documentos de la obra no tienen lo que se pregunta, ENTONCES EL SISTEMA hace que el asistente lo diga, sin inventar.
+- RF-37: SI los documentos de la obra no tienen lo que se pregunta y no falta ninguno por leer, ENTONCES EL SISTEMA hace que el asistente lo diga, sin inventar. *(Cambio D14: si falta alguno por leer, rige RF-61.)*
 - RF-38: EL SISTEMA muestra en cada obra la lista de sus documentos de SharePoint a quien ve los documentos de esa obra. *(Cambio D12: quitado «y del Drive no reemplazados».)*
 - ~~RF-39: EL SISTEMA muestra en la lista de cada documento de dónde viene: «SharePoint» o «Drive».~~ Obsoleto con D12: todos vienen de SharePoint.
 - RF-40: EL SISTEMA muestra en la lista los mismos datos, la búsqueda, el orden y la opción de volver a leer de la 052 (RF-29 a RF-35 de la 052).
@@ -159,8 +170,14 @@ archivos de SharePoint. Kontrola decide qué hacer con ellos y guarda el registr
   - una carpeta recién conectada trae lo que ya tenía (RF-8);
   - mientras no tenga obra, solo la ve la gerencia (RF-12);
   - una obra sin SharePoint muestra la lista vacía con su aviso, aunque antes tuviera Drive (RF-49).
-- **Carpeta grande al conectar**: se lee de a poco; la lista muestra «Leyendo».
-- **Primera carga con el freno puesto**: se copia todo y queda «Leyendo» hasta que se quite (RF-24).
+- **Carpeta grande al conectar**: se lee de a poco; la lista muestra «En espera» lo que falta (RF-59).
+- **Primera carga con el freno puesto**: se copia todo; los Word, Excel y textos se leen, y los PDF y las imágenes
+  quedan «En espera» hasta que se quite (RF-24, RF-58).
+- **Muchos PDF esperando la IA y un Word que llega después**: el Word se lee en la vuelta siguiente (RF-58).
+- **Un ZIP, un plano o un Excel antiguo, con el freno puesto**: no necesitan IA; pasan de «En espera» a «No se pudo
+  leer», con su motivo.
+- **Una lectura que falló por una causa pasajera**: vuelve a «En espera» hasta el siguiente intento (RF-59).
+- **Una obra sin ningún documento leído**: el asistente dice cuántos faltan por leer, no que la obra no lo tiene (RF-61).
 - **Dos archivos de SharePoint con el mismo nombre** en subcarpetas distintas: los dos se guardan, son archivos
   distintos. Lo mismo en bibliotecas distintas del sitio (D13).
 - **Primera carga del sitio entero** (D13): MAG787 tiene unos 6.000 archivos. A 15 por vuelta, unos 60 por hora, la
@@ -169,7 +186,7 @@ archivos de SharePoint. Kontrola decide qué hacer con ellos y guarda el registr
 - **Un documento que estaba en el Drive y no se pasó a SharePoint**: deja de verse (RF-47). Si hace falta, se sube
   a SharePoint y llega en la siguiente vuelta.
 - **Entre el despliegue y la conexión de la carpeta de SharePoint de una obra**: la obra no tiene documentos, y
-  el asistente responde que los documentos de la obra no tienen eso (RF-37, RF-49). Se acepta: SharePoint ya tiene
+  el asistente responde que la obra no tiene documentos con eso (RF-37, RF-49). Se acepta: SharePoint ya tiene
   lo de Magdalena, y conectarla es un paso del despliegue.
 - **Hace falta algo del Drive después de borrarlo**: ya no está en Kontrola. Se busca en el Drive del consorcio y,
   si hace falta en Kontrola, se sube a SharePoint.
@@ -199,6 +216,9 @@ archivos de SharePoint. Kontrola decide qué hacer con ellos y guarda el registr
 - Recuperar lo borrado del Drive desde Kontrola: el original está en el Drive del consorcio (D12).
 - Reemplazar documentos del Drive por otros de SharePoint, por nombre o por contenido: ya no hay reemplazo (D12).
 - Esperar a que un documento deje de editarse para leerlo (D6).
+- Quitar el freno de la IA o decidir su gasto: es una decisión aparte de la gerencia (D14).
+- Leer los Excel antiguos (.xls), los ZIP, los RAR o los planos (D14).
+- Avisar de lo que falta por leer cuando el asistente sí encontró una respuesta (D14).
 - OneDrive personal, Teams como tal o los correos de Outlook: el correo sigue con la 053.
 - Avisos cuando llega un documento nuevo.
 - Copiar los documentos a Documentos de la obra (specs 034 y 051).
@@ -221,7 +241,8 @@ archivos de SharePoint. Kontrola decide qué hacer con ellos y guarda el registr
      conectar la carpeta. En el correo, adjuntar dice «SharePoint».
   4. Se edita el Word en línea: en la siguiente vuelta manda la versión nueva y la vieja se puede abrir.
   5. Se borra el PDF de SharePoint: queda «Retirado de SharePoint».
-  6. Con el freno puesto, un archivo nuevo queda «Leyendo» y se lee al quitarlo.
+  6. Con el freno puesto, un PDF nuevo queda «En espera» y se lee al quitarlo; un Word nuevo se lee sin quitarlo, aunque
+     haya más de 50 PDF esperando desde antes (D14).
   7. Un residente de esa obra pregunta algo del Word: el asistente responde y dice que viene de SharePoint. Uno de
      otra obra no obtiene nada.
   8. Una entrega del Drive se rechaza.
@@ -269,6 +290,20 @@ archivos de SharePoint. Kontrola decide qué hacer con ellos y guarda el registr
 
   Cambia D3 y lo que estaba fuera de alcance («conectar un sitio o una biblioteca entera»). La obra sigue teniendo
   una sola carpeta conectada.
+
+## Cambio del 2026-12-29 (D14)
+
+- **D14 — Obras grandes y lectura en espera** (pedido por Diego el 2026-12-29, al ver en producción 46 documentos leídos
+  de unos 6.900 recibidos). Lo que se encontró:
+  - La lista de Consorcio Cartagena tiene 10.648 archivos y pesa más de 6 MB. Desde el 2026-12-28 se rechaza, por el
+    máximo de 5 MB de la spec 062 (RF-54). Pasa a 20 MB solo para esta lista: a ese tamaño por archivo, los 20.000
+    que ya se admitían pesan unos 13 MB.
+  - Cada vuelta miraba los 50 archivos más antiguos. Todos eran PDF frenados, y más de 1.100 Word y Excel, que no
+    gastan IA, no se leían nunca.
+  - «Leyendo» decía lo mismo de lo que se estaba leyendo y de lo que esperaba.
+  - El asistente respondía que los documentos no tenían algo, aunque casi ninguno se había leído.
+
+  Cambia RF-24 y RF-37; agrega RF-56 a RF-62. En la spec 062, cambia RF-54.
 
 ## Dudas abiertas
 

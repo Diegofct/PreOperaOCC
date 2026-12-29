@@ -295,7 +295,35 @@ reglas de la 052 (versiones, retiros, renombres, el inventario incompleto que no
 - **La primera carga dura unos 4 días** (6.000 archivos a 60 por hora). Aceptado en la spec. Si hiciera falta,
   se sube el lote por vuelta en `Archivos pedidos`.
 
+## Cambio D14: obras grandes y lectura en espera (2026-12-29)
+
+**Módulos y archivos:**
+- `src/features/servidor/cuerpo.ts` y `respuestas.ts` (RF-56, RF-57): el máximo de un envío sin archivo se puede subir por
+  ruta. Solo lo hace `api/integraciones/drive/inventario+api.ts`, con 20 MB; las demás siguen en 5 MB (062, RF-54).
+- `src/features/drive/servidor/leer.ts` (RF-58): el ciclo escoge entre todo lo pendiente y no entre los 50 más antiguos.
+- `src/shared/rules/drive.ts`: qué toma el ciclo (RF-58), «En espera» aparte de «Leyendo» (RF-24, RF-59) y qué cuenta
+  como sin leer (RF-62).
+- `src/features/drive/pantalla-drive.tsx` y `panel/contratos.ts` (RF-59, RF-60): el estado nuevo y su cifra.
+- `src/features/drive/servidor/buscar.ts`, `asistente/servidor/herramientas.ts` y `conversacion.ts` (RF-37, RF-61, RF-62).
+  Los borradores de correo usan la misma consulta y también cambian.
+
+**Modelo de datos, sincronización y flujo de n8n:** sin cambios. «En espera» es el estado `pendiente`, que ya se guarda.
+
+**Decisiones técnicas:**
+- **Qué necesita IA lo decide la regla que ya existe** (`seLeeSinIa`), sobre una consulta liviana de todo lo pendiente (id,
+  tipo y nombre) → se descartó escribir los tipos en la consulta de Postgres: la regla quedaría en dos sitios (principio 3).
+- **20 MB solo para la lista de archivos** → se descartó subir el máximo de todos: los demás envíos no lo necesitan.
+- **La guarda va antes de leer**: sin la credencial de la integración nadie llega a los 20 MB.
+
+**Contrato de API:** el inventario responde 413 al pasar de 20 MB. Las rutas y las formas no cambian.
+
+**Riesgos:**
+- **Memoria.** Magdalena tiene 357 Excel en espera que suman 1,4 GB, y uno muy pesado podría pasar de los 2 GB del
+  contenedor y reiniciar el panel. Se mide en la T33, antes de desplegar. Si no cabe, se para y se propone un máximo por la spec.
+
 ## Aprobación
+
+- **Cambio D14**: spec y plan aprobados por Diego el 2026-12-29.
 
 - **Cambio D13**: spec aprobada por Diego el 2026-12-09. Este plan está pendiente de su revisión.
 

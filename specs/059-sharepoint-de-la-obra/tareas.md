@@ -313,6 +313,23 @@ en verde.
       Hecho cuando: cada RF vigente tiene su comprobación con resultado (los obsoletos, marcados así), los tres
       comandos están en verde y la spec queda marcada como Cumplida.
 
+### Cambio D14 (2026-12-29): obras grandes y lectura en espera
+
+- [x] T29. La lista de archivos de una obra admite hasta 20 MB. (RF-56, RF-57; 062/RF-54)
+      Hecho cuando: una lista como la de Cartagena entra, una de más de 20 MB da 413 sin guardar nada, y otra ruta sigue
+      rechazando más de 5 MB.
+- [x] T30. Lo que espera la IA no detiene lo demás. (RF-58)
+      Hecho cuando: con 60 PDF esperando y un Word más nuevo, el ciclo lee el Word y no toca los PDF.
+- [x] T31. «En espera» en la lista, con su cifra. (RF-24, RF-59, RF-60)
+      Hecho cuando: en Chrome se ven por separado «En espera» y «Leyendo», con sus cifras.
+- [x] T32. El asistente dice cuánto falta por leer. (RF-37, RF-61, RF-62)
+      Hecho cuando: sin resultados y con documentos sin leer, dice cuántos faltan; con todo leído, dice que no está.
+- [x] T33. Medir la memoria con los Excel más pesados. (RF-58)
+      Hecho cuando: se leen dentro de los 2 GB del contenedor; si no, se para y va a la spec.
+- [ ] T34. Validación de RF-24, RF-37 y RF-56 a RF-62, y despliegue con el sí de Diego.
+      Hecho cuando: Cartagena vuelve a entregar, bajan los Word y Excel en espera, el panel responde bien y la spec vuelve
+      a quedar Cumplida.
+
 ## Notas de ejecución
 
 - Datos de prueba en `neondb`: obra PRUEBA-043 Magdalena (`01a1c5d5-82fa-74c9-9f4f-06f808362a45`). Hoy no tiene carpeta del Drive; en la T5 se le asocia una de prueba, «PRUEBA-059 Drive», con documentos, para tener qué reemplazar. Todo lo creado lleva «PRUEBA-059».
@@ -845,3 +862,31 @@ en verde.
   - **Comandos:** `verificar` 1251 correctas, `typecheck` y `lint` limpios (salida al cerrar la T28).
   - **Pendiente de demo, en el despliegue y con Diego:** registrar la aplicación de Microsoft 365, importar el flujo con `sitio = https://grupohs.sharepoint.com/sites/MAG787`, correrlo a mano y ver en «Elegir bibliotecas» que entran las 7 y «Documents», y nada más. En «Armar inventario», confirmar que cada elemento trae `parentReference.driveId`, raíz incluida; si no, el inventario sale vacío. Después, conectar la carpeta «MAG787» a Magdalena en el panel.
   - **Veredicto:** la 059 vuelve a quedar **Cumplida**, con el cambio D13.
+- **T29 (2026-12-29), hecha:**
+  - `cuerpoJson` recibe un máximo opcional, y solo la ruta del inventario pide `MAXIMO_DEL_INVENTARIO` (20 MB). La credencial se comprueba antes de leer.
+  - Prueba nueva «059/RF-56, RF-57 (T29, D14)», escrita antes; falló hasta el cambio. Una lista inventada de 10.648 archivos y más de 6 MB entra, la misma sin el máximo nuevo da 413, y una de más de 20 MB da 413.
+  - No se probó con la lista real de Cartagena: se ve en el despliegue (T34).
+- **T30 (2026-12-29), hecha:**
+  - `tandaDelPulso` (`rules/drive.ts`) aparta lo que espera la IA y después cuenta hasta 50. El ciclo le pasa todo lo pendiente, con lo justo para escoger.
+  - Prueba nueva «059/RF-58 (T30, D14)», escrita antes; falló hasta el cambio.
+  - Ciclo real contra `neondb`, con la IA apagada: 60 PDF viejos y un Word más nuevo. Leyó el Word y dejó los 60 PDF sin tocar, en 1,1 segundos. Los datos de prueba se retiraron.
+  - Para la T31: el aviso del freno que recibe n8n todavía dice «Leyendo».
+- **T31 (2026-12-29), hecha:**
+  - `estadoDelDocumento` separa «En espera» (`pendiente`) de «Leyendo». La pantalla suma la cifra y un símbolo propio, y el aviso del freno que recibe n8n dice «En espera».
+  - Prueba nueva «059/RF-24, RF-59, RF-60 (T31, D14)», y cambiadas las dos de la 052 que los daban por iguales. Se vieron fallar antes del cambio.
+  - Visto en Chrome contra `neondb`, con una cuenta y cinco documentos de prueba: Leídos 3, En espera 3, Leyendo 1, No se pudo leer 1. La cuenta y los documentos se retiraron.
+- **T32 (2026-12-29), hecha:**
+  - `documentosSinLeer` (`buscar.ts`) cuenta por la versión vigente, sin retirados; sin versión es «todavía no se copia». La cuenta solo se pide cuando la búsqueda no trae nada. Lo que se dice lo decide `notaSinResultados` (`rules/drive.ts`).
+  - Las instrucciones del asistente mandan a decir la nota. Las del correo, a no escribirle al tercero que faltan documentos por leer: va en faltantes.
+  - Prueba nueva «059/RF-37, RF-61, RF-62 (T32, D14)», escrita antes; falló hasta el cambio.
+  - Dos preguntas reales contra `neondb`. Con todo leído, dijo que no lo encontró. Con seis sin leer, dijo 3 leídos, 5 por leer y 1 que no se pudo, sin afirmar que la obra no lo tiene. Los documentos de prueba se retiraron. El borrador de correo no se probó con la IA.
+- **T33 (2026-12-29), medida y abierta:**
+  - Cinco Excel reales de Magdalena, de 35 a 49 MB, leídos en un proceso aparte con el tope de memoria de Node del servidor (unos 1.000 MB): pico de 279 a 338 MB y menos de 1 segundo cada uno. Se midió con Node 26; el servidor usa Node 22. Las copias se borraron.
+  - **Falla uno inventado de 6 KB** con dos datos, el segundo en la última fila (1.048.576) y la columna 60: agota la memoria y cierra el proceso. Abrirlo y recorrerlo va bien; lo que no cabe es la matriz completa que arma `matrizDeLaHoja` (`leer-excel.ts`), con un lugar por cada celda vacía.
+  - No se sabe si alguno de los demás Excel en espera es así. Falta decidir con Diego antes de la T34.
+- **T33, resuelta (2026-12-29), con el sí de Diego de hacer lo necesario:**
+  - Lector nuevo `libroSinVacias` (`leer-excel.ts`), solo para SharePoint y los adjuntos del correo: no reserva las celdas vacías, no despliega validaciones ni nombres definidos, y una fecha imposible no deja sin leer el libro. Los demás módulos siguen con la matriz completa y **conservan el riesgo**: va en una spec aparte.
+  - Leídos en memoria, sin guardar en disco, los 1.145 Excel y Word en espera en producción. Con el lector anterior habrían cerrado el panel al menos dos reales: «CUADRO DE PAGOS MAGDALENA nuevo.xlsx» (matriz de 17.133 millones de celdas) y «Oferta economica 1179» (16.145 nombres definidos).
+  - Pasada final de los Excel: 469 de 470 leídos y ninguna caída; el otro está dañado. Los 675 Word: 648 leídos y 27 con motivo, ninguna caída. El más lento tarda 5,8 segundos.
+  - El texto salió idéntico al del lector anterior en los 456 que se pudieron comparar, antes de saltar los nombres definidos, que no son texto.
+  - Tres pruebas nuevas «059/RF-58 (T33, D14)».

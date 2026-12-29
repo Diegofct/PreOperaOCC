@@ -194,7 +194,7 @@ es un interruptor del servidor, aparte del del Drive, del correo y de WhatsApp (
 
 - `SHAREPOINT_LECTURA_ACTIVA=1` → se leen con IA los PDF y las imágenes de SharePoint.
 - `SHAREPOINT_LECTURA_ACTIVA=0`, o sin la variable → **freno puesto**. Es como arranca. Los Word, los Excel y el
-  texto se leen igual. Lo demás espera en «pendiente» y se lee en el primer pulso después de abrirlo.
+  texto se leen igual. Lo demás se ve «En espera» y se lee en el primer pulso después de abrirlo.
 
 Va en el `.env` del servidor (en el VPS, el de `/opt/preoperaocc`), con `ANTHROPIC_API_KEY` también puesta, y el
 servidor se reinicia para tomarla. **Se abre cuando Diego decida el gasto de la primera carga, no antes.**

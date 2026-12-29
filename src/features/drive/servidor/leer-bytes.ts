@@ -9,14 +9,14 @@
  * que costó.
  *
  * Word, Excel y texto se leen **en el servidor, sin IA**, con los lectores que ya existen
- * (`leerWord` y `libroConNombres`). Los PDF y las imágenes los **transcribe la IA**
+ * (`leerWord` y `libroSinVacias`). Los PDF y las imágenes los **transcribe la IA**
  * (`leer-con-ia.ts`): quien llama decide antes si el freno de su módulo deja gastar. Lo que no
  * se lee —video, audio, zip— vuelve con «tipo no admitido».
  *
  * Solo servidor.
  */
 import { leerWord } from '@/features/asistente/servidor/leer-word';
-import { libroConNombres } from '@/features/presupuestos/servidor/leer-excel';
+import { libroSinVacias } from '@/features/presupuestos/servidor/leer-excel';
 import { esOfficeViejo } from '@/shared/rules/archivos-subidos';
 import { MOTIVO_TIPO_NO_ADMITIDO, paginasDelLibro, paginasDelTexto, type ClaseDeArchivoDelDrive } from '@/shared/rules/drive';
 
@@ -39,7 +39,7 @@ export async function leerSinIa(clase: ClaseDeArchivoDelDrive, bytes: Uint8Array
         return { motivo: 'es un Excel antiguo (.xls) o tiene contraseña; guárdelo como .xlsx o PDF', ...SIN_GASTO };
       }
       try {
-        const hojas = await libroConNombres(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+        const hojas = await libroSinVacias(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
         return { paginas: paginasDelLibro(hojas), ...SIN_GASTO };
       } catch (fallo) {
         return { motivo: `no se pudo abrir (${fallo instanceof Error ? fallo.message : 'dañado'})`, ...SIN_GASTO };

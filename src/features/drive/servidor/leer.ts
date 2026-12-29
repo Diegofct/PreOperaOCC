@@ -4,7 +4,7 @@
  * ── Quién lee qué ──
  *
  * Word, Excel y texto se leen **en el servidor, sin IA**, con los lectores que ya existen
- * (`leerWord` y `libroConNombres`): ya los leen bien, y gratis. Los PDF y las imágenes los
+ * (`leerWord` y `libroSinVacias`): ya los leen bien, y gratis. Los PDF y las imágenes los
  * **transcribe la IA** (`leer-con-ia.ts`), también los escaneados (RF-14). Lo que no se lee
  * —video, audio, zip— queda «No se pudo leer: tipo no admitido». Desde la spec 053 eso vive en
  * `leer-bytes.ts`, que comparte con los adjuntos del correo; aquí queda el pulso.
@@ -25,7 +25,9 @@
  * y `SHAREPOINT_LECTURA_ACTIVA` para SharePoint, y se mira **por versión**, según su carpeta. Sin
  * su variable en 1, o sin `ANTHROPIC_API_KEY`, los PDF y las imágenes **se dejan como están** y
  * no se resume nada de ese origen; el pulso lo dice. Word, Excel y texto se leen igual, porque no
- * cuestan (riesgo 2 del plan de la 052).
+ * cuestan (riesgo 2 del plan de la 052). Por eso la tanda se escoge entre **todo** lo pendiente, con
+ * lo que espera la IA ya apartado (`tandaDelPulso`): si no, miles de PDF frenados no la dejan avanzar
+ * (spec 059, RF-58, D14).
  *
  * ── Las fallas (RF-15, RF-16) ──
  *
@@ -66,10 +68,11 @@ import {
   lecturaCortada,
   MOTIVO_SIN_TEXTO,
   quedaTiempoEnElPulso,
-  seLeeSinIa,
   seMuestraElOrigen,
+  tandaDelPulso,
   textoParaResumir,
   ORIGENES_DE_CARPETA,
+  VERSIONES_POR_PULSO,
   type OrigenDeCarpeta,
   type PaginaLeida,
 } from '@/shared/rules/drive';
@@ -77,9 +80,6 @@ import { normalizar } from '@/shared/rules/texto';
 
 import { leerBytes, SIN_GASTO } from './leer-bytes';
 import { resumir, type Tokens } from './leer-con-ia';
-
-/** Versiones que mira cada paso del pulso. Lo que de verdad lo limita es el tope de tiempo. */
-const VERSIONES_POR_PULSO = 50;
 
 /** Fragmentos por sentencia: lejos del tope de parámetros de Postgres. */
 const FRAGMENTOS_POR_SENTENCIA = 200;
@@ -182,6 +182,29 @@ function motivosSinIa(): SinIaPorOrigen {
 async function leerLoPendiente(inicio: number, sinIaPorOrigen: SinIaPorOrigen, cuenta: ResultadoDelPulso) {
   const db = baseServidor();
   const hace10Minutos = sql`now() - make_interval(secs => ${CORTADA_DESPUES_DE_MS / 1000})`;
+  const porLeer = and(
+    isNotNull(media.claveR2),
+    or(
+      eq(driveVersiones.estado, 'pendiente'),
+      and(
+        eq(driveVersiones.estado, 'leyendo'),
+        or(isNull(driveVersiones.leyendoDesde), lt(driveVersiones.leyendoDesde, hace10Minutos)),
+      ),
+    ),
+  );
+  // Todo lo pendiente, con lo justo para escoger la tanda: son miles de filas cortas.
+  const pendientes = await db
+    .select({ id: driveVersiones.id, mime: driveArchivos.mime, nombre: driveArchivos.nombre, origen: driveCarpetas.origen })
+    .from(driveVersiones)
+    .innerJoin(driveArchivos, eq(driveArchivos.id, driveVersiones.archivoId))
+    .innerJoin(driveCarpetas, eq(driveCarpetas.id, driveArchivos.carpetaId))
+    .innerJoin(media, eq(media.id, driveVersiones.mediaId))
+    .where(porLeer)
+    .orderBy(asc(driveVersiones.creadoEn));
+  // Spec 059 (RF-24): el freno es el del origen de su carpeta; lo que se lee sin IA, se lee igual.
+  const tanda = tandaDelPulso(pendientes, sinIaPorOrigen);
+  if (tanda.length === 0) return;
+
   const candidatas = await db
     .select({
       id: driveVersiones.id,
@@ -192,32 +215,16 @@ async function leerLoPendiente(inicio: number, sinIaPorOrigen: SinIaPorOrigen, c
       nombre: driveArchivos.nombre,
       clave: media.claveR2,
       mimeDeLaCopia: media.mime,
-      origen: driveCarpetas.origen,
     })
     .from(driveVersiones)
     .innerJoin(driveArchivos, eq(driveArchivos.id, driveVersiones.archivoId))
-    .innerJoin(driveCarpetas, eq(driveCarpetas.id, driveArchivos.carpetaId))
     .innerJoin(media, eq(media.id, driveVersiones.mediaId))
-    .where(
-      and(
-        isNotNull(media.claveR2),
-        or(
-          eq(driveVersiones.estado, 'pendiente'),
-          and(
-            eq(driveVersiones.estado, 'leyendo'),
-            or(isNull(driveVersiones.leyendoDesde), lt(driveVersiones.leyendoDesde, hace10Minutos)),
-          ),
-        ),
-      ),
-    )
-    .orderBy(asc(driveVersiones.creadoEn))
-    .limit(VERSIONES_POR_PULSO);
+    .where(and(inArray(driveVersiones.id, tanda), porLeer))
+    .orderBy(asc(driveVersiones.creadoEn));
 
   for (const version of candidatas) {
     if (!quedaTiempoEnElPulso(inicio, Date.now())) break;
     const clase = claseDeArchivoDelDrive(version.mime, version.nombre);
-    // Spec 059 (RF-24): el freno es el del origen de su carpeta; lo que se lee sin IA, se lee igual.
-    if (sinIaPorOrigen[version.origen] && !seLeeSinIa(clase)) continue;
 
     // Una lectura cortada cuenta como un intento pasajero: si ya era el tercero, no se retoma.
     let intentos = version.intentos;

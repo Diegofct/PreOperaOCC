@@ -126,7 +126,7 @@ Esta spec los corrige sin agregar funciones y sin cambiar formatos, permisos ni 
 
 - RF-52: SI un envío supera el máximo de su clase, ENTONCES EL SISTEMA lo rechazará sin cargarlo completo en memoria.
 - RF-53: EL SISTEMA conservará los máximos por archivo que ya rigen en cada módulo.
-- RF-54: EL SISTEMA rechazará los envíos sin archivo que pasen de 5 MB (D9).
+- RF-54: EL SISTEMA rechazará los envíos sin archivo que pasen de 5 MB (D9), salvo la lista de archivos de SharePoint de una obra, que admite hasta 20 MB. *(Cambio del 2026-12-29: spec 059, D14.)*
 - RF-55: EL SISTEMA aplicará RF-52 también a los envíos de quien no ha iniciado sesión.
 - RF-56: SI un envío del panel se rechaza por tamaño, ENTONCES EL SISTEMA dirá a la persona cuál es el máximo.
 - RF-57: EL SISTEMA limitará la memoria que Kontrola puede usar en el servidor a 2 GB (D10).

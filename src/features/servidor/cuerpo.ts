@@ -23,6 +23,14 @@ const MB = 1024 * 1024;
 /** El de un envío sin archivo (RF-54, D9). El dato más grande guardado en producción ocupa 35 KB. */
 export const MAXIMO_SIN_ARCHIVO = 5 * MB;
 
+/**
+ * El de la lista de archivos del SharePoint de una obra (spec 059, RF-56, D14), la única excepción a
+ * los 5 MB. La de Cartagena, con 10.648 archivos, pesa más de 6 MB, y con el máximo general se
+ * rechazó en cada vuelta desde que se desplegó la 062. Los 20.000 archivos que admite el contrato
+ * pesan unos 13 MB a ese tamaño por archivo.
+ */
+export const MAXIMO_DEL_INVENTARIO = 20 * MB;
+
 /** Cómo dice una ruta que el envío es muy grande, cuando ya tenía su propia forma de decirlo. */
 export interface RechazoPorTamano {
   estado: number;
@@ -105,9 +113,9 @@ export async function bytesDelCuerpo(
   return contenido;
 }
 
-/** El texto de un envío sin archivo, con su máximo de 5 MB. */
-export async function textoDelCuerpo(peticion: Request): Promise<string> {
-  return new TextDecoder().decode(await bytesDelCuerpo(peticion, MAXIMO_SIN_ARCHIVO));
+/** El texto de un envío sin archivo, con su máximo de 5 MB si la ruta no pide otro. */
+export async function textoDelCuerpo(peticion: Request, maximo = MAXIMO_SIN_ARCHIVO): Promise<string> {
+  return new TextDecoder().decode(await bytesDelCuerpo(peticion, maximo));
 }
 
 /**
@@ -115,8 +123,8 @@ export async function textoDelCuerpo(peticion: Request): Promise<string> {
  * opcional o el aviso es propio. Las demás usan `cuerpoJson`. Uno muy grande sí lanza: tomarlo por
  * vacío haría la acción sin lo que la persona escribió.
  */
-export async function jsonDelCuerpo(peticion: Request): Promise<unknown> {
-  const texto = await textoDelCuerpo(peticion);
+export async function jsonDelCuerpo(peticion: Request, maximo = MAXIMO_SIN_ARCHIVO): Promise<unknown> {
+  const texto = await textoDelCuerpo(peticion, maximo);
   try {
     return JSON.parse(texto);
   } catch {
